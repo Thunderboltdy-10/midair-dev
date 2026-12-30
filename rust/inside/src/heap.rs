@@ -5,7 +5,7 @@ extern "C" { fn mmap(a: *mut u8, n: usize, p: i32, f: i32, fd: i32, o: i64) -> *
 const PAGE: usize = 1 << 16; const ALL: usize = 1 << 38; const SIZES: usize = 100;
 /// One page: how big its pieces are, how many there are, which are in use. A big piece has pages of its own.
 #[repr(C)] struct Page { size: u32, pages: u32, magic: u32, top: u32, watched: u32, pad: [u32; 3], used: [u64; 64] }
-#[repr(C)] pub struct Heap { base: usize, info: usize, next: usize, end: usize, free: [usize; SIZES], cur: [usize; SIZES], gone: [(u32, u32); 512], lock: AtomicBool, /** Called when a piece that is watched is given back. */ pub gave: Option<fn(usize)>, /** Called for each new piece. */ pub took: Option<fn(usize)> }
+#[repr(C)] pub struct Heap { base: usize, info: usize, next: usize, end: usize, free: [usize; SIZES], cur: [usize; SIZES], gone: [(u32, u32); 512], lock: AtomicBool, /** Called when a piece that is watched is given back. Says whether it has to stay for now. */ pub gave: Option<fn(usize) -> bool>, /** Called for each new piece. */ pub took: Option<fn(usize)> }
 fn class(n: usize) -> usize { if n <= 1024 { (n.max(1) + 15) / 16 - 1 } else { let b = usize::BITS as usize - 1 - (n - 1).leading_zeros() as usize; 64 + (b - 10) * 4 + ((n - 1 >> (b - 2)) & 3) } }
 fn size(c: usize) -> usize { if c < 64 { (c + 1) * 16 } else { let b = (c - 64) / 4 + 10; (1 << b) + ((c - 64) % 4 + 1 << (b - 2)) } }
 const BIG: usize = 32768;
@@ -26,7 +26,7 @@ impl Heap {
     #[cold] unsafe fn more(&mut self, c: usize) -> usize { if self.base == 0 { self.start(); } let q = self.pages(1); if q == 0 { return 0; } let s = size(c); let g = self.page(q); g.size = s as u32; g.pages = 1; g.magic = ((1u64 << 32) / s as u64 + 1) as u32; g.top = 1; if 2 * s <= PAGE { self.cur[c] = q; } q }
     #[cold] unsafe fn big(&mut self, n: usize) -> usize { let _h = self.hold(); if self.base == 0 { self.start(); } let k = (n + PAGE - 1) / PAGE; let p = match self.gone.iter().enumerate().filter(|x| x.1 .1 as usize >= k).min_by_key(|x| x.1 .1) { Some((i, &(at, m))) => { self.gone[i] = if m as usize > k { (at + k as u32, m - k as u32) } else { (0, 0) }; self.base + at as usize * PAGE } None => match self.pages(k) { 0 => return 0, p => p } }; let g = self.page(p); g.size = 0; g.pages = k as u32; g.used[0] = 1; g.top = 0; *(g.pad.as_mut_ptr() as *mut u64) = n as u64; std::ptr::write_bytes((p + n) as *mut u8, 0, k * PAGE - n); if let Some(f) = self.took { f(p); } p }
     #[inline] pub unsafe fn give(&mut self, p: usize) {
-        if p == 0 { return; } let g = self.page(p); if g.watched != 0 { if let Some(f) = self.gave { f(p); } } let _h = self.hold();
+        if p == 0 { return; } let g = self.page(p); if g.watched != 0 { if let Some(f) = self.gave { if f(p) { return; } } } let _h = self.hold();
         if g.size == 0 { g.used[0] = 0; let k = g.pages as usize; madvise(p as *mut u8, k * PAGE, 4); let mut at = ((p - self.base) / PAGE) as u32; let mut n = k as u32; for x in &mut self.gone { if x.1 != 0 && x.0 + x.1 == at { at = x.0; n += x.1; *x = (0, 0); } else if x.1 != 0 && at + n == x.0 { n += x.1; *x = (0, 0); } } if let Some(x) = self.gone.iter_mut().find(|x| x.1 == 0) { *x = (at, n); } return; }
         let i = ((p & PAGE - 1) as u64 * g.magic as u64 >> 32) as usize; g.used[i / 64] &= !(1 << (i % 64)); let c = class(g.size as usize); *(p as *mut usize) = self.free[c]; self.free[c] = p;
     }
