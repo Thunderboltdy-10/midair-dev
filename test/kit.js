@@ -45,7 +45,7 @@ process.exit(0);`);
         const c = spawn(process.execPath, ['--enable-source-maps', ...args, f], { cwd: dir, env: { ...process.env, MIDAIR_OFF: '1', ...env } }); let o = '', e = ''; const t0 = Date.now(), heard = []; // when it said something, to tell slow from stuck
         const t = setTimeout(() => { c.kill(); rej(new Error(`timed out; said something after ${heard.join(', ') || 'nothing'} ms\n` + o + e)); }, timeout);
         c.stdout.on('data', (d) => { heard.push(Date.now() - t0); o += d; }); c.stderr.on('data', (d) => (e += d));
-        c.on('exit', (code) => { clearTimeout(t); if (code) return rej(new Error(`exit ${code}\n${o}${e}`)); const s = o.split('\n').filter((l) => l[0] === '@').map((l) => JSON.parse(l.slice(1))); res(Object.assign(s, { err: e })); });
+        c.on('close', (code) => { clearTimeout(t); if (code) return rej(new Error(`exit ${code}\n${o}${e}`)); const s = o.split('\n').filter((l) => l[0] === '@').map((l) => JSON.parse(l.slice(1))); res(Object.assign(s, { err: e })); });
       });
     },
     done() { if (process.env.KEEP) return console.log(dir); for (const m of fs.readdirSync(path.join(dir, 'node_modules'), { withFileTypes: true })) if (m.isSymbolicLink()) fs.unlinkSync(path.join(dir, 'node_modules', m.name)); try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch (e) { if (!['EPERM', 'EBUSY'].includes(e.code)) throw e; console.warn(`left behind, Windows still holds it: ${dir}`); } },

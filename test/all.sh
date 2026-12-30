@@ -7,7 +7,7 @@ t test/code.test.js test/data.test.js test/async.test.js test/releases.test.js t
 t test/react.test.js test/fleet.test.js test/python.test.js test/journey.test.js test/browser.test.js > "$O/hosts" &
 t test/python-units.test.js test/python-units2.test.js test/python-data.test.js > "$O/python" &
 t test/plain.test.js > "$O/plain" &
-t test/rust.test.js > "$O/rust" &
+t test/rust.test.js test/cpp.test.js test/cpp-hidden.test.js > "$O/rust" &
 t test/wire.test.js test/wire-random1.test.js test/wire-random2.test.js test/wire-random3.test.js > "$O/wire" &
 t test/services.test.js test/saved-packages.test.js > "$O/services" &
 t test/services-random1.test.js test/services-random2.test.js > "$O/services2" &
