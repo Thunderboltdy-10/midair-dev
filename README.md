@@ -192,12 +192,32 @@ Then `node factory/live.js lua` makes the interpreter that people would run. It 
 | Instructions held against it (kinds that ran) | 488,499 (81) | 39,808 (48) | 7,824 (142) | 301,447 (157) |
 | Went somewhere else than worked out | 0 | 0 | 0 | 0 |
 
-Two things are not proven by this. Some functions keep the place in memory they are given (the packs list for which kinds); that they only go up from there is what real programs show. And slots can be used through a pointer that something else holds, a captured variable for instance; that is counted. This is what moving a function that is still running to its new code will stand on; nothing uses it yet.
+This is tested, not proven: slots can be used through a pointer that something else holds, and how far a function goes from a place in memory that it is given is what real programs show. The next part is what replaces such tests step by step.
+
+### Proof that nothing was missed
+
+What tests cannot show is that there is nothing else. `proofs/Map.lean` says what it means that a map of an interpreter misses nothing: whatever one of its functions does, at whatever moment and with whatever values, the map has every read, every write and every call, with the exact place and the exact values, what decides where it goes on, and what it gives back. There is no "unknown" in it: a value that comes out of memory, out of a call or around a loop gets a name, and the map says what each name stands for. The file has a check for all of that, and Lean has proven, once and for every interpreter, that a yes from this check can be believed. `node factory/proof.js lua` writes down all functions of an interpreter with their maps, runs the check on them, and then makes sure that it says no to maps with one thing taken out.
+
+| | Lua | Wren | QuickJS | Python |
+|---|---|---|---|---|
+| Functions of the interpreter, all of them proven | 1,089 | 496 | 1,993 | 12,546 |
+| Steps | 23,772 | 8,454 | 78,718 | 317,057 |
+| Things that can happen | 10,462 | 4,389 | 30,767 | 137,828 |
+| Maps with one thing taken out, all of them refused | 1,873 | 1,615 | 1,792 | 1,404 |
+| How long the proof takes | 0.4 s | 0.1 s | 1.6 s | 8.4 s |
+
+No program of the language is run for this, and a new language needs nothing new. What it stands on: that `midair-read` writes the steps down as they are (one rule for each kind of step, in `cert.rs`), that LLVM's steps mean what LLVM says, that the interpreter does nothing LLVM leaves undefined, and that Lean is right.
+
+What is not proven yet: this map says everything about each function of an interpreter by itself. What midair makes of it, such as which slots an instruction uses and where a running function goes on, is worked out by `tell.rs` and `carry.rs`, and held against real programs as said above. Those are to be taken from the proven map next, with a proof of their own.
 
 ```sh
 node factory/build.js lua && node factory/live.js lua
 node factory/run.js factory/work/lua/lua-5.4.7/src/lua.doors app.lua     # now edit app.lua while it runs
 ```
+
+### Main loops
+
+A function that never ends takes on its new code too, between two rounds of its loop, in Lua so far. midair lines up the old and the new instructions, works out from the book of the language which value belongs in which slot now, moves them, and lets the function go on in its new code. If it is not sure about even one of them, the old code goes on and midair says why. `node factory/shake.js lua` puts Lua's own tests in a loop that never ends and changes the file 25 times a second: 11 of 11 end without a mistake. `literals.lua` is not among them, as it compares the addresses of texts in the code, and those are new ones after an update.
 
 | | Lua 5.4 | JavaScript (QuickJS) | Python 3.13 |
 |---|---|---|---|
@@ -206,13 +226,13 @@ node factory/run.js factory/work/lua/lua-5.4.7/src/lua.doors app.lua     # now e
 | How long the program stands still for each, with 5,000 to 10,000 functions held | 4 to 8 ms | 2 ms | 6 ms |
 | Speed next to the ordinary build | the same; work on text about 15% slower | the same; work on text about 45%, making many small objects about 55% slower | the same; loops and work on text about 10 to 15% slower |
 
-One test, Lua's `gc.lua`, checks to the kilobyte how much memory is in use. It ends the same with doors, but not while its file is being loaded again. A wider run, without saving files, went over 357 files of Python's own tests: 355 ended the same way; the other two ended well with doors, while the ordinary build used up its minute.
+Python's `test_threading` crashed once while its file was being saved over and over. A mistake that could have caused it was found and fixed, and 12 more runs went well, but it is not certain that this was the reason. One test, Lua's `gc.lua`, checks to the kilobyte how much memory is in use. It ends the same with doors, but not while its file is being loaded again. A wider run, without saving files, went over 357 files of Python's own tests: 355 ended the same way; the other two ended well with doors, while the ordinary build used up its minute.
 
-No line in any of them is about one language. An update waits for the moment between two rounds of the outermost loop that runs, so a round sees one version from start to end; if no such moment comes within a second, it is made at the next safe one. Several files that are saved together change together or not at all. What does not work yet: a function that never stops running (a main loop) keeps its old code; a function that uses other variables from around it than before needs a restart, and midair says so; lines at the top of a file, new functions and new imports among them, only run at the start; other threads' own stacks are not looked at. In Lua and Python, files that the program loads itself are updated too, in QuickJS that has not been tried. Wren has no doors yet.
+No line in any of them is about one language. An update waits for the moment between two rounds of the outermost loop that runs, so a round sees one version from start to end; if no such moment comes within a second, it is made at the next safe one. Several files that are saved together change together or not at all. What does not work yet: a function that never stops running (a main loop) keeps its old code in QuickJS and Python, and in Lua where a value cannot be placed for sure, such as a new variable from before the loop; a function that uses other variables from around it than before needs a restart, and midair says so; lines at the top of a file, new functions and new imports among them, only run at the start; other threads' own stacks are not looked at. In Lua and Python, files that the program loads itself are updated too, in QuickJS that has not been tried. Wren has no doors yet.
 
 Nothing in `rust/read` or `rust/inside` knows any language. This part needs x86-64 Linux with clang, lld and llvm 18; it runs when midair is built, never on the computer of someone who uses it.
 
-`proofs/Promise.lean` states the promise (every piece of work sees one version of the program, never a mix) and proves that the rules for swap and keep hold it, for any program and any order of events. The packs are not used by the rest of midair yet, and nothing ties the code to the proof yet.
+`proofs/Promise.lean` states the promise (every piece of work sees one version of the program, never a mix) and proves that the rules for swap and keep hold it, for any program and any order of events. `proofs/Map.lean` is about the maps, as said above. The packs are not used by the rest of midair yet, and nothing ties the code that makes an update to `Promise.lean` yet.
 
 ## What it cannot do
 

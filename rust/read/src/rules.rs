@@ -69,6 +69,8 @@ pub fn named<R: Rules>(r: &mut R, name: &str, t: &Ty, ts: &[Ty], a: &[Val<R::S>]
         "fmuladd" => { let v = r.bin(Bin::FMul, &u, &x?, &a[1].s()); r.bin(Bin::FAdd, &u, &v, &a[2].s()) } // LLVM leaves it open whether this rounds once or twice; so do compilers for x86-64 without FMA: twice
         "fabs" => { let i = Ty::Int(n); let m = r.k(n, (1u128 << (n - 1)) - 1); r.bin(Bin::And, &i, &x?, &m) }
         "copysign" => { let i = Ty::Int(n); let s = r.k(n, 1u128 << (n - 1)); let m = r.k(n, (1u128 << (n - 1)) - 1); let p = r.bin(Bin::And, &i, &x?, &m); let q = r.bin(Bin::And, &i, &a[1].s(), &s); r.bin(Bin::Or, &i, &p, &q) }
+        // Whatever is given a place in memory may read or write there.
+        _ if ts.contains(&Ty::Ptr) || *t == Ty::Void => return None,
         _ => { let l: Vec<R::S> = a.iter().map(|v| v.s()).collect(); r.math(&f, &u, &l)? }
     }))
 }

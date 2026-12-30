@@ -5,3 +5,5 @@ pub mod follow;
 pub mod find;
 pub mod doors;
 pub mod rooms;
+pub mod tell;
+pub mod cert;

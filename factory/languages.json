@@ -1,7 +1,7 @@
 {
   "lua": { "from": { "https://www.lua.org/ftp/lua-5.4.7.tar.gz": "9fbf5e28ef86c69858f6d3d34eccc32e911c1a28b4120ff3e84aaa70cfbf1e30", "https://www.lua.org/tests/lua-5.4.7-tests.tar.gz": "8a4898ffe4c7613c8009327a0722db7a41ef861d526c77c5b46114e59ebf811e" },
     "build": "make -C lua-5.4.7/src linux CC=cc AR='llvm-ar-18 rcu' RANLIB=llvm-ranlib-18", "program": "lua-5.4.7/src/lua", "in": "lua-5.4.7-tests", "learn": ["closure.lua", "calls.lua", "coroutine.lua", "events.lua"], "check": ["[!ahmf]*.lua", "api.lua", "math.lua"], "check with": ["-e", "_U=true; _port=true; _soft=true"], "swap": [5, 4],
-    "live": { "show": "closure.lua", "ways": ["", "generational", "fast", "slow"],
+    "live": { "show": "closure.lua", "shake": { "loop": ["local shakeclock = os.clock repeat do ", "end until shakeclock() >= # print('all rounds')"], "spare": "local shake# = #; ", "tests": ["bitwise.lua", "closure.lua", "goto.lua", "math.lua", "nextvar.lua", "pm.lua", "sort.lua", "strings.lua", "tpack.lua", "utf8.lua", "vararg.lua"] }, "ways": ["", "generational", "fast", "slow"],
       "may differ": { "gc.lua": "checks to the kilobyte how much memory is in use, and loading a file once more takes some" } } },
   "wren": { "from": { "https://codeload.github.com/wren-lang/wren/tar.gz/refs/tags/0.4.0": "23c0ddeb6c67a4ed9285bded49f7c91714922c2e7bb88f42428386bf1cf7b339" },
     "build": "cd wren-0.4.0 && cc -Isrc/include -Isrc/vm -Isrc/optional $FACTORY/hosts/wren.c src/vm/*.c src/optional/*.c -lm -o wren", "program": "wren-0.4.0/wren", "in": "wren-0.4.0/test", "learn": ["language/closure/*.wren", "language/method/*.wren", "language/function/*.wren"], "check": ["core/*/*.wren", "language/*/*.wren"], "swap": [25, 20] },
