@@ -19,11 +19,12 @@ fn given(f: &Fun, d: &HashMap<u32, (u32, u32)>, n: u32, v: u64, o: &Op, deep: u3
 pub fn rooms(m: &Module, t: &Trace) -> Vec<Forced> {
     // Who hands the size on to the system, give or take what they note down next to it, and is behind most of what is asked for.
     let mut by: BTreeMap<(u32, u32), HashSet<usize>> = BTreeMap::new(); for (k, (n, l)) in t.asked.iter().enumerate() { for (f, given) in l.iter().rev() { let mut any = false; for (i, v) in given.iter().enumerate() { if matches!(m.funs[*f as usize].params[i].0, Ty::Int(64 | 32)) && n.wrapping_sub(*v) <= 64 { by.entry((*f, i as u32)).or_default().insert(k); any = true; } } if !any { break; } } }
-    let mut out = vec![]; let mut done = HashSet::new(); let mut todo: Vec<((u32, u32), usize)> = by.iter().map(|x| (*x.0, 0)).collect();
-    while let Some(((fi, i), deep)) = todo.pop() { if !done.insert((fi, i)) { continue; } let f = &m.funs[fi as usize]; let d = defs(f); let n = f.params[i as usize].1;
+    if std::env::var("WHY").is_ok() { eprintln!("asked {} times; through {:?}", t.asked.len(), by.iter().map(|x| (&m.funs[x.0 .0 as usize].name, x.0 .1, x.1.len())).collect::<Vec<_>>()); for (p, _, l) in &t.opened { eprintln!("opened at {p}: {:?}", l.iter().map(|x| &m.funs[x.0 as usize].name).collect::<Vec<_>>()); } }
+    let mut out = vec![]; let mut done = HashSet::new(); let mut todo: std::collections::VecDeque<((u32, u32), usize)> = by.iter().map(|x| (*x.0, 0)).collect();
+    while let Some(((fi, i), deep)) = todo.pop_front() { if !done.insert((fi, i)) { continue; } let f = &m.funs[fi as usize]; let d = defs(f); let n = f.params[i as usize].1;
         for (bi, b) in f.blocks.iter().enumerate() { for (li, l) in b.lines.iter().enumerate() { match &l.i {
             I::Cmp(o, ..) if !matches!(o, Cmp::Eq | Cmp::Ne) => { let to = Op::R(l.to.unwrap()); let at = |v| given(f, &d, n, v, &to, 0); if let Some(big) = at(HUGE) { let l: Vec<bool> = TRY.iter().map(|v| at(*v) == Some(big)).collect(); let k = l.iter().position(|x| *x).unwrap_or(l.len()); if k > 2 && k < l.len() && l[k..].iter().all(|x| *x) { out.push(((fi, bi as u32, li as u32), big != 0, fi)); } } }
-            I::Call(_, Op::K(k), a) if deep == 0 => if let K::Sym(s) = &**k { if let Some(g) = m.of.get(s) { if m.funs[*g].ret == Ty::Ptr { for (j, x) in a.iter().enumerate() { if matches!(&x.1, Op::R(r) if *r == n) && j < m.funs[*g].params.len() { todo.push(((*g as u32, j as u32), 1)); } } } } }
+            I::Call(_, Op::K(k), a) if deep == 0 => if let K::Sym(s) = &**k { if let Some(g) = m.of.get(s) { if m.funs[*g].ret == Ty::Ptr { for (j, x) in a.iter().enumerate() { if matches!(&x.1, Op::R(r) if *r == n) && j < m.funs[*g].params.len() { todo.push_back(((*g as u32, j as u32), 1)); } } } } }
             _ => {} } } } }
     out.sort(); out.dedup(); out.into_iter().map(|x| (x.0, x.1)).collect()
 }

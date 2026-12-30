@@ -5,7 +5,7 @@ import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, watch
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 
-const words = { done: o => o.changed ? `updated, ${o.changed} function${o.changed > 1 ? 's' : ''} changed` : 'nothing that runs has changed', waits: () => 'waiting for a function that is still running', cannot: o => `needs a restart: ${o.why || 'a function uses other variables from around it than before'}`, broken: () => 'does not load; the program goes on as it was' };
+const words = { done: o => o.changed ? `updated, ${o.changed} function${o.changed > 1 ? 's' : ''} changed` : 'nothing that runs has changed', waits: () => 'waiting for a function that is still running', cannot: o => `needs a restart: ${o.why || 'a function uses other variables from around it than before'}`, stays: () => 'fine by itself, but it goes together with the other files, so nothing was changed', broken: () => 'does not load; the program goes on as it was' };
 /** Starts a program. `say` is told everything that happens to it. */
 export function run(bin, args, { say = () => {}, ...more } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'midair-')), door = join(dir, 'door'), log = join(dir, 'log'); writeFileSync(door, Buffer.alloc(4096), { mode: 0o600 }); writeFileSync(log, '', { mode: 0o600 });

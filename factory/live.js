@@ -1,10 +1,10 @@
 // Builds an interpreter with doors in it and shows that they do what they should: the language's own tests end as they do without them,
 // also while their files are loaded again and again, and a running program takes on hundreds of new versions without losing anything.
 //   node factory/live.js [name …]      after node factory/build.js
-import { execFile, spawnSync } from 'node:child_process';
-import { globSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { exec, execFile, spawnSync } from 'node:child_process';
+import { existsSync, globSync, mkdtempSync, openSync, readFileSync, readSync, closeSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { cpus, tmpdir } from 'node:os';
-import { extname, join } from 'node:path';
+import { dirname, extname, join, resolve } from 'node:path';
 import { run } from './run.js';
 
 const here = import.meta.dirname, work = process.env.MIDAIR_WORK || join(here, 'work'), out = join(here, '../rust/target/release'), cc = process.env.MIDAIR_CC || 'clang-18';
@@ -12,13 +12,19 @@ const all = JSON.parse(readFileSync(join(here, 'languages.json'), 'utf8')), name
 const sh = (cmd, cwd, env) => { const r = spawnSync('sh', ['-c', cmd], { cwd, env: { ...process.env, ...env }, encoding: 'utf8', maxBuffer: 1 << 28 }); if (r.status) throw new Error(`${cmd}\n${(r.stdout + r.stderr).slice(-3000)}`); return r.stdout; };
 async function many(l, n, f) { const o = []; let i = 0; await Promise.all(Array.from({ length: n }, async () => { while (i < l.length) { const k = i++; o[k] = await f(l[k]); } })); return o; }
 const plain = (bin, args, cwd) => new Promise(done => execFile(bin, args, { cwd, timeout: 120_000, maxBuffer: 1 << 28 }, (e, out, err) => done({ code: e ? e.code ?? e.signal : 0, out, err })));
+const go = (cmd, cwd) => new Promise((done, no) => exec(cmd, { cwd, maxBuffer: 1 << 28 }, (e, out, err) => e ? no(new Error(`${cmd}\n${(out + err).slice(-3000)}`)) : done(out)));
+const starts = (f, magic) => { const b = Buffer.alloc(magic.length), h = openSync(f, 'r'); readSync(h, b, 0, b.length, 0); closeSync(h); return b.toString('latin1') === magic; };
+/** What else the program was put together with: libraries, and whatever was not in LLVM form. */
+const rest = real => { const [cwd, ...l] = readFileSync(real + '.link', 'utf8').trimEnd().split('\n'); return l.flatMap((a, i) => l[i - 1] === '-o' ? [] : /^-(l|L|pthread|rdynamic)/.test(a) || /^-Wl,(-E|--export-dynamic|-rpath)/.test(a) ? [a] : /\.o$/.test(a) && !starts(resolve(cwd, a), 'BC\xC0\xDE') ? [resolve(cwd, a)] : []).map(x => `'${x}'`).join(' '); };
 /** Runs a program while `edit` changes it every now and then. */
 const live = (bin, args, cwd, every, edit) => new Promise(done => { const said = []; let out = '', err = '', n = 0; const c = run(bin, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], say: o => said.push(o) }); c.stdout.on('data', d => out += d); c.stderr.on('data', d => err += d); const t = setInterval(() => edit(++n), every), stop = setTimeout(() => c.kill('SIGKILL'), 120_000); c.on('exit', () => { clearInterval(t); clearTimeout(stop); }); c.on('close', (code, sig) => done({ code: code ?? sig, out, err, said, n })); });
 
 let bad = 0; for (const name of names) try {
-  const e = all[name], dir = join(work, name), l = e.live, real = join(dir, e.program), cwd = join(dir, e.in), bin = join(dir, name + '.doors'), t0 = Date.now(), took = () => `${Math.round((Date.now() - t0) / 1000)} s`;
-  sh(`'${out}/midair-read' doors '${name}.ll' '${bin}.ll' ${[...(e.with || []), l.show].map(x => `'${x}'`).join(' ')} > '${bin}.txt'`.replace(`'${name}.ll'`, `'${join(dir, name)}.ll'`), cwd, { MIDAIR_AS: real });
-  sh(`${cc} -O2 -Wno-override-module -c '${bin}.ll' -o '${bin}.o' && ${cc} -fuse-ld=lld '${bin}.o' '${out}/libmidair_inside.a' -o '${bin}' ${l.link}`, dir); console.log(`${name}: built with doors (${took()})`);
+  const e = all[name], dir = join(work, name), l = e.live, real = join(dir, e.program), cwd = join(dir, e.in), bin = join(dirname(real), name + '.doors'), t0 = Date.now(), took = () => `${Math.round((Date.now() - t0) / 1000)} s`;
+  sh(`'${out}/midair-read' doors '${name}.ll' '${bin}.ll' ${[...(e.with || []), existsSync(join(here, l.show)) ? join(here, l.show) : l.show].map(x => `'${x}'`).join(' ')} > '${bin}.txt'`.replace(`'${name}.ll'`, `'${join(dir, name)}.ll'`), cwd, { MIDAIR_AS: real });
+  if (statSync(bin + '.ll').size < 4e7) sh(`${cc} -O2 -Wno-override-module -c '${bin}.ll' -o '${bin}.0.o'`, dir);
+  else { const n = cpus().length; sh(`opt-18 -passes=strip '${bin}.ll' -o '${bin}.bc' && llvm-split-18 -j${n} '${bin}.bc' -o '${bin}.part'`, dir); await Promise.all(Array.from({ length: n }, (_, i) => go(`${cc} -O2 -Wno-override-module -x ir -c '${bin}.part${i}' -o '${bin}.${i}.o'`, dir))); }
+  sh(`${cc} -fuse-ld=lld '${bin}'.[0-9]*.o ${rest(real)} '${out}/libmidair_inside.a' -o '${bin}' -rdynamic -lm -ldl -lpthread`, dir); console.log(`${name}: built with doors (${took()})`);
   // Its own tests, as they are, and once more while their files keep being saved with an empty line more or less.
   const args = [...(e['check with'] || e.with || [])], files = e.check.flatMap(p => globSync(p, { cwd }).sort()); let versions = 0;
   const no = (await many(files, cpus().length, async f => {

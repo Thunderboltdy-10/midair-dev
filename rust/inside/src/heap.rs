@@ -58,3 +58,7 @@ pub struct Ours; #[allow(static_mut_refs)] unsafe impl std::alloc::GlobalAlloc f
 #[no_mangle] pub unsafe extern "C" fn valloc(n: usize) -> *mut u8 { aligned_alloc(4096, n) }
 #[no_mangle] pub unsafe extern "C" fn posix_memalign(o: *mut *mut u8, a: usize, n: usize) -> i32 { let p = aligned_alloc(a, n); if p.is_null() { return 12; } *o = p; 0 }
 #[no_mangle] pub unsafe extern "C" fn malloc_usable_size(p: *const u8) -> usize { if p.is_null() { 0 } else { theirs().size(p as usize) } }
+/// Interpreters also ask the system for big pieces directly, and keep their calls in there.
+#[no_mangle] pub unsafe extern "C" fn midair_mmap(a: *mut u8, n: usize, p: i32, f: i32, fd: i32, o: i64) -> *mut u8 { if a.is_null() && p == 3 && f & 0x3f == 0x22 && n > BIG / 4 { let q = theirs().big(n); if q != 0 { return q as *mut u8; } } mmap(a, n, p, f, fd, o) }
+#[no_mangle] pub unsafe extern "C" fn midair_mmap64(a: *mut u8, n: usize, p: i32, f: i32, fd: i32, o: i64) -> *mut u8 { midair_mmap(a, n, p, f, fd, o) }
+#[no_mangle] pub unsafe extern "C" fn midair_munmap(p: *mut u8, n: usize) -> i32 { extern "C" { fn munmap(p: *mut u8, n: usize) -> i32; } if theirs().has(p as usize) { theirs().give(p as usize); 0 } else { munmap(p, n) } }

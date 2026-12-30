@@ -35,7 +35,7 @@ jobs:
         working-directory: rust
       - run: node factory/build.js ${{ matrix.language }}
       - run: node factory/live.js ${{ matrix.language }}
-        if: matrix.language == 'lua' || matrix.language == 'quickjs'
+        if: matrix.language != 'wren'
       - run: git diff --stat; cat factory/packs/${{ matrix.language }}.json | head -20
   proofs:
     runs-on: ubuntu-24.04

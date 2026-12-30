@@ -183,17 +183,19 @@ Then `node factory/live.js lua` makes the interpreter that people would run. It 
 
 ```sh
 node factory/build.js lua && node factory/live.js lua
-node factory/run.js factory/work/lua/lua.doors app.lua     # now edit app.lua while it runs
+node factory/run.js factory/work/lua/lua-5.4.7/src/lua.doors app.lua     # now edit app.lua while it runs
 ```
 
-| | Lua 5.4 | JavaScript (QuickJS) |
-|---|---|---|
-| Its own tests end the same with doors | 28 of 28 | 5 of 5 |
-| Versions a running program took on in 4 seconds, with nothing lost | 159 | 159 |
-| How long the program stands still for each, with 5,000 to 10,000 functions held | 3 to 6 ms | 2 to 3 ms |
-| Speed next to the ordinary build | the same; work on text about 15% slower | the same; work on text about 45%, making many small objects about 55% slower |
+| | Lua 5.4 | JavaScript (QuickJS) | Python 3.13 |
+|---|---|---|---|
+| Its own tests end the same with doors, also while their files are saved again and again | 28 of 28 | 5 of 5 | 20 of 20 |
+| Versions a running program took on in 4 seconds, with nothing lost | 154 of 159 | 157 of 158 | 142 of 146 |
+| How long the program stands still for each, with 5,000 to 10,000 functions held | 4 to 8 ms | 2 ms | 6 ms |
+| Speed next to the ordinary build | the same; work on text about 15% slower | the same; work on text about 45%, making many small objects about 55% slower | the same; loops and work on text about 10 to 15% slower |
 
-No line in either is about one language. What does not work yet: a function that never stops running (a main loop) keeps its old code; a function that uses other variables from around it than before needs a restart, and midair says so; lines at the top of a file only run at the start; in Lua, files that the program loads itself are updated too, in QuickJS that has not been tried. Wren and Python have no doors yet.
+One test, Lua's `gc.lua`, checks to the kilobyte how much memory is in use. It ends the same with doors, but not while its file is being loaded again. A wider run, without saving files, went over 357 files of Python's own tests: 355 ended the same way; the other two ended well with doors, while the ordinary build used up its minute.
+
+No line in any of them is about one language. An update waits for the moment between two rounds of the outermost loop that runs, so a round sees one version from start to end; if no such moment comes within a second, it is made at the next safe one. Several files that are saved together change together or not at all. What does not work yet: a function that never stops running (a main loop) keeps its old code; a function that uses other variables from around it than before needs a restart, and midair says so; lines at the top of a file, new functions and new imports among them, only run at the start; other threads' own stacks are not looked at. In Lua and Python, files that the program loads itself are updated too, in QuickJS that has not been tried. Wren has no doors yet.
 
 Nothing in `rust/read` or `rust/inside` knows any language. This part needs x86-64 Linux with clang, lld and llvm 18; it runs when midair is built, never on the computer of someone who uses it.
 

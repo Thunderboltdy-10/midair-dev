@@ -4,4 +4,6 @@
 case "$0" in *++) C=${MIDAIR_CXX:-clang++} ;; *) C=${MIDAIR_CC:-clang} ;; esac
 F="-O1 -g -flto -fno-vectorize -fno-slp-vectorize -fno-unroll-loops -fno-inline-functions -Wno-unused-command-line-argument -Wno-error"
 for a; do case "$a" in -c|-S|-E|-M|-MM) exec "$C" "$@" $F ;; esac; done
+# How it was put together is written down next to the program too: from where, and with what.
+O=a.out; P=; for a; do [ "$P" = -o ] && O=$a; P=$a; done; { pwd; for a; do printf '%s\n' "$a"; done; } > "$O.link"
 exec "$C" "$@" $F -fuse-ld=lld -Wl,--lto-O0 -Wl,-plugin-opt=save-temps

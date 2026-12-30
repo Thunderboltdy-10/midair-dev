@@ -61,8 +61,11 @@ pub struct Facts {
 }
 /// Learns from one run. The fields: what every call goes through, at the same distance each time, and what never changes its value. A slot
 /// where a program keeps whatever it is about to call is used for one function after another, which is how it can be told apart.
-pub fn learn(m: Module, args: &[&str]) -> Result<(Facts, Machine), String> {
-    let (x, r) = watch(m.clone(), args, HashSet::new())?; r?; let t = x.trace.as_ref().unwrap(); let heart = heart(&x.m, t).ok_or("no place that chooses between instructions")?; let ways = t.forks[&heart].len(); let fetch = fetches(&x.m, heart); drop(x);
+pub fn learn(m: Module, args: &[&str]) -> Result<(Facts, Machine), String> { let (x, r) = watch(m.clone(), args, HashSet::new())?; r?; let c = chooses(&x)?; drop(x); more(m, args, c) }
+/// Where the instructions are chosen, how many kinds of them there were, and which steps read them.
+pub fn chooses(x: &Machine) -> Result<((u32, u32), usize, HashSet<Place>), String> { let t = x.trace.as_ref().unwrap(); let heart = heart(&x.m, t).ok_or("no place that chooses between instructions")?; Ok((heart, t.forks[&heart].len(), fetches(&x.m, heart))) }
+/// Learns the rest from a second run.
+pub fn more(m: Module, args: &[&str], (heart, ways, fetch): ((u32, u32), usize, HashSet<Place>)) -> Result<(Facts, Machine), String> {
     let (x, r) = watch(m, args, fetch.clone())?; r?; let t = x.trace.as_ref().unwrap(); let mut go = Follow::default(); let mut ends: HashMap<u32, u64> = HashMap::new(); let l: Vec<Call> = t.fetched.iter().filter_map(|f| { let c = go.next(t, *f); ends.insert(go.now.0, f.0); c }).collect(); if l.is_empty() { return Err("no calls seen".into()); }
     let l: Vec<Call> = l.into_iter().filter(|c| !x.fixed(c.way[0].value)).collect(); // what is in the interpreter's own data belongs to it, not to a program
     let mut kinds: HashMap<Vec<i64>, usize> = HashMap::new();
