@@ -6,7 +6,7 @@ use crate::ir::*;
 use crate::run::{peek as read, From, Place, Told, OPENERS};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::rc::Rc;
+use std::sync::Arc as Rc;
 
 /// The fields that hold the same in all things of one kind: where, how big, what.
 #[derive(Clone, Debug, Default)]

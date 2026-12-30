@@ -4,7 +4,7 @@
 use crate::ir::*;
 use crate::rules::{self, Rules, Val};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::rc::Rc;
+use std::sync::Arc as Rc;
 
 pub type S = u32;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

@@ -1,7 +1,7 @@
 //! A program in the form every compiler built on LLVM can write down. This is the only input the reader has: nothing in
 //! here knows which language the program was written in, or which one it runs.
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::sync::Arc as Rc;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Ty { Void, Int(u32), Half, F32, F64, X80, F128, Ptr, Arr(u64, Rc<Ty>), Vec(u32, Rc<Ty>), Struct(Rc<Vec<Ty>>, bool), Opaque }
@@ -188,20 +188,25 @@ fn line(s: &str, n: &mut Names, named: &HashMap<String, Ty>, b: &mut Block) -> R
 /// Which variable of the source a value is, as the compiler wrote it down for debuggers.
 fn mark(s: &str, n: &mut Names, named: &HashMap<String, Ty>) -> Option<(u32, Op)> { let a = s.find("@llvm.dbg.value(metadata ").or(s.find("@llvm.dbg.declare(metadata "))?; let r = &s[a..]; let mut p = P::new(&r[r.find("metadata ")? + 9..], named); if p.peek() == b'!' { return None; } let (_, o) = top(&mut p, n).ok()?; let v = r.split("metadata !").nth(1)?; if !r.contains("!DIExpression()") { return None; } Some((v.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()?, o)) }
 
-pub fn read(text: &str) -> R<Module> {
+pub fn read(text: &str) -> R<Module> { all(text, false) }
+/// Only the types and the functions.
+pub fn code(text: &str) -> R<Module> { all(text, true) }
+fn all(text: &str, code: bool) -> R<Module> {
     let mut m = Module::default(); let lines: Vec<&str> = text.lines().collect();
     // Types may be named before they are described, so they are gone over until nothing is new.
     let decl: Vec<(&str, &str)> = lines.iter().filter(|l| l.starts_with('%')).filter_map(|l| l.split_once(" = type ")).collect(); let key = |s: &str| s[1..].trim_matches('"').to_string(); let mut left = decl;
     while !left.is_empty() { let was = left.len(); let mut next = vec![]; for (n, t) in left { let known = { let mut ok = true; let b = t.as_bytes(); let mut i = 0; while i < b.len() { if b[i] == b'%' { let mut p = P { s: b, i: i + 1, named: &m.types }; let x = p.name(); if !m.types.contains_key(&x) { ok = false; } i = p.i; } else { i += 1; } } ok }; if known { let v = P::new(t, &m.types).ty()?; m.types.insert(key(n), v); } else { next.push((n, t)); } } if next.len() == was { for (n, _) in next { m.types.insert(key(n), T::Opaque); } break; } left = next; }
-    let mut i = 0; while i < lines.len() {
+    let mut funs = vec![]; let mut i = 0; while i < lines.len() {
         let l = lines[i]; i += 1; let c = l.as_bytes().first().copied().unwrap_or(0);
+        if code && c != b'd' { continue; }
         if c == b'@' { global(l, &mut m).map_err(|e| format!("{e}\n  in {}", &l[..l.len().min(200)]))?; }
         else if l.starts_with("declare") { let mut p = P::new(&l[7..], &m.types); while p.eat(b'!') { p.word(); } words(&mut p, &m.types)?; let t = first(&mut p).map_err(|e| format!("{e}\n  in {l}"))?; words(&mut p, &m.types)?; p.must(b'@')?; let n = p.name(); m.outside.insert(n, (t, l.contains("..."))); }
         else if l.starts_with("define") {
             let mut e = i; while lines[e] != "}" { e += 1; }
-            let f = fun(l, i as u32 - 1, &lines[i..e], &m.types).map_err(|x| format!("{x}\n  in {}", &l[..l.len().min(160)]))?; m.of.insert(f.name.clone(), m.funs.len()); m.funs.push(f); i = e + 1;
+            funs.push((i, e)); i = e + 1;
         } else if c == b'!' && l.as_bytes().get(1).is_some_and(|c| c.is_ascii_digit()) { if let Some((n, t)) = l[1..].split_once(" = ") { m.meta.insert(n.parse().unwrap(), t.trim_start_matches("distinct ").to_string()); } }
     }
+    for f in crate::each(&funs, |(i, e)| { let l = lines[*i - 1]; fun(l, *i as u32 - 1, &lines[*i..*e], &m.types).map_err(|x| format!("{x}\n  in {}", &l[..l.len().min(160)])) }) { let f = f?; m.of.insert(f.name.clone(), m.funs.len()); m.funs.push(f); }
     for (i, g) in m.globals.iter().enumerate() { m.gof.insert(g.name.clone(), i); } Ok(m)
 }
 fn dbg(l: &str) -> u32 { l.rfind("!dbg !").and_then(|i| l[i + 6..].split(|c: char| !c.is_ascii_digit()).next().and_then(|x| x.parse().ok())).unwrap_or(0) }

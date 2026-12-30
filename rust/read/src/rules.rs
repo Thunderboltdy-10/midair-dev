@@ -2,7 +2,7 @@
 //! (run.rs), where whole programs can be compared with the real thing, and with unknowns (follow.rs), where something is
 //! proven for every number at once.
 use crate::ir::{Bin, Cast, Cmp, Ty, I};
-use std::rc::Rc;
+use std::sync::Arc as Rc;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Val<S> { S(S), A(Rc<Vec<Val<S>>>) }

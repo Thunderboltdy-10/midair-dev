@@ -4,7 +4,7 @@
 use crate::ir::*;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
-use std::rc::Rc;
+use std::sync::Arc as Rc;
 
 /// Everything that has a name gets a number. Different names never get the same one.
 #[derive(Default)]
@@ -16,6 +16,8 @@ enum S { Work(u32, u32, Vec<u32>), Load(u32, u32, u32), Look(u32, u32, u32), Sto
 type Phis = Vec<(u32, Vec<(u32, u32)>)>;
 struct B { phis: Phis, steps: Vec<S>, by: Vec<u32>, outs: Vec<u32> }
 struct Prog { blocks: Vec<B>, last: Phis, /** What nothing in here changes: what it was given, constants, its own room. */ fixed: Vec<u32> }
+
+impl Prog { fn renamed(&self, to: &[u32]) -> Prog { let z = |n: &u32| to[*n as usize]; Prog { last: self.last.clone(), fixed: self.fixed.clone(), blocks: self.blocks.iter().map(|b| B { phis: b.phis.clone(), by: b.by.clone(), outs: b.outs.clone(), steps: b.steps.iter().map(|s| match s { S::Work(t, o, a) => S::Work(*t, z(o), a.clone()), S::Load(t, n, a) => S::Load(*t, z(n), *a), S::Look(t, n, a) => S::Look(*t, z(n), *a), S::Store(n, v, a) => S::Store(z(n), *v, *a), S::Call(t, f, a) => S::Call(*t, z(f), a.clone()) }).collect() }).collect() } } }
 
 /// The functions of which the compiler itself says that they only calculate.
 pub fn pure(text: &str) -> HashSet<String> {
@@ -63,8 +65,8 @@ enum Node { Reg(u32), Work(u32, Vec<u32>), Mem(u32, u32) }
 enum Claim { Read(u32, u32, u32), Write(u32, u32, u32), Call(Option<u32>, u32, Vec<u32>) }
 /// Every value there is, said once, and the registers that each of them depends on.
 #[derive(Default)]
-struct Table { of: HashMap<Node, u32>, list: Vec<Node>, on: Vec<Rc<Vec<u32>>>, own: HashMap<u32, u32>, fixed: HashSet<u32> }
-type Env = HashMap<u32, u32>;
+struct Table { of: crate::Map<Node, u32>, list: Vec<Node>, on: Vec<Rc<Vec<u32>>>, own: crate::Map<u32, u32>, fixed: crate::Set<u32> }
+type Env = crate::Map<u32, u32>;
 impl Table {
     fn get(&mut self, n: Node) -> u32 {
         if let Some(i) = self.of.get(&n) { return *i; } let i = self.list.len() as u32;
@@ -94,17 +96,17 @@ fn one(id: u32, p: &Prog, regs: u32, c: &mut Count, out: &mut String) {
     let words = regs as usize / 64 + 1; let mut need = vec![vec![0u64; words]; n]; let on = |v: &mut Vec<u64>, r: u32| v[r as usize / 64] |= 1 << (r % 64); let off = |v: &mut Vec<u64>, r: u32| v[r as usize / 64] &= !(1 << (r % 64));
     let mut todo: Vec<usize> = (0..n).collect(); let mut waits = vec![true; n]; while let Some(i) = todo.pop() { waits[i] = false; let b = &p.blocks[i]; let mut v = vec![0u64; words]; for o in &b.outs { let o = *o as usize; let phis = if o == n { &p.last } else { let mut w = need[o].clone(); for (r, _) in &p.blocks[o].phis { off(&mut w, *r); } for k in 0..words { v[k] |= w[k]; } &p.blocks[o].phis }; for (_, l) in phis { for (f, a) in l { if *f as usize == i { on(&mut v, *a); } } } } for r in &b.by { on(&mut v, *r); } for s in b.steps.iter().rev() { if let Some(r) = gives(s) { off(&mut v, r); } for r in uses(s) { on(&mut v, r); } } if v != need[i] { need[i] = v; for f in &from[i] { if !waits[*f] { waits[*f] = true; todo.push(*f); } } } }
     let mut order = vec![]; let mut seen = vec![false; n]; let mut st = vec![(0usize, 0usize)]; seen[0] = true; while let Some((b, k)) = st.pop() { if let Some(o) = p.blocks[b].outs.get(k) { st.push((b, k + 1)); let o = *o as usize; if o < n && !seen[o] { seen[o] = true; st.push((o, 0)); } } else { order.push(b); } } order.reverse();
-    let mut before: Vec<Option<(Env, bool)>> = vec![None; n]; let mut after: Vec<Option<(Env, bool)>> = vec![None; n]; before[0] = Some((Env::new(), true)); let fixed = t.fixed.clone();
+    let mut before: Vec<Option<(Env, bool)>> = vec![None; n]; let mut after: Vec<Option<(Env, bool)>> = vec![None; n]; before[0] = Some((Env::default(), true)); let fixed = t.fixed.clone();
     let entered = |phis: &Phis, f: usize, r: u32| phis.iter().find(|x| x.0 == r).and_then(|x| x.1.iter().find(|y| y.0 as usize == f)).map_or(r, |y| y.1);
     // A register that once could not be told keeps its own name there: that way this comes to an end.
-    let mut own: Vec<HashSet<u32>> = vec![HashSet::new(); n]; let mut round = 0; loop { let mut same = true; round += 1; for &i in &order { if i != 0 {
-            let l: Vec<usize> = from[i].iter().copied().filter(|f| after[*f].is_some()).collect(); let mut e = Env::new(); let phis = &p.blocks[i].phis;
+    let mut own: Vec<crate::Set<u32>> = vec![Default::default(); n]; let mut round = 0; loop { let mut same = true; round += 1; for &i in &order { if i != 0 {
+            let l: Vec<usize> = from[i].iter().copied().filter(|f| after[*f].is_some()).collect(); let mut e = Env::default(); let phis = &p.blocks[i].phis;
             for w in 0..words { let mut bits = need[i][w]; while bits != 0 { let r = w as u32 * 64 + bits.trailing_zeros(); bits &= bits - 1; if fixed.contains(&r) || own[i].contains(&r) { continue; } let mut v = None; let mut ok = true; for f in &l { let a = entered(phis, *f, r); let x = t.look(&after[*f].as_ref().unwrap().0, a); if *v.get_or_insert(x) != x { ok = false; break; } }
                 match v { Some(x) if ok && t.list[x as usize] != Node::Reg(r) && !phis.iter().any(|q| t.needs(x, q.0)) && (round < 9 || before[i].as_ref().is_none_or(|b| b.0.get(&r) == Some(&x))) => { e.insert(r, x); } _ => { own[i].insert(r); } } } }
             let clean = l.iter().all(|f| after[*f].as_ref().unwrap().1); let now = Some((e, clean)); if now == before[i] { continue; } before[i] = now; }
             else if after[0].is_some() { continue; } same = false; let (mut e, mut clean) = before[i].clone().unwrap(); through(&p.blocks[i], &mut e, &mut clean, &mut t, &mut |_, _, _| {}); after[i] = Some((e, clean)); }
         if same { break; } }
-    let mut claims: Vec<Claim> = vec![]; let mut has = HashSet::new(); let mut notes = vec![None; n]; let (mut next, mut turns, mut joins) = (vec![], vec![], vec![]); let mut used = HashSet::new();
+    let mut claims: Vec<Claim> = vec![]; let mut has: crate::Set<Claim> = Default::default(); let mut notes = vec![None; n]; let (mut next, mut turns, mut joins) = (vec![], vec![], vec![]); let mut used: crate::Set<u32> = Default::default();
     for &i in &order { let (e0, c0) = before[i].clone().unwrap(); let (mut e, mut clean) = (e0.clone(), c0); let mut g = vec![]; through(&p.blocks[i], &mut e, &mut clean, &mut t, &mut |s, a, x| { g.push(x); used.extend(a.iter().copied()); used.extend(x); let k = match s { S::Load(r, n, _) | S::Look(r, n, _) => Claim::Read(*r, *n, a[0]), S::Store(n, ..) => Claim::Write(*n, a[1], a[0]), S::Call(r, f, _) => Claim::Call(*r, *f, a.to_vec()), S::Work(..) => return }; if has.insert(k.clone()) { claims.push(k); } });
         let l: Vec<u32> = p.blocks[i].by.iter().map(|r| t.look(&e, *r)).collect(); used.extend(l.iter().copied()); turns.push((i, l));
         for o in &p.blocks[i].outs { let phis = if *o as usize == n { &p.last } else { &p.blocks[*o as usize].phis }; let l: Vec<(u32, u32)> = phis.iter().map(|q| (q.0, t.look(&e, entered(phis, i, q.0)))).collect(); used.extend(l.iter().map(|x| x.1)); if *o as usize == n { next.push((i, l)); } else { for (r, x) in l { joins.push((*o, i, r, x)); } } }
@@ -123,6 +125,12 @@ fn one(id: u32, p: &Prog, regs: u32, c: &mut Count, out: &mut String) {
 }
 /// Everything the interpreter is made of, one function on each line.
 pub fn cert(text: &str, m: &Module) -> (String, Count) {
-    let (mut names, mut c, mut out) = (Names::default(), Count::default(), String::new()); let pure = pure(text);
-    for f in &m.funs { if f.blocks.is_empty() { continue; } let id = names.get(format!("call {}", f.name)); match prog(f, &mut names, &pure) { Ok((p, regs)) => one(id, &p, regs, &mut c, &mut out), Err(e) => c.left.push(format!("{}: {e}", f.name)) } } (out, c)
+    let pure = pure(text); let funs: Vec<&Fun> = m.funs.iter().filter(|f| !f.blocks.is_empty()).collect();
+    // Every function is written down with names of its own first, then they all get the same names, in the order of the functions.
+    let made = crate::each(&funs, |f| { let mut n = Names::default(); let id = n.get(format!("call {}", f.name)); (id, prog(f, &mut n, &pure), n) });
+    let mut names = Names::default(); let made: Vec<_> = made.into_iter().map(|(id, p, n)| { let to: Vec<u32> = n.list.into_iter().map(|s| names.get(s)).collect(); (to[id as usize], p, to) }).collect();
+    let mut long: Vec<usize> = (0..made.len()).collect(); long.sort_by_key(|i| std::cmp::Reverse(made[*i].1.as_ref().map_or(0, |p| p.0.blocks.len())));
+    let wrote = crate::each(&long, |i| { let (id, p, to) = &made[*i]; let Ok((p, regs)) = p else { return (String::new(), Count::default()) }; let mut p = p.renamed(to); p.fixed.sort(); let (mut s, mut c) = (String::new(), Count::default()); one(*id, &p, *regs, &mut c, &mut s); (s, c) });
+    let mut place = vec![0; long.len()]; for (k, i) in long.iter().enumerate() { place[*i] = k; } let (mut c, mut out) = (Count::default(), String::with_capacity(wrote.iter().map(|w| w.0.len()).sum()));
+    for (i, x) in made.iter().enumerate() { match &x.1 { Ok(_) => { let (s, k) = &wrote[place[i]]; out.push_str(s); c.funs += k.funs; c.steps += k.steps; c.claims += k.claims; c.names += k.names; } Err(e) => c.left.push(format!("{}: {e}", funs[i].name)) } } (out, c)
 }

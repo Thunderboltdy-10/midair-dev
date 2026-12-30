@@ -1,3 +1,5 @@
+import Std.Data.HashSet
+import Std.Data.HashMap
 /-!
 # The map of a language misses nothing
 
@@ -92,14 +94,14 @@ inductive Node where
   | work (op : Nat) (args : List Nat)
   /-- What memory held there when everything began. -/
   | mem (size at_ : Nat)
-deriving DecidableEq
+deriving DecidableEq, Hashable
 
 /-- One thing that can happen. -/
 inductive Claim where
   | read (to size at_ : Nat)
   | write (size at_ value : Nat)
   | call (to : Option Nat) (what : Nat) (args : List Nat)
-deriving DecidableEq
+deriving DecidableEq, Hashable
 
 abbrev Env := List (Nat × Nat)
 
@@ -165,6 +167,42 @@ def Node.before (i : Nat) : Node → Bool
   | .work _ l => l.all (· < i)
   | .mem _ a => a < i
 
+/-- How to find out whether the map says something. The proof is about walking through its lists (`Has.lists`); what runs are tables made
+from them (`Has.tables`), which give the same answers (`tables_are`). -/
+structure Has where
+  claim : Claim → Bool
+  turn : Nat × List Nat → Bool
+  join : (Nat × Nat) × (Nat × Nat) → Bool
+  next : Nat × List Nat → Bool
+
+def Has.lists (M : Map) : Has := ⟨M.claims.contains, M.turns.contains, M.joins.contains, M.next.contains⟩
+def Has.tables (M : Map) : Has :=
+  let c := Std.HashSet.ofList M.claims
+  let t := Std.HashSet.ofList M.turns
+  let j := Std.HashSet.ofList M.joins
+  let n := Std.HashSet.ofList M.next
+  ⟨fun x => c.contains x, fun x => t.contains x, fun x => j.contains x, fun x => n.contains x⟩
+
+theorem tables_are (M : Map) : Has.tables M = Has.lists M := by
+  simp only [Has.tables, Has.lists, Has.mk.injEq]
+  exact ⟨funext fun _ => Std.HashSet.contains_ofList, funext fun _ => Std.HashSet.contains_ofList,
+    funext fun _ => Std.HashSet.contains_ofList, funext fun _ => Std.HashSet.contains_ofList⟩
+
+/-- The same for what is known about registers. -/
+def quick (e : Env) : Std.HashMap Nat Nat := e.foldr (fun x t => t.insert x.1 x.2) ∅
+theorem quick_is (e : Env) (r : Nat) : (quick e)[r]? = e.lookup r := by
+  induction e with
+  | nil => simp [quick]
+  | cons x l ih =>
+    obtain ⟨a, b⟩ := x
+    have : quick ((a, b) :: l) = (quick l).insert a b := rfl
+    rw [this, Std.HashMap.getElem?_insert, List.lookup]
+    by_cases h : a = r
+    · subst h; simp
+    · have h1 : (a == r) = false := by simpa using h
+      have h2 : (r == a) = false := by simpa using fun e => h e.symm
+      simp only [h1, h2]; exact ih
+
 def isFixed (M : Map) (r : Nat) : Bool := M.fixed[r]? == some true
 def ons (M : Map) (i : Nat) : List Nat := (M.on[i]?).getD []
 
@@ -196,53 +234,58 @@ def fits (M : Map) (r : Nat) (g : Option Nat) (n : Option Node) : Bool :=
 /-- What is read is only known if nothing was written before. -/
 def first (clean : Bool) (n x : Nat) : Option Node := if clean then some (.mem n x) else none
 
-def one (M : Map) (i : Ins) (g : Option Nat) (e : Env) (clean : Bool) : Option (Env × Bool) :=
+def one (H : Has) (M : Map) (i : Ins) (g : Option Nat) (e : Env) (clean : Bool) : Option (Env × Bool) :=
   match i with
   | .work to op args => if fits M to g ((looks M e args).map (.work op)) then some (set M e to g, clean) else none
   | .load to n a => match look M e a with
-    | some x => if M.claims.contains (.read to n x) && fits M to g (first clean n x) then some (set M e to g, clean) else none
+    | some x => if H.claim (.read to n x) && fits M to g (first clean n x) then some (set M e to g, clean) else none
     | none => none
   | .look to n a => match look M e a with
-    | some x => if M.claims.contains (.read to n x) && fits M to g none then some (set M e to g, clean) else none
+    | some x => if H.claim (.read to n x) && fits M to g none then some (set M e to g, clean) else none
     | none => none
   | .store n v a => match look M e a, look M e v with
-    | some x, some y => if M.claims.contains (.write n x y) then some (e, false) else none
+    | some x, some y => if H.claim (.write n x y) then some (e, false) else none
     | _, _ => none
   | .call none f args => match looks M e args with
-    | some l => if M.claims.contains (.call none f l) then some (e, false) else none
+    | some l => if H.claim (.call none f l) then some (e, false) else none
     | none => none
   | .call (some r) f args => match looks M e args with
-    | some l => if M.claims.contains (.call (some r) f l) && fits M r g none then some (set M e r g, false) else none
+    | some l => if H.claim (.call (some r) f l) && fits M r g none then some (set M e r g, false) else none
     | none => none
 
-def all (M : Map) : List Ins → List (Option Nat) → Env → Bool → Option (Env × Bool)
+def all (H : Has) (M : Map) : List Ins → List (Option Nat) → Env → Bool → Option (Env × Bool)
   | [], [], e, c => some (e, c)
-  | i :: l, g :: k, e, c => match one M i g e c with | some (e, c) => all M l k e c | none => none
+  | i :: l, g :: k, e, c => match one H M i g e c with | some (e, c) => all H M l k e c | none => none
   | _, _, _, _ => none
 
 /-- What is known about a register once a block has been entered, in terms of what was there before. -/
-def entered (M : Map) (phis : List (Nat × List (Nat × Nat))) (from_ : Nat) (e : Env) (r : Nat) : Option Nat :=
+def entered (phis : List (Nat × List (Nat × Nat))) (from_ : Nat) (look : Nat → Option Nat) (r : Nat) : Option Nat :=
   match phis.lookup r with
-  | none => look M e r
-  | some l => match l.lookup from_ with | some a => look M e a | none => look M e r
+  | none => look r
+  | some l => match l.lookup from_ with | some a => look a | none => look r
 
-def edge (P : Prog) (M : Map) (n : Nat) (e : Env) (clean : Bool) (m : Nat) : Bool :=
-  if m = P.blocks.size then (match P.last.mapM fun p => entered M P.last n e p.1 with | some l => M.next.contains (n, l) | none => false) else
+def lookQuick (M : Map) (e : Std.HashMap Nat Nat) (r : Nat) : Option Nat := match e[r]? with | some i => some i | none => (M.own[r]?).join
+theorem lookQuick_is (M : Map) (e : Env) : lookQuick M (quick e) = look M e := by funext r; simp only [lookQuick, look, quick_is]
+
+def edge (H : Has) (P : Prog) (M : Map) (n : Nat) (at_ : Nat → Option Nat) (clean : Bool) (m : Nat) : Bool :=
+  if m = P.blocks.size then (match P.last.mapM fun p => entered P.last n at_ p.1 with | some l => H.next (n, l) | none => false) else
   match P.blocks[m]?, M.notes[m]? with
   | some b, some (some k) => (!k.clean || clean) &&
-    b.phis.all (fun p => !isFixed M p.1 && match entered M b.phis n e p.1 with | some i => M.joins.contains ((m, n), (p.1, i)) | none => false) &&
-    k.env.all fun x => entered M b.phis n e x.1 == some x.2 && (ons M x.2).all fun r => (b.phis.lookup r).isNone
+    b.phis.all (fun p => !isFixed M p.1 && match entered b.phis n at_ p.1 with | some i => H.join ((m, n), (p.1, i)) | none => false) &&
+    k.env.all fun x => entered b.phis n at_ x.1 == some x.2 && (ons M x.2).all fun r => (b.phis.lookup r).isNone
   | _, _ => false
 
-def block (P : Prog) (M : Map) (n : Nat) : Bool :=
+def block (H : Has) (P : Prog) (M : Map) (n : Nat) : Bool :=
   match P.blocks[n]?, M.notes[n]? with
-  | some b, some (some k) => match all M b.steps k.gives k.env k.clean with
-    | some (e, c) => (match looks M e b.by_ with | some l => M.turns.contains (n, l) | none => false) && b.outs.all (edge P M n e c)
+  | some b, some (some k) => match all H M b.steps k.gives k.env k.clean with
+    | some (e, c) => (match looks M e b.by_ with | some l => H.turn (n, l) | none => false) && (let q := quick e; b.outs.all (edge H P M n (lookQuick M q) c))
     | none => false
   | _, _ => true
 
-def check (P : Prog) (M : Map) : Bool :=
-  ordered M && owned M && (match M.notes[0]? with | some (some k) => k.env.isEmpty | _ => false) && (List.range P.blocks.size).all (block P M)
+def checkBy (H : Has) (P : Prog) (M : Map) : Bool :=
+  ordered M && owned M && (match M.notes[0]? with | some (some k) => k.env.isEmpty | _ => false) && (List.range P.blocks.size).all (block H P M)
+
+def check (P : Prog) (M : Map) : Bool := checkBy (Has.tables M) P M
 
 /-! ## Why a yes can be believed -/
 
@@ -422,7 +465,7 @@ structure Known (W : World V) (M : Map) (m0 : Nat → V → V) (e : Env) (clean 
 
 /-- One step that was found to be right: what it does is in the map, and what is noted afterwards is so. -/
 theorem one_ok (o : ordered M = true) (w : owned M = true) {i : Ins} {g : Option Nat} {e e' : Env} {c c' : Bool} {s t : Now V}
-    {x : Option (Event V)} (h : one M i g e c = some (e', c')) (k : Known W M m0 e c s) (st : Step W i s x t) :
+    {x : Option (Event V)} (h : one (Has.lists M) M i g e c = some (e', c')) (k : Known W M m0 e c s) (st : Step W i s x t) :
     Known W M m0 e' c' t ∧ ∀ y, x = some y → ∃ a ∈ M.claims, a.is (val W M.table m0 s.regs) y := by
   have la : ∀ {r i}, look M e r = some i → val W M.table m0 s.regs i = s.regs r := fun h => look_ok w k.env.holds h
   have ls : ∀ {l k'}, looks M e l = some k' → k'.map (val W M.table m0 s.regs) = l.map s.regs := fun h => looks_ok w k.env.holds h
@@ -493,7 +536,7 @@ theorem one_ok (o : ordered M = true) (w : owned M = true) {i : Ins} {g : Option
     · cases h
 
 theorem entered_ok (w : owned M = true) {e : Env} {f : Nat → V} (he : Every W M m0 e f) (phis : List (Nat × List (Nat × Nat))) (n r i : Nat)
-    (h : entered M phis n e r = some i) : val W M.table m0 f i = enter phis n f r := by
+    (h : entered phis n (look M e) r = some i) : val W M.table m0 f i = enter phis n f r := by
   unfold entered at h; unfold enter
   cases hp : phis.lookup r with
   | none => simp only [hp] at h ⊢; exact look_ok w he.holds h
@@ -503,21 +546,21 @@ theorem entered_ok (w : owned M = true) {e : Env} {f : Nat → V} (he : Every W 
 
 /-- What `check` makes sure of, wherever one is. -/
 def Fine (W : World V) (P : Prog) (M : Map) (m0 : Nat → V → V) (n : Nat) (l : List Ins) (s : Now V) : Prop :=
-  ∃ e c k e' c' b, all M l k e c = some (e', c') ∧ Known W M m0 e c s ∧ P.blocks[n]? = some b ∧
-    (match looks M e' b.by_ with | some l => M.turns.contains (n, l) | none => false) = true ∧ b.outs.all (edge P M n e' c') = true
+  ∃ e c k e' c' b, all (Has.lists M) M l k e c = some (e', c') ∧ Known W M m0 e c s ∧ P.blocks[n]? = some b ∧
+    (match looks M e' b.by_ with | some l => M.turns.contains (n, l) | none => false) = true ∧ b.outs.all (edge (Has.lists M) P M n (look M e') c') = true
 
-theorem begins (h : (List.range P.blocks.size).all (block P M) = true) {n : Nat} {b : Block} {k : Note} (hb : P.blocks[n]? = some b)
+theorem begins (h : (List.range P.blocks.size).all (block (Has.lists M) P M) = true) {n : Nat} {b : Block} {k : Note} (hb : P.blocks[n]? = some b)
     (hk : M.notes[n]? = some (some k)) {s : Now V} (ok : Known W M m0 k.env k.clean s) : Fine W P M m0 n b.steps s := by
   have := List.all_eq_true.mp h n (List.mem_range.mpr (small hb))
-  simp only [block, hb, hk] at this
+  simp only [block, hb, hk, lookQuick_is] at this
   split at this
   · rename_i e c ha
     simp only [Bool.and_eq_true] at this
     exact ⟨_, _, _, _, _, b, ha, ok, hb, this.1, this.2⟩
   · cases this
 
-theorem fine (h : check P M = true) {n : Nat} {l : List Ins} {s : Now V} (a : At W P r0 m0 n l s) : Fine W P M m0 n l s := by
-  simp only [check, Bool.and_eq_true] at h
+theorem fine (h : checkBy (Has.lists M) P M = true) {n : Nat} {l : List Ins} {s : Now V} (a : At W P r0 m0 n l s) : Fine W P M m0 n l s := by
+  simp only [checkBy, Bool.and_eq_true] at h
   obtain ⟨⟨⟨o, w⟩, h0⟩, hb⟩ := h
   induction a with
   | begin b0 =>
@@ -573,8 +616,9 @@ end
 /-- **If the check says yes, nothing is missing.** For every interpreter, every instruction, and everything that can happen while it runs. -/
 theorem complete (P : Prog) (M : Map) (h : check P M = true) : Complete P M := by
   intro V _ W r0 m0 n l s a
+  rw [check, tables_are] at h
   obtain ⟨e, c, k, e', c', b, ha, ok, hb, ht, ho⟩ := fine h a
-  simp only [check, Bool.and_eq_true] at h
+  simp only [checkBy, Bool.and_eq_true] at h
   obtain ⟨⟨⟨o, w⟩, _⟩, _⟩ := h
   refine ⟨?_, ?_⟩
   · intro i r ev t hl st; subst hl
@@ -615,7 +659,7 @@ theorem complete (P : Prog) (M : Map) (h : check P M = true) : Complete P M := b
           simp only [Bool.and_eq_true] at hq
           have hq := hq.2
           split at hq
-          · rename_i i hi; exact ⟨_, by simpa using hq, rfl, rfl, entered_ok w ok.env _ _ _ _ hi⟩
+          · rename_i i hi; exact ⟨_, List.contains_iff_mem.mp hq, rfl, rfl, entered_ok w ok.env _ _ _ _ hi⟩
           · cases hq
         · cases he
       · intro hm
@@ -623,7 +667,7 @@ theorem complete (P : Prog) (M : Map) (h : check P M = true) : Complete P M := b
         simp only [edge, if_true] at he
         split at he
         · rename_i l hl
-          exact ⟨_, by simpa using he, rfl, mapM_ok (fun (p : Nat × List (Nat × Nat)) => enter P.last n s.regs p.1) _ (fun x i hx => entered_ok w ok.env _ _ _ _ hx) _ _ hl⟩
+          exact ⟨_, List.contains_iff_mem.mp he, rfl, mapM_ok (fun (p : Nat × List (Nat × Nat)) => enter P.last n s.regs p.1) _ (fun x i hx => entered_ok w ok.env _ _ _ _ hx) _ _ hl⟩
         · cases he
 
 #print axioms complete
@@ -699,24 +743,45 @@ def numbers (s : String) : Array Nat := Id.run do
 end Midair.Map
 
 open Midair.Map in
+/-- One line of a file: which function, how many steps, how many things that can happen, and the answer. -/
+def answer (line : String) : Option (Nat × Nat × Nat × Bool) :=
+  match (function.run 0).run (numbers line) with
+  | none => none
+  | some ((name, p, m), _) => some (name, p.blocks.foldl (fun n b => n + b.steps.length + b.phis.length) 0, m.claims.length, check p m)
+
 def main (args : List String) : IO UInt32 := do
   let mut bad : UInt32 := 0
   for f in args do
     let h ← IO.FS.Handle.mk f .read
+    -- Functions have nothing to do with each other, so several are looked at at once. Few at a time go to one worker, long ones alone.
+    let mut work := #[]
+    let mut some_ := #[]
+    let mut size := 0
+    repeat
+      let l ← h.getLine
+      if l.isEmpty then break
+      some_ := some_.push l
+      size := size + l.utf8ByteSize
+      if size > 200000 then
+        let now := some_
+        work := work.push (Task.spawn fun _ => now.map answer)
+        some_ := #[]
+        size := 0
+    let now := some_
+    work := work.push (Task.spawn fun _ => now.map answer)
     let mut funs := 0
     let mut steps := 0
     let mut claims := 0
     let mut no := 0
-    repeat
-      let l ← h.getLine
-      if l.isEmpty then break
-      match (function.run 0).run (numbers l) with
-      | none => IO.println s!"{f}: line {funs + 1} cannot be read"; no := no + 1
-      | some ((name, p, m), _) =>
-        steps := steps + p.blocks.foldl (fun n b => n + b.steps.length + b.phis.length) 0
-        claims := claims + m.claims.length
-        if !check p m then IO.println s!"{f}: function {name}, line {funs + 1}: no"; no := no + 1
-      funs := funs + 1
+    for t in work do
+      for a in t.get do
+        funs := funs + 1
+        match a with
+        | none => IO.println s!"{f}: line {funs} cannot be read"; no := no + 1
+        | some (name, n, c, ok) =>
+          steps := steps + n
+          claims := claims + c
+          if !ok then IO.println s!"{f}: function {name}, line {funs}: no"; no := no + 1
     IO.println s!"{f}: {funs - no} of {funs} functions, {steps} steps: nothing is missing in what the map says; {claims} things that can happen"
     if no != 0 || funs == 0 then bad := 1
   pure bad

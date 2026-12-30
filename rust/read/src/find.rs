@@ -3,7 +3,7 @@
 use crate::ir::*;
 use crate::run::{From, Machine, Place, Trace};
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
+use std::sync::Arc as Rc;
 
 /// Who gives each value inside one function.
 pub fn defs(f: &Fun) -> HashMap<u32, (u32, u32)> { let mut d = HashMap::new(); for (b, x) in f.blocks.iter().enumerate() { for (l, y) in x.lines.iter().enumerate() { if let Some(r) = y.to { d.insert(r, (b as u32, l as u32)); } } for (k, p) in x.phis.iter().enumerate() { d.insert(p.0, (b as u32, u32::MAX - k as u32)); } } d }
@@ -109,7 +109,7 @@ pub fn readers(m: &Module, f: &Facts) -> (String, Vec<Place>, Vec<Place>) {
 pub fn swap(m: Module, fields: &[i64], fetch: &HashSet<Place>, args: &[&str], pick: (usize, usize)) -> Result<(usize, usize), String> {
     let n = fields.len(); type One = (u64, u64, u64); let of = move |c: &Call, f: &[i64], own: &[(u64, u64)]| -> Option<One> { let code = c.way[0].value; (sig(&c.way).starts_with(f) && !own.iter().any(|(a, n)| code >= *a && code < a + n)).then(|| (c.way[n - 1].object, c.way[n - 1].value, code)) };
     let count = { let (x, r) = watch(m.clone(), args, fetch.clone())?; r?; let own = x.own(); let l: Vec<One> = calls(x.trace.as_ref().unwrap()).iter().filter_map(|c| of(c, fields, &own)).collect(); if std::env::var("WHY").is_ok() { for (i, c) in l.iter().enumerate().skip(l.len().saturating_sub(50)) { eprintln!("call {} from the end: {:x}", l.len() - i, c.0); } } l.len() }; if count < pick.0.max(pick.1) { return Err(format!("only {count} calls")); }
-    let mut x = Machine::new(m)?; x.trace = Some(Box::new(Trace { fetch: fetch.clone(), ..Default::default() })); let told = std::rc::Rc::new(std::cell::Cell::new((0, 0))); let tell = told.clone(); let (off, f, mut go) = (fields[n - 1] as u64, fields.to_vec(), Follow::default()); let (mut l, mut done, mut by): (Vec<One>, bool, u32) = (vec![], false, 0); let (p, q) = (count - pick.0, count - pick.1); let own = x.own();
+    let mut x = Machine::new(m)?; x.trace = Some(Box::new(Trace { fetch: fetch.clone(), ..Default::default() })); let told = std::sync::Arc::new(std::cell::Cell::new((0, 0))); let tell = told.clone(); let (off, f, mut go) = (fields[n - 1] as u64, fields.to_vec(), Follow::default()); let (mut l, mut done, mut by): (Vec<One>, bool, u32) = (vec![], false, 0); let (p, q) = (count - pick.0, count - pick.1); let own = x.own();
     x.each = Some(Box::new(move |t| {
         let caller = go.now.0; if let Some(c) = go.next(t, *t.fetched.last().unwrap()) { if let Some(e) = of(&c, &f, &own) { if done { for (i, j) in [(p, q), (q, p)] { if e.0 == l[i].0 { let (a, b) = tell.get(); tell.set((a + 1, b + (e.2 == l[j].2) as usize)); } } } else { l.push(e); if l.len() == q + 1 { by = caller; } } } return vec![]; }
         if !done && l.len() > q { let (a, b) = (l[p], l[q]); if go.now.0 == by { // whoever called it goes on, so it is over

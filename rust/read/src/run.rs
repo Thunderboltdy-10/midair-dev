@@ -3,7 +3,7 @@
 use crate::ir::*;
 use crate::rules::{self, Rules, Val};
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::sync::Arc as Rc;
 
 pub struct Real;
 fn mask(n: u32) -> u128 { if n >= 128 { u128::MAX } else { (1 << n) - 1 } }

@@ -198,17 +198,17 @@ This is tested, not proven: slots can be used through a pointer that something e
 
 What tests cannot show is that there is nothing else. `proofs/Map.lean` says what it means that a map of an interpreter misses nothing: whatever one of its functions does, at whatever moment and with whatever values, the map has every read, every write and every call, with the exact place and the exact values, what decides where it goes on, and what it gives back. There is no "unknown" in it: a value that comes out of memory, out of a call or around a loop gets a name, and the map says what each name stands for. The file has a check for all of that, and Lean has proven, once and for every interpreter, that a yes from this check can be believed. `node factory/proof.js lua` writes down all functions of an interpreter with their maps, runs the check on them, and then makes sure that it says no to maps with one thing taken out.
 
-| | Functions, all of them proven | Steps | Things that can happen | Maps with one thing taken out, all refused | How long the proof takes |
+| | Functions, all of them proven | Steps | Things that can happen | Maps with one thing taken out, all refused | Writing it down and proving it, 4 processors |
 |---|---|---|---|---|---|
-| Lua 5.4 | 1,089 | 23,772 | 10,462 | 1,873 | 0.4 s |
+| Lua 5.4 | 1,089 | 23,772 | 10,462 | 1,873 | 0.2 s |
 | Wren 0.4 | 496 | 8,454 | 4,389 | 1,615 | 0.1 s |
-| JavaScript (QuickJS) | 1,993 | 78,718 | 30,767 | 1,792 | 1.5 s |
-| Python 3.13 | 12,546 | 317,057 | 137,828 | 1,404 | 6.4 s |
-| Ruby 3.4 (`miniruby`) | 14,688 | 294,188 | 151,333 | 1,336 | 5.9 s |
-| PHP 8.4 (without extensions) | 8,374 | 564,028 | 215,655 | 1,483 | 27.8 s |
-| Perl 5.40 | 3,381 | 229,880 | 89,769 | 1,510 | 3.5 s |
-| Tcl 8.6 | 2,892 | 203,333 | 92,406 | 1,504 | 2.9 s |
-| Janet 1.37 | 1,521 | 36,199 | 16,133 | 1,689 | 0.5 s |
+| JavaScript (QuickJS) | 1,993 | 78,718 | 30,767 | 1,792 | 0.5 s |
+| Python 3.13 | 12,546 | 317,057 | 137,828 | 1,404 | 3.0 s |
+| Ruby 3.4 (`miniruby`) | 14,688 | 294,188 | 151,333 | 1,336 | 2.1 s |
+| PHP 8.4 (without extensions) | 8,374 | 564,028 | 215,655 | 1,483 | 6.5 s |
+| Perl 5.40 | 3,381 | 229,880 | 89,769 | 1,510 | 1.5 s |
+| Tcl 8.6 | 2,892 | 203,333 | 92,406 | 1,504 | 1.7 s |
+| Janet 1.37 | 1,521 | 36,199 | 16,133 | 1,689 | 0.3 s |
 
 The last five were added with nothing but where their source is and how it is built (`"only": "proof"` in `languages.json`: midair cannot update programs in them yet). Words written for the processor itself count as a call that can do anything. Parts that a language loads from files of their own, and machine code that it makes while it runs, are not in these maps.
 

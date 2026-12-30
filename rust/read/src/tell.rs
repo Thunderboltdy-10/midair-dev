@@ -8,12 +8,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 pub use book::Book as Lines;
 
 #[derive(Clone, Debug)]
-pub struct Told { /** The function that carries out instructions, and the block where the next one is chosen. */ pub fun: usize, pub block: u32, /** What a door has to hand over: first the state, then these registers. */ pub also: Vec<u32>, pub text: String, /** The kind of thing that holds code, and where in it the code is. */ pub holder: (i64, Option<std::rc::Rc<str>>) }
+pub struct Told { /** The function that carries out instructions, and the block where the next one is chosen. */ pub fun: usize, pub block: u32, /** What a door has to hand over: first the state, then these registers. */ pub also: Vec<u32>, pub text: String, /** The kind of thing that holds code, and where in it the code is. */ pub holder: (i64, Option<std::sync::Arc<str>>) }
 
 /// How a register that was given its value before the first instruction is found: which fields are followed, one after the other, and
 /// whether each is the one that leads from a function to its code.
 type Path = Vec<(i64, bool)>;
-type Holder = (i64, Option<std::rc::Rc<str>>);
+type Holder = (i64, Option<std::sync::Arc<str>>);
 fn path(f: &Fun, d: &HashMap<u32, (u32, u32)>, h: &Holder, r: u32, deep: u32) -> Path {
     let Some((b, l)) = d.get(&r).filter(|x| x.1 < u32::MAX / 2 && deep < 12) else { return vec![(0, false)] }; let y = &f.blocks[*b as usize].lines[*l as usize]; match &y.i {
         I::Load(Ty::Ptr, Op::R(a)) => { let mut p = path(f, d, h, *a, deep + 1); p.push((0, false)); p } I::At(Op::R(a), o, w) if w.is_empty() => { let mut p = path(f, d, h, *a, deep + 1); let e = p.last_mut().unwrap(); e.0 += o; e.1 = *o == h.0 && (h.1.is_none() || y.of == h.1); p } _ => vec![(0, false)] }
@@ -76,7 +76,7 @@ pub fn show(l: &[book::Ins]) { let s = |x: &book::Slot| format!("{}{}", (b'a' + 
 
 /// Runs a program and reads every function that it calls, from its first instruction to everything that can be reached from there.
 pub fn all(m: &Module, holder: i64, args: &[&str]) -> Result<(), String> {
-    use std::cell::RefCell; use std::rc::Rc; let t = tell(m, (holder, None))?; let b = lines(&t.text).ok_or("what was written down cannot be read again")?; let h = hearts(m); let regs: Vec<u32> = h[0].state.iter().map(|x| x.0).collect(); #[derive(Default)] struct Seen { born: std::collections::HashSet<u64>, had: std::collections::HashSet<u64>, good: usize, steps: usize, bad: BTreeMap<String, usize>, far: Vec<usize> } let seen = Rc::new(RefCell::new(Seen::default())); let s2 = seen.clone(); let full = std::env::var("WHY").is_ok(); let pc = regs[b.pc];
+    use std::cell::RefCell; use std::sync::Arc as Rc; let t = tell(m, (holder, None))?; let b = lines(&t.text).ok_or("what was written down cannot be read again")?; let h = hearts(m); let regs: Vec<u32> = h[0].state.iter().map(|x| x.0).collect(); #[derive(Default)] struct Seen { born: std::collections::HashSet<u64>, had: std::collections::HashSet<u64>, good: usize, steps: usize, bad: BTreeMap<String, usize>, far: Vec<usize> } let seen = Rc::new(RefCell::new(Seen::default())); let s2 = seen.clone(); let full = std::env::var("WHY").is_ok(); let pc = regs[b.pc];
     let mut x = crate::run::Machine::new(m.clone())?; x.watch = Some(crate::run::Watch { at: (h[0].fun, h[0].block as usize), used: vec![], tell: Box::new(move |_, _, r, _| { let s = &mut *s2.borrow_mut(); let crate::rules::Val::S(v) = &r[pc as usize] else { return }; let at = *v as u64; let _ = &s.born;
         if !s.had.insert(at) { return; } let mut bytes = vec![]; let mut p = at - 64; while bytes.len() < 1 << 18 { match crate::run::peek(p) { Some(v) => bytes.extend(v.to_le_bytes()), None => break } p += 8; } // The state is ahead of the instruction by a fixed number of bytes; try each function once, from where it was first seen.
         let st = b.first.len(); let _ = st; for k in [0u64, 1, 2, 4, 8] { let text = book::Text { at: at - k, is: &bytes[64 - k as usize..], more: None }; if let Ok(l) = b.read(text) { if l.iter().any(|x| x.state[b.pc] == at && x.start == at - k) { if l.iter().any(|x| s.had.contains(&x.state[b.pc]) && x.state[b.pc] != at) { return; } for x in &l { s.had.insert(x.state[b.pc]); } s.good += 1; s.steps += l.len(); if full { println!("--- {at:x}"); show(&l); } s.far.push(l.len()); return; } } else if let Err(e) = b.read(text) { if l_state(&b, text) == Some(at) { *s.bad.entry(e).or_default() += 1; return; } } } }) });
@@ -85,7 +85,7 @@ pub fn all(m: &Module, holder: i64, args: &[&str]) -> Result<(), String> {
 /// The field of the code that says how many slots a call of it needs. In every function that a program calls it is enough for all that the
 /// function's instructions use, never far more, and it goes up and down with that.
 pub fn room(m: &Module, t: &Told, code: u32, size: i64, fields: &[(i64, u64)], call: Option<(i64, &[i64])>, args: &[&str]) -> Result<(Option<(i64, u64)>, Vec<Option<i64>>), String> {
-    use std::cell::RefCell; use std::rc::Rc; let b = lines(&t.text).ok_or("what was written down cannot be read again")?; let h = hearts(m); let pc = h[0].state[b.pc].0; let seen: Rc<RefCell<HashMap<u64, Vec<(i64, i64)>>>> = Default::default(); let had = seen.clone(); let l: Vec<(i64, u64)> = fields.iter().copied().filter(|f| f.1 <= 8 && f.0 + f.1 as i64 <= size).collect(); let l2 = l.clone();
+    use std::cell::RefCell; use std::sync::Arc as Rc; let b = lines(&t.text).ok_or("what was written down cannot be read again")?; let h = hearts(m); let pc = h[0].state[b.pc].0; let seen: Rc<RefCell<HashMap<u64, Vec<(i64, i64)>>>> = Default::default(); let had = seen.clone(); let l: Vec<(i64, u64)> = fields.iter().copied().filter(|f| f.1 <= 8 && f.0 + f.1 as i64 <= size).collect(); let l2 = l.clone();
     let bases: Rc<RefCell<Vec<Option<Option<i64>>>>> = Rc::new(RefCell::new(vec![None; b.frames.len()])); let b2 = bases.clone(); let all: Vec<u32> = h[0].state.iter().map(|x| x.0).chain(t.also.iter().copied()).collect(); let call: Option<(i64, Vec<i64>)> = call.map(|c| (c.0, c.1.to_vec()));
     let get = |p: u64, n: u64| -> Option<u64> { let v = crate::run::peek(p & !7)?; let s = p % 8 * 8; let v = v >> s; Some(if n >= 8 { v } else { v & (1 << (8 * n)) - 1 }) };
     let mut x = crate::run::Machine::new(m.clone())?; x.watch = Some(crate::run::Watch { at: (h[0].fun, h[0].block as usize), used: vec![], tell: Box::new(move |_, _, r, _| {
