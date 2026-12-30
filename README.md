@@ -212,6 +212,8 @@ What tests cannot show is that there is nothing else. `proofs/Map.lean` says wha
 
 The last five were added with nothing but where their source is and how it is built (`"only": "proof"` in `languages.json`: midair cannot update programs in them yet). Words written for the processor itself count as a call that can do anything. Parts that a language loads from files of their own, and machine code that it makes while it runs, are not in these maps.
 
+**This is not only so for these nine.** `always_mapped` in the same file proves that every program made of LLVM's steps has a map that misses nothing, whichever language it belongs to, and `plain` makes it. What was left was that midair knows all of LLVM's steps. `node factory/llvm.js` holds it against LLVM's own tests: 33,801 programs with every kind of step, for every processor LLVM knows, 322,157 functions, all mapped and proven (one more describes a structure with more parts than there is memory, and is left out). 49,920 sizes and places of random data for 416 kinds of computer are the ones LLVM works out.
+
 No program of the language is run for this, and a new language needs nothing new. What it stands on: that `midair-read` writes the steps down as they are (one rule for each kind of step, in `cert.rs`), that LLVM's steps mean what LLVM says, that the interpreter does nothing LLVM leaves undefined, and that Lean is right.
 
 What is not proven yet: this map says everything about each function of an interpreter by itself. What midair makes of it, such as which slots an instruction uses and where a running function goes on, is worked out by `tell.rs` and `carry.rs`, and held against real programs as said above. Those are to be taken from the proven map next, with a proof of their own.

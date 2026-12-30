@@ -45,6 +45,22 @@ jobs:
       - run: node factory/shake.js ${{ matrix.language }}
         if: matrix.language == 'lua'
       - run: git diff --stat; head -20 factory/packs/${{ matrix.language }}.json || true
+  llvm:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: sudo apt-get update -q && sudo apt-get install -yq clang-18 lld-18 llvm-18
+      - run: cargo build --release -p midair-read
+        working-directory: rust
+      - run: |
+          curl -sSfL --retry 3 https://github.com/leanprover/lean4/releases/download/v4.24.0/lean-4.24.0-linux.tar.zst -o /tmp/lean.tar.zst
+          echo "b14f5e5159219dd1a1956c3b806813319f5e94ccd5bdfd56f54520609a5bb5ec  /tmp/lean.tar.zst" | sha256sum -c
+          mkdir /tmp/lean && tar -I zstd -xf /tmp/lean.tar.zst -C /tmp/lean --strip-components 1
+      - run: node factory/proof.js check
+        env: { MIDAIR_LEAN: /tmp/lean/bin }
+      - run: node factory/llvm.js ${{ github.run_number }}
   proofs:
     runs-on: ubuntu-24.04
     steps:
@@ -53,5 +69,5 @@ jobs:
           curl -sSfL --retry 3 https://github.com/leanprover/lean4/releases/download/v4.24.0/lean-4.24.0-linux.tar.zst -o /tmp/lean.tar.zst
           echo "b14f5e5159219dd1a1956c3b806813319f5e94ccd5bdfd56f54520609a5bb5ec  /tmp/lean.tar.zst" | sha256sum -c
           mkdir /tmp/lean && tar -I zstd -xf /tmp/lean.tar.zst -C /tmp/lean --strip-components 1
-      - run: cat <(/tmp/lean/bin/lean proofs/Promise.lean) <(/tmp/lean/bin/lean proofs/Map.lean) | tee /tmp/said && ! grep -q 'sorryAx\|error' /tmp/said && grep -q Map.complete /tmp/said
+      - run: cat <(/tmp/lean/bin/lean proofs/Promise.lean) <(/tmp/lean/bin/lean proofs/Map.lean) | tee /tmp/said && ! grep -q 'sorryAx\|error' /tmp/said && grep -q Map.complete /tmp/said && grep -q Map.always_mapped /tmp/said
         shell: bash

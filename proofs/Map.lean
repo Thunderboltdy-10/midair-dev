@@ -672,6 +672,189 @@ theorem complete (P : Prog) (M : Map) (h : check P M = true) : Complete P M := b
 
 #print axioms complete
 
+/-! ## Every program has a map
+
+The check above answers for one program at a time. This is about all of them: whatever a program does, as long as it is made of these steps
+and goes nowhere outside itself, it has a map that misses nothing, and `plain` makes it. So a language that is new cannot turn out to have
+none. The maps that midair makes say more about each value; if one of them were ever refused, this one is always there. -/
+
+def Ins.within (N : Nat) : Ins → Bool
+  | .work to _ l => decide (to < N) && l.all (decide <| · < N)
+  | .load to _ a | .look to _ a => decide (to < N) && decide (a < N)
+  | .store _ v a => decide (v < N) && decide (a < N)
+  | .call to _ l => (match to with | none => true | some r => decide (r < N)) && l.all (decide <| · < N)
+
+def within (N : Nat) (phis : List (Nat × List (Nat × Nat))) : Bool := phis.all fun p => decide (p.1 < N) && p.2.all fun q => decide (q.2 < N)
+
+/-- It uses no register beyond the first `N`, and goes nowhere outside itself. -/
+def Prog.within (P : Prog) (N : Nat) : Bool :=
+  (P.blocks.toList.all fun b => Map.within N b.phis && b.steps.all (Ins.within N) && b.by_.all (decide <| · < N) && b.outs.all (decide <| · ≤ P.blocks.size)) &&
+    Map.within N P.last
+
+def Ins.says : Ins → Option Claim
+  | .work .. => none
+  | .load to n a | .look to n a => some (.read to n a)
+  | .store n v a => some (.write n a v)
+  | .call to f l => some (.call to f l)
+
+/-- The register that a register gets its value from when a block is entered. -/
+def source (phis : List (Nat × List (Nat × Nat))) (from_ r : Nat) : Nat :=
+  match phis.lookup r with
+  | none => r
+  | some l => match l.lookup from_ with | some a => a | none => r
+
+/-- Every value by its own name, and everything that happens in terms of those. -/
+def plain (P : Prog) (N : Nat) : Map where
+  table := (Array.range N).map .reg
+  claims := P.blocks.toList.flatMap fun b => b.steps.filterMap Ins.says
+  turns := (List.range P.blocks.size).filterMap fun n => P.blocks[n]?.map fun b => (n, b.by_)
+  joins := (List.range P.blocks.size).flatMap fun n => match P.blocks[n]? with
+    | none => []
+    | some b => b.outs.flatMap fun m => match P.blocks[m]? with | none => [] | some c => c.phis.map fun p => ((m, n), (p.1, source c.phis n p.1))
+  next := (List.range P.blocks.size).map fun n => (n, P.last.map fun p => source P.last n p.1)
+  own := (Array.range N).map some
+  fixed := #[]
+  on := (Array.range N).map fun r => [r]
+  notes := P.blocks.map fun b => some ⟨[], false, b.steps.map fun _ => none⟩
+
+section
+variable {P : Prog} {N : Nat}
+
+theorem plain_look {r : Nat} (h : r < N) : look (plain P N) [] r = some r := by simp [look, plain, h]
+theorem plain_looks {l : List Nat} (h : l.all (decide <| · < N) = true) : looks (plain P N) [] l = some l := by
+  induction l with
+  | nil => simp [looks]
+  | cons x l ih =>
+    simp only [List.all_cons, Bool.and_eq_true, decide_eq_true_eq] at h
+    have := ih h.2
+    simp only [looks] at this
+    simp [looks, List.mapM_cons, plain_look h.1, this]
+theorem plain_fixed (r : Nat) : isFixed (plain P N) r = false := by simp [isFixed, plain]
+theorem plain_set (r : Nat) : set (plain P N) [] r none = [] := by simp [set, drop]
+theorem plain_fits (r : Nat) (n : Option Node) : fits (plain P N) r none n = true := by simp [fits, plain_fixed]
+
+theorem plain_one {i : Ins} (h : i.within N = true) (c : ∀ x, i.says = some x → x ∈ (plain P N).claims) :
+    one (Has.lists (plain P N)) (plain P N) i none [] false = some ([], false) := by
+  have k : ∀ x, i.says = some x → (Has.lists (plain P N)).claim x = true := fun x hx => List.contains_iff_mem.mpr (c x hx)
+  cases i with
+  | work to op l => simp [one, plain_fits, plain_set]
+  | load to n a =>
+    simp only [Ins.within, Bool.and_eq_true, decide_eq_true_eq] at h
+    simp [one, plain_look h.2, plain_fits, plain_set, k _ rfl]
+  | look to n a =>
+    simp only [Ins.within, Bool.and_eq_true, decide_eq_true_eq] at h
+    simp [one, plain_look h.2, plain_fits, plain_set, k _ rfl]
+  | store n v a =>
+    simp only [Ins.within, Bool.and_eq_true, decide_eq_true_eq] at h
+    simp [one, plain_look h.1, plain_look h.2, k _ rfl]
+  | call to f l =>
+    simp only [Ins.within, Bool.and_eq_true] at h
+    cases to with
+    | none => simp [one, plain_looks h.2, k _ rfl]
+    | some r => simp [one, plain_looks h.2, plain_fits, plain_set, k _ rfl]
+
+theorem plain_all {l : List Ins} (h : l.all (Ins.within N) = true) (c : ∀ i ∈ l, ∀ x, i.says = some x → x ∈ (plain P N).claims) :
+    all (Has.lists (plain P N)) (plain P N) l (l.map fun _ => none) [] false = some ([], false) := by
+  induction l with
+  | nil => rfl
+  | cons i l ih =>
+    simp only [List.all_cons, Bool.and_eq_true] at h
+    simp only [List.map_cons, all, plain_one h.1 (c i (by simp))]
+    exact ih h.2 fun j hj => c j (by simp [hj])
+
+theorem source_within {phis : List (Nat × List (Nat × Nat))} (h : within N phis = true) (n : Nat) {r : Nat} (hr : r < N) : source phis n r < N := by
+  unfold source
+  cases hp : phis.lookup r with
+  | none => exact hr
+  | some l =>
+    have := List.all_eq_true.mp h _ (lookup_mem hp)
+    simp only [Bool.and_eq_true] at this
+    dsimp only
+    cases hl : l.lookup n with
+    | none => exact hr
+    | some a => simpa using List.all_eq_true.mp this.2 _ (lookup_mem hl)
+
+theorem plain_entered {phis : List (Nat × List (Nat × Nat))} (h : within N phis = true) (n : Nat) {r : Nat} (hr : r < N) :
+    entered phis n (look (plain P N) []) r = some (source phis n r) := by
+  have s := source_within h n hr
+  unfold entered; unfold source at s ⊢
+  cases hp : phis.lookup r with
+  | none => exact plain_look hr
+  | some l =>
+    rw [hp] at s; dsimp only at s ⊢
+    cases hl : l.lookup n with
+    | none => exact plain_look hr
+    | some a => rw [hl] at s; exact plain_look s
+
+theorem plain_mapM {phis : List (Nat × List (Nat × Nat))} (h : within N phis = true) (n : Nat) (l : List (Nat × List (Nat × Nat))) (hl : ∀ p ∈ l, p.1 < N) :
+    l.mapM (fun p => entered phis n (look (plain P N) []) p.1) = some (l.map fun p => source phis n p.1) := by
+  induction l with
+  | nil => simp
+  | cons p l ih => simp [List.mapM_cons, plain_entered h n (hl p (by simp)), ih fun q hq => hl q (by simp [hq])]
+
+/-- **Every program has a map that misses nothing.** -/
+theorem every (h : P.within N = true) (some_ : 0 < P.blocks.size) : check P (plain P N) = true := by
+  simp only [Prog.within, Bool.and_eq_true] at h
+  obtain ⟨hb, hl⟩ := h
+  rw [check, tables_are]
+  simp only [checkBy, Bool.and_eq_true]
+  refine ⟨⟨⟨?_, ?_⟩, ?_⟩, ?_⟩
+  · refine List.all_eq_true.mpr fun i hi => ?_
+    have hi : i < N := by simpa [plain] using hi
+    simp [plain, hi, Node.before, Node.told, ons]
+  · refine List.all_eq_true.mpr fun i hi => ?_
+    have hi : i < N := by simpa [plain] using hi
+    simp [plain, hi]
+  · simp [plain, Array.getElem?_eq_getElem some_]
+  · refine List.all_eq_true.mpr fun n hn => ?_
+    have hn : n < P.blocks.size := by simpa using hn
+    have e := Array.getElem?_eq_getElem hn
+    have hw := List.all_eq_true.mp hb P.blocks[n] (by simp)
+    simp only [Bool.and_eq_true] at hw
+    obtain ⟨⟨⟨_, hs⟩, hy⟩, ho⟩ := hw
+    have notes : ∀ (m : Nat) (hm : m < P.blocks.size), (plain P N).notes[m]? = some (some ⟨[], false, P.blocks[m].steps.map fun _ => none⟩) := by
+      intro m hm; simp [plain, hm]
+    have a := plain_all (P := P) hs fun i hi x hx => by
+      simp only [plain, List.mem_flatMap, List.mem_filterMap]
+      exact ⟨_, by simp, i, hi, hx⟩
+    simp only [block, e, notes n hn, a, lookQuick_is, plain_looks hy, Bool.and_eq_true]
+    refine ⟨List.contains_iff_mem.mpr ?_, List.all_eq_true.mpr fun m hm => ?_⟩
+    · simp only [plain, List.mem_filterMap, List.mem_range]
+      exact ⟨n, hn, by simp [e]⟩
+    · have hm' : m ≤ P.blocks.size := by simpa using List.all_eq_true.mp ho m hm
+      unfold edge
+      split
+      · rw [plain_mapM hl n P.last fun p hp => by
+          have := List.all_eq_true.mp hl p hp
+          simp only [Bool.and_eq_true, decide_eq_true_eq] at this; exact this.1]
+        refine List.contains_iff_mem.mpr ?_
+        simp only [plain, List.mem_map, List.mem_range]
+        exact ⟨n, hn, rfl⟩
+      · rename_i hne
+        have hlt : m < P.blocks.size := by omega
+        have em := Array.getElem?_eq_getElem hlt
+        simp only [em, notes m hlt, Bool.and_eq_true, List.all_nil, Bool.not_false, Bool.true_or, true_and, and_true]
+        have hc := List.all_eq_true.mp hb P.blocks[m] (by simp)
+        simp only [Bool.and_eq_true] at hc
+        refine List.all_eq_true.mpr fun p hp => ?_
+        have hp1 := List.all_eq_true.mp hc.1.1.1 p hp
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at hp1
+        simp only [plain_fixed, plain_entered hc.1.1.1 n hp1.1, Bool.not_false, Bool.true_and]
+        refine List.contains_iff_mem.mpr ?_
+        simp only [plain, List.mem_flatMap, List.mem_range]
+        refine ⟨n, hn, ?_⟩
+        rw [e]; simp only [List.mem_flatMap]
+        refine ⟨m, hm, ?_⟩
+        rw [em]; simp only [List.mem_map]
+        exact ⟨p, hp, rfl⟩
+end
+
+/-- So nothing that is made of these steps is without one, whichever language it belongs to. -/
+theorem always_mapped (P : Prog) (N : Nat) (h : P.within N = true) (some_ : 0 < P.blocks.size) : ∃ M, Complete P M :=
+  ⟨plain P N, complete P _ (every h some_)⟩
+
+#print axioms always_mapped
+
 /-! ## Reading what `midair-read cert` wrote: one function on each line, everything in numbers -/
 
 abbrev Read := StateT Nat (ReaderT (Array Nat) Option)
@@ -743,11 +926,12 @@ def numbers (s : String) : Array Nat := Id.run do
 end Midair.Map
 
 open Midair.Map in
-/-- One line of a file: which function, how many steps, how many things that can happen, and the answer. -/
+/-- One line of a file: which function, how many steps, how many things that can happen, and the answer. It is also looked at whether
+`every` holds for this program. -/
 def answer (line : String) : Option (Nat × Nat × Nat × Bool) :=
   match (function.run 0).run (numbers line) with
   | none => none
-  | some ((name, p, m), _) => some (name, p.blocks.foldl (fun n b => n + b.steps.length + b.phis.length) 0, m.claims.length, check p m)
+  | some ((name, p, m), _) => some (name, p.blocks.foldl (fun n b => n + b.steps.length + b.phis.length) 0, m.claims.length, p.within m.own.size && check p m)
 
 def main (args : List String) : IO UInt32 := do
   let mut bad : UInt32 := 0

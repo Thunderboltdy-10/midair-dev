@@ -41,9 +41,7 @@ impl Make<'_> {
             I::Rmw(o, t, ..) => out.push(S::Call(to, n.get(format!("at once {o} {t:?}")), a)), I::Swap(t, ..) => out.push(S::Call(to, n.get(format!("at once swap {t:?}")), a)),
             I::Call(t, f, l) => { let by: Vec<String> = l.iter().enumerate().filter_map(|(i, x)| Some(format!(" {i} by value {:?}", x.2.as_ref()?))).collect(); let by = by.concat(); match f { Op::K(k) if matches!(&**k, K::Sym(_)) => { let K::Sym(s) = &**k else { unreachable!() }; let a = a[1..].to_vec(); if self.pure.contains(s) && by.is_empty() && *t != Ty::Void { work(n, format!("call {s}"), a) } else { out.push(S::Call(to, n.get(format!("call {s}{by}")), a)) } } _ => out.push(S::Call(to, n.get(format!("call what it is given{by}")), a)) } }
             I::Nothing => if l.loose { out.push(S::Call(to, n.get("wait for others".into()), a)) } else if to.is_some() { return Err("nothing gives something".into()) },
-            // What is written for the processor itself: it can do anything that a call can.
-            I::Unknown(s, _) if s.starts_with("asm ") => out.push(S::Call(to, n.get(s.clone()), a)),
-            I::Unknown(s, _) => return Err(format!("no rule for {s}")),
+            I::Calc(s, _) => work(n, s.clone(), a), I::Unknown(s, _) => out.push(S::Call(to, n.get(s.clone()), a)),
         } Ok(())
     }
 }
@@ -53,7 +51,7 @@ fn prog(f: &Fun, names: &mut Names, pure: &HashSet<String>) -> Result<(Prog, u32
         let mut phis = vec![]; for (r, t, l) in &b.phis { let mut x = vec![]; for (o, from) in l { x.push((*from, m.op(t, o)?)); } phis.push((*r, x)); }
         let mut steps = vec![]; for l in &b.lines { m.step(l, bi == 0, &mut steps)?; } let mut e = b.end.clone().ok_or("a block without an end")?; let mut used = vec![]; e.each(&mut |t, o| used.push((t.clone(), o.clone()))); let mut by = vec![]; if !matches!(e, End::Ret(_)) { for (t, o) in &used { by.push(m.op(t, o)?); } }
         // Words for the processor can choose the way themselves. Then that is what they give.
-        let outs = match &e { End::Go(a) => vec![*a], End::If(_, a, c) | End::Try(a, c) => vec![*a, *c], End::Switch(_, _, d, l) => { let mut v: Vec<u32> = std::iter::once(*d).chain(l.iter().map(|x| x.1)).collect(); v.sort(); v.dedup(); v } End::Jump(_, l) => l.clone(), End::Any(l) => { let Some(S::Call(to, ..)) = steps.last_mut() else { return Err("a jump out of nothing".into()) }; by = vec![*to.get_or_insert_with(|| { m.regs += 1; m.regs - 1 })]; let mut l = l.clone(); l.sort(); l.dedup(); l } End::Ret(v) => { if let Some((t, o)) = v { last.push((bi as u32, m.op(t, o)?)); } vec![n] } End::Never => vec![], End::Unknown(s) => return Err(format!("no rule for {s}")) };
+        let outs = match &e { End::Go(a) => vec![*a], End::If(_, a, c) | End::Try(a, c) => vec![*a, *c], End::Switch(_, _, d, l) => { let mut v: Vec<u32> = std::iter::once(*d).chain(l.iter().map(|x| x.1)).collect(); v.sort(); v.dedup(); v } End::Jump(_, l) => l.clone(), End::Any(l) => { let Some(S::Call(to, ..)) = steps.last_mut() else { return Err("a jump out of nothing".into()) }; by = vec![*to.get_or_insert_with(|| { m.regs += 1; m.regs - 1 })]; let mut l = l.clone(); l.sort(); l.dedup(); l } End::Ret(v) => { if let Some((t, o)) = v { last.push((bi as u32, m.op(t, o)?)); } vec![n] } End::Never => vec![], };
         blocks.push(B { phis, steps, by, outs });
     }
     let last = if last.is_empty() { vec![] } else { vec![(m.regs, last)] }; let regs = m.regs + 1; let fixed = m.fixed; Ok((Prog { blocks, last, fixed }, regs))
