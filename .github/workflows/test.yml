@@ -33,7 +33,7 @@ jobs:
         with: { node-version: 22 }
       - run: cargo build --release -p midair-run -p midair-outside
         working-directory: rust
-      - run: for i in 1 2 3; do node test/again/run.js node python ruby php perl java c rust || exit 1; done
+      - run: for i in 1 2 3; do node test/again/run.js && node test/again/calls/run.js || exit 1; done
   factory:
     strategy: { fail-fast: false, matrix: { language: [lua, wren, quickjs, python, ruby, php, perl, tcl, janet] } }
     runs-on: ubuntu-24.04

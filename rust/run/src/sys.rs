@@ -40,6 +40,20 @@ pub fn wait_for(s: &TcpStream) { let mut p = pollfd { fd: s.as_raw_fd(), events:
 /// Reads what is there now. Nothing if there is nothing yet; none at all if the other side is done.
 pub fn take(s: &TcpStream, b: &mut [u8]) -> Option<usize> { let n = unsafe { recv(s.as_raw_fd(), b.as_mut_ptr() as _, b.len(), MSG_DONTWAIT) }; if n >= 0 { return Some(n as usize); } match io::Error::last_os_error().kind() { io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted => None, _ => Some(0) } }
 
+/// Where a call goes: `4 <address in hex> <port>`, `6 …`, or `u <path>`.
+pub fn peer_of(to: &str) -> Option<Peer> { let w: Vec<&str> = to.split(' ').collect(); let [f @ ("4" | "6"), a, p] = w[..] else { return None }; let mut addr = [0u8; 16]; for (i, b) in addr.iter_mut().enumerate() { *b = u8::from_str_radix(a.get(i * 2..i * 2 + 2)?, 16).ok()?; } Some(Peer { family: f.parse().ok()?, port: p.parse().ok()?, addr }) }
+/// A place where the program comes to for one call, of the same kind as the place that it wanted to call; and what it is called.
+pub fn door(to: &str, dir: &Path) -> io::Result<(std::os::fd::OwnedFd, String)> {
+    if to.starts_with("u ") { static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0); let p = dir.join(format!("call-{}", N.fetch_add(1, SeqCst))); let l = std::os::unix::net::UnixListener::bind(&p)?; return Ok((l.into(), p.to_string_lossy().into_owned())); }
+    let near: SocketAddr = if to.starts_with('4') { (Ipv4Addr::LOCALHOST, 0).into() } else { (Ipv6Addr::LOCALHOST, 0).into() }; let l = TcpListener::bind(near)?; let p = l.local_addr()?.port(); Ok((l.into(), p.to_string()))
+}
+/// Waits for the program to come to that place.
+pub fn come(door: std::os::fd::OwnedFd) -> io::Result<std::sync::Arc<TcpStream>> { let mut p = pollfd { fd: door.as_raw_fd(), events: POLLIN, revents: 0 }; if unsafe { poll(&mut p, 1, 10_000) } <= 0 { return Err(io::ErrorKind::TimedOut.into()); } let s = unsafe { accept(door.as_raw_fd(), std::ptr::null_mut(), std::ptr::null_mut()) }; if s < 0 { return Err(io::Error::last_os_error()); } unsafe { fcntl(s, F_SETFD, FD_CLOEXEC); } let s = unsafe { TcpStream::from_raw_fd(s) }; let _ = s.set_nodelay(true); Ok(std::sync::Arc::new(s)) }
+/// Makes a call.
+pub fn reach(to: &str) -> io::Result<std::sync::Arc<TcpStream>> { Ok(std::sync::Arc::new(if let Some(p) = to.strip_prefix("u ") { let f: std::os::fd::OwnedFd = std::os::unix::net::UnixStream::connect(p)?.into(); f.into() } else { let s = TcpStream::connect(addr(&peer_of(to).ok_or(io::ErrorKind::InvalidInput)?))?; let _ = s.set_nodelay(true); s })) }
+/// Ends a connection the way it ends when the line is cut.
+pub fn reset(s: &TcpStream) { let l = linger { l_onoff: 1, l_linger: 0 }; unsafe { setsockopt(s.as_raw_fd(), SOL_SOCKET, SO_LINGER, &l as *const _ as _, std::mem::size_of::<linger>() as _); } let _ = s.shutdown(std::net::Shutdown::Both); }
+
 /// All processes that came from this one, itself included.
 pub fn tree(root: u32) -> Vec<u32> { let mut l = vec![root]; let mut i = 0; while i < l.len() { kids(l[i], &mut l); i += 1; } l }
 #[cfg(target_os = "linux")] fn kids(p: u32, l: &mut Vec<u32>) { let Ok(d) = std::fs::read_dir(format!("/proc/{p}/task")) else { return }; for t in d.flatten() { if let Ok(s) = std::fs::read_to_string(t.path().join("children")) { l.extend(s.split_whitespace().filter_map(|x| x.parse::<u32>().ok())); } } }
