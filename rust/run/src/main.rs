@@ -10,31 +10,30 @@ use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering::*};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-pub const SLOTS: usize = 1024; pub const PORTS: usize = 256;
-/// What midair and all processes of one life of a program share. The same as in `outside`.
-#[repr(C)] pub struct World { pub lag: AtomicI64, pub again: AtomicU32, _a: u32, pub seed: Cell<[u8; 32]>, pub waits: [AtomicI64; SLOTS], pub ports: [AtomicU64; PORTS], pub homes: [Cell<Peer>; PORTS], pub peers: [Cell<Peer>; 65536] }
-/// A place that only midair writes to, and only before the program is told to look there.
-#[repr(transparent)] pub struct Cell<T>(std::cell::UnsafeCell<T>);
-unsafe impl<T: Copy + Send> Sync for Cell<T> {}
-impl<T: Copy> Cell<T> { fn put(&self, v: T) { unsafe { std::ptr::write_volatile(self.0.get(), v); } } }
-#[repr(C)] #[derive(Clone, Copy, Debug, PartialEq)] pub struct Peer { pub family: u16, pub port: u16, pub addr: [u8; 16] }
+include!("../../outside/src/world.rs");
 
-/// Something that came from outside, and when.
-struct Event { at: i64, what: What }
+/// Something that came from outside, and when. Often it comes because of something that the program said: whoever got an answer asks the next
+/// thing. So it also says who got an answer since the event before, and when the last piece of it went out.
+struct Event { at: i64, what: What, heard: Vec<u64>, until: i64 }
 #[derive(Clone)] enum What { Open { conn: u64, port: u16, from: Peer }, Data { conn: u64, bytes: Arc<[u8]> }, End { conn: u64 }, Typed { bytes: Arc<[u8]> }, Done }
 
 /// One run of the program, from its start on.
-struct Life { id: u32, dir: PathBuf, world: &'static World, pid: u32, stdin: Option<Arc<std::process::ChildStdin>>, ended: Option<i32>, /** What it asked for, what it has, whether somebody listens there. */ ports: Vec<Port>, whos: HashMap<String, u64>, auto: usize, links: HashMap<u64, Link>, said: Vec<u8> }
+struct Life { id: u32, dir: PathBuf, world: &'static World, pid: u32, stdin: Option<Arc<std::process::ChildStdin>>, ended: Option<i32>, /** What it asked for, what it has, whether somebody listens there. */ ports: Vec<Port>, whos: HashMap<String, u64>, /** Where the files are that it wrote out of sight, and whether it really wrote them. */ apart: HashMap<PathBuf, (PathBuf, bool)>, auto: usize, links: HashMap<u64, Link>, said: Vec<u8> }
 #[derive(Clone)] struct Port { public: u16, private: SocketAddr, open: bool }
 /// A connection as one life has it: what it said since something last came in, and whether it has hung up.
 struct Link { to: Arc<TcpStream>, since: Vec<u8>, over: bool }
-/// A connection as the one at the other end has it: whether something was handed over since something last came from there.
-struct Conn { to: Arc<TcpStream>, told: bool, over: bool }
-#[derive(Default)] struct Hub { log: Vec<Event>, size: usize, lives: BTreeMap<u32, Life>, front: u32, conns: HashMap<u64, Conn>, next: u64, doors: HashMap<u16, (TcpListener, Arc<AtomicU32>)>, auto: Vec<u16>, writing: Arc<AtomicUsize> }
+/// A connection as the one at the other end has it: what was handed over since something last came from there, what is on its way, and whether
+/// somebody is bringing it now.
+struct Conn { to: Arc<TcpStream>, told: Vec<u8>, out: Vec<u8>, busy: bool, ends: bool, over: bool }
+/// What is remembered of an answer to compare it with another one.
+const LONG: usize = 1 << 22;
+#[derive(Default)] struct Hub { log: Vec<Event>, size: usize, /** Who was told something since the last event, and when that was. */ heard: Vec<u64>, until: i64, lives: BTreeMap<u32, Life>, front: u32, conns: HashMap<u64, Conn>, next: u64, doors: HashMap<u16, (TcpListener, Arc<AtomicU32>)>, auto: Vec<u16>, /** What the program wrote itself. */ own: HashSet<PathBuf>, /** What files were like before the program wrote them for the first time; nothing if they were not there. */ before: HashMap<PathBuf, Before> }
+
+struct Before { kept: Option<PathBuf>, dir: bool, /** Which process wrote it. */ by: u32 }
 
 struct Midair { hub: Mutex<Hub>, news: Condvar, args: Vec<String>, dir: PathBuf, outside: PathBuf, seed: [u8; 32], began: i64, verbose: bool }
 /// Set once whoever runs midair wants the program to end.
@@ -46,9 +45,9 @@ fn say(s: &str) { eprintln!("\x1b[2mmidair: {s}\x1b[0m"); }
 
 /// Starts the program: the first time for all to see, and later out of sight.
 fn begin(hidden: bool) -> std::io::Result<u32> {
-    static N: AtomicU32 = AtomicU32::new(1); let m = me(); let id = N.fetch_add(1, SeqCst); let dir = m.dir.join(id.to_string()); std::fs::create_dir(&dir)?; let world = sys::world(&dir)?; world.seed.put(m.seed); if hidden { world.lag.store(sys::now() - m.began, SeqCst); world.again.store(1, SeqCst); }
+    static N: AtomicU32 = AtomicU32::new(1); let m = me(); let id = N.fetch_add(1, SeqCst); let dir = m.dir.join(format!("{id:08}")); std::fs::create_dir(&dir)?; let world = sys::world(&dir)?; world.seed.put(m.seed); if hidden { world.lag.store(sys::now() - m.began, SeqCst); world.again.store(1, SeqCst); if !hub().before.is_empty() { world.kept.store(1, SeqCst); } }
     let mut c = Command::new(&m.args[0]); c.args(&m.args[1..]).env("MIDAIR_LIFE", &dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()); let mut h = hub(); let mut child = sys::begin(&mut c, &m.outside)?;
-    let (o, e, i) = (child.stdout.take().unwrap(), child.stderr.take().unwrap(), child.stdin.take().unwrap()); if !hidden { h.front = id; } h.lives.insert(id, Life { id, dir, world, pid: child.id(), stdin: Some(Arc::new(i)), ended: None, ports: vec![], whos: HashMap::new(), auto: 0, links: HashMap::new(), said: vec![] }); drop(h);
+    let (o, e, i) = (child.stdout.take().unwrap(), child.stderr.take().unwrap(), child.stdin.take().unwrap()); if !hidden { h.front = id; } h.lives.insert(id, Life { id, dir, world, pid: child.id(), stdin: Some(Arc::new(i)), ended: None, ports: vec![], whos: HashMap::new(), apart: HashMap::new(), auto: 0, links: HashMap::new(), said: vec![] }); drop(h);
     let a = std::thread::spawn(move || hear(id, o, false)); let b = std::thread::spawn(move || hear(id, e, true)); std::thread::spawn(move || watch_over(id, child, a, b)); Ok(id)
 }
 /// What a life prints. Only the one in front is heard; of the other ones, the last of it is kept in case something goes wrong.
@@ -57,7 +56,7 @@ fn watch_over(id: u32, mut child: Child, a: std::thread::JoinHandle<()>, b: std:
     let code = child.wait().map_or(1, sys::code); let _ = (a.join(), b.join()); let mut h = hub(); let front = h.front == id; let served = h.lives.get(&id).is_some_and(|l| !l.ports.is_empty()); if let Some(l) = h.lives.get_mut(&id) { l.ended = Some(code); } me().news.notify_all(); drop(h);
     if front { if code == 0 || !served || STOP.load(SeqCst) != 0 { finish(code); } say(&format!("the program ended with {code}. As soon as one of its files changes, it goes on from where it was")); }
 }
-fn finish(code: i32) -> ! { let h = hub(); for l in h.lives.values() { if l.ended.is_none() { sys::kill_all(l.pid); } } let _ = std::fs::remove_dir_all(&me().dir); std::process::exit(code) }
+fn finish(code: i32) -> ! { let h = hub(); for l in h.lives.values() { if l.ended.is_none() { sys::kill_all(l.pid); } drop_files(l); } let _ = std::fs::remove_dir_all(&me().dir); std::process::exit(code) }
 
 /// Answers what processes ask, over a socket next to their directories.
 fn answer(s: std::os::unix::net::UnixStream) {
@@ -66,9 +65,24 @@ fn answer(s: std::os::unix::net::UnixStream) {
         ("who", [k]) => h.lives.get_mut(&id).map(|l| { let n = l.whos.entry(k.to_string()).or_insert(0); *n += 1; n.to_string() }),
         ("bind", [f, a, port, private, only, both]) => { let mut addr = [0u8; 16]; for (i, b) in addr.iter_mut().enumerate() { *b = u8::from_str_radix(a.get(i * 2..i * 2 + 2).unwrap_or("0"), 16).unwrap_or(0); } let p = Peer { family: f.parse().unwrap_or(4), port: port.parse().unwrap_or(0), addr }; Some(bind(&mut h, id, p, private.parse().unwrap_or(0), *only == "1", *both != "0").to_string()) }
         ("listen", [p]) => { let p: u16 = p.parse().unwrap_or(0); let front = h.front == id; let mut public = None; if let Some(l) = h.lives.get_mut(&id) { for x in &mut l.ports { if x.private.port() == p { x.open = true; public = Some(x.public); } } } if let Some(p) = public.filter(|_| front) { open(&mut h, p); } me().news.notify_all(); Some("0".into()) }
+        ("file", [how, ..]) => { let p = PathBuf::from(line.trim_end_matches('\n').splitn(5, ' ').nth(4).unwrap_or("")); let by = w[1].parse().unwrap_or(0); Some(place(&mut h, id, how, p, by)) }
         _ => None,
     }; drop(h); let _ = (&s).write_all(format!("{}\n", said.unwrap_or_default()).as_bytes());
 }
+/// Where a file is for this life of the program. The one in front has the real ones, and midair keeps what they were like before.
+/// The others have their own, which begin as the real ones were back then.
+fn place(h: &mut Hub, id: u32, how: &str, p: PathBuf, by: u32) -> String {
+    static N: AtomicU32 = AtomicU32::new(0); if p.starts_with(&me().dir) { return "=".into(); } if how != "r" { h.own.insert(p.clone()); } let front = h.front == id;
+    if front { if how != "r" && !h.before.contains_key(&p) { let m = std::fs::metadata(&p).ok(); if m.as_ref().is_some_and(|m| m.is_dir()) { return "=".into(); } let kept = if m.is_some_and(|m| m.is_file()) { let k = me().dir.join(format!("before-{}", N.fetch_add(1, SeqCst))); std::fs::copy(&p, &k).ok().map(|_| k) } else { None }; h.before.insert(p, Before { kept, dir: how == "d", by }); } return "=".into(); }
+    let Some(l) = h.lives.get_mut(&id) else { return "=".into() }; if let Some(a) = l.apart.get_mut(&p) { if how == "w" { a.1 = true; } return if a.0.as_os_str().is_empty() { "=".into() } else { a.0.to_string_lossy().into_owned() }; }
+    let was = h.before.get(&p); if how == "r" && was.is_none() { return "=".into(); }
+    if how == "d" { let known = was.is_some_and(|b| b.dir && b.kept.is_none()) && p.is_dir(); if known { l.apart.insert(p, (PathBuf::new(), false)); return "!".into(); } return "=".into(); }
+    let name = p.file_name().map_or("file".into(), |n| n.to_string_lossy().into_owned()); let to = format!(".{name}.midair-{id}-{}", N.fetch_add(1, SeqCst)); let at = p.parent().unwrap_or(Path::new("/")); let to = if sys::same_disk(at, &me().dir) { me().dir.join(to) } else { at.join(to) }; match was { Some(Before { kept: Some(k), .. }) => { let _ = std::fs::copy(k, &to); } Some(_) => {} None => if p.is_file() { let _ = std::fs::copy(&p, &to); } }
+    l.world.kept.store(1, SeqCst); l.apart.insert(p, (to.clone(), how == "w")); to.to_string_lossy().into_owned()
+}
+/// What the new one wrote takes the place of what the old one wrote. What it did not write stays as it is.
+fn settle_files(l: &mut Life) { for (p, (a, wrote)) in l.apart.drain() { if a.as_os_str().is_empty() { continue; } if !wrote { let _ = std::fs::remove_file(&a); } else if a.exists() { let _ = std::fs::rename(&a, &p); } else { let _ = std::fs::remove_file(&p); } } l.world.kept.store(0, SeqCst); }
+fn drop_files(l: &Life) { for (a, _) in l.apart.values() { if !a.as_os_str().is_empty() { let _ = std::fs::remove_file(a); } } }
 /// A program wants a port. Midair takes it, if nobody else has it, and the program gets one of its own.
 fn bind(h: &mut Hub, id: u32, mut p: Peer, private: u16, only: bool, both: bool) -> i32 {
     let near = SocketAddr::new(if p.family == 4 { std::net::Ipv4Addr::LOCALHOST.into() } else { std::net::Ipv6Addr::LOCALHOST.into() }, private);
@@ -78,34 +92,41 @@ fn bind(h: &mut Hub, id: u32, mut p: Peer, private: u16, only: bool, both: bool)
     let l = h.lives.get_mut(&id).unwrap(); l.ports.push(Port { public: p.port, private: near, open: false }); if let Some(i) = l.world.ports.iter().position(|x| { let v = x.load(SeqCst); v == 0 || !l.ports.iter().any(|q| q.private.port() as u64 == v >> 16) }) { l.world.homes[i].put(p); l.world.ports[i].store((private as u64) << 16 | p.port as u64, SeqCst); } 0
 }
 /// Begins to let people in at a port.
-fn open(h: &mut Hub, port: u16) { let Some((l, on)) = h.doors.get(&port) else { return }; if on.swap(1, SeqCst) != 0 { return; } let Ok(l) = l.try_clone() else { return }; std::thread::spawn(move || while let Ok((s, a)) = l.accept() { let _ = s.set_nodelay(true); let s = Arc::new(s); let mut h = hub(); h.next += 1; let conn = h.next; h.conns.insert(conn, Conn { to: s.clone(), told: false, over: false }); note(&mut h, What::Open { conn, port, from: sys::peer(&a) }); let front = h.front; drop(h); give(front, &What::Open { conn, port, from: sys::peer(&a) }); std::thread::spawn(move || come_in(conn, s)); }); }
+fn open(h: &mut Hub, port: u16) { let Some((l, on)) = h.doors.get(&port) else { return }; if on.swap(1, SeqCst) != 0 { return; } let Ok(l) = l.try_clone() else { return }; std::thread::spawn(move || while let Ok((s, a)) = l.accept() { let _ = s.set_nodelay(true); let s = Arc::new(s); let mut h = hub(); h.next += 1; let conn = h.next; h.conns.insert(conn, Conn { to: s.clone(), told: vec![], out: vec![], busy: false, ends: false, over: false }); note(&mut h, What::Open { conn, port, from: sys::peer(&a) }); let front = h.front; drop(h); give(front, &What::Open { conn, port, from: sys::peer(&a) }); std::thread::spawn(move || come_in(conn, s)); }); }
 
-fn note(h: &mut Hub, what: What) { if let What::Data { bytes, .. } | What::Typed { bytes } = &what { h.size += bytes.len(); } h.log.push(Event { at: sys::now(), what }); me().news.notify_all(); }
+fn note(h: &mut Hub, what: What) { if !matches!(what, What::Done) && !h.log.iter().any(|e| !matches!(e.what, What::Done)) { if let Some(l) = h.lives.get(&h.front) { let l = sys::tree(l.pid); h.before.retain(|_, b| b.dir || l.contains(&b.by)); } } if let What::Data { bytes, .. } | What::Typed { bytes } = &what { h.size += bytes.len(); } let (heard, until) = (std::mem::take(&mut h.heard), h.until); h.log.push(Event { at: sys::now(), what, heard, until }); me().news.notify_all(); }
 /// Everything that somebody sends goes into the log first, and then to the life in front.
 fn come_in(conn: u64, s: Arc<TcpStream>) { let mut b = vec![0u8; 1 << 16]; loop {
-    let n = (&*s).read(&mut b).unwrap_or(0); let what = if n == 0 { What::End { conn } } else { What::Data { conn, bytes: b[..n].into() } }; let mut h = hub(); note(&mut h, what.clone()); if let Some(c) = h.conns.get_mut(&conn) { c.told = false; if n == 0 { c.over = true; } } let front = h.front; let w = h.writing.clone(); w.fetch_add(1, SeqCst); drop(h); give(front, &what); w.fetch_sub(1, SeqCst); if n == 0 { return; } } }
+    let n = (&*s).read(&mut b).unwrap_or(0); let what = if n == 0 { What::End { conn } } else { What::Data { conn, bytes: b[..n].into() } }; let mut h = hub(); note(&mut h, what.clone()); if let Some(c) = h.conns.get_mut(&conn) { c.told = vec![]; if n == 0 { c.over = true; } } let front = h.front; drop(h); give(front, &what); if n == 0 { return; } } }
 /// Gives one life something that came from outside.
 fn give(id: u32, what: &What) -> bool {
     let mut h = hub(); let Some(l) = h.lives.get_mut(&id) else { return false }; match what {
         What::Open { conn, port, from } => { let conn = *conn; let Some(p) = l.ports.iter().filter(|p| p.public == *port && p.open).nth(conn as usize % l.ports.iter().filter(|p| p.public == *port && p.open).count().max(1)).cloned() else { return false }; let (w, from) = (l.world, *from); let s = match sys::dial(&p.private, |me| w.peers[me as usize].put(from)) { Ok(s) => Arc::new(s), Err(_) => { if h.front == id { hang_up(&mut h, conn); } return false } }; l.links.insert(conn, Link { to: s.clone(), since: vec![], over: false }); drop(h); std::thread::spawn(move || go_out(id, conn, s)); true }
-        What::Data { conn, bytes } => { let Some(k) = l.links.get_mut(conn) else { return false }; k.since.clear(); let to = k.to.clone(); drop(h); (&*to).write_all(bytes).is_ok() }
+        What::Data { conn, bytes } => { let front = h.front == id; let Some(l) = h.lives.get_mut(&id) else { return false }; let Some(k) = l.links.get_mut(conn) else { return false }; if !front { /* What it said to what came before is no answer to this. */ hear_out(k); } k.since.clear(); let to = k.to.clone(); drop(h); (&*to).write_all(bytes).is_ok() }
         What::End { conn } => { let Some(k) = l.links.get(conn) else { return false }; let _ = k.to.shutdown(Shutdown::Write); true }
         What::Typed { bytes } => { let Some(i) = l.stdin.clone() else { return false }; drop(h); (&*i).write_all(bytes).is_ok() }
         What::Done => { l.stdin = None; true }
     }
 }
-fn hang_up(h: &mut Hub, conn: u64) { if let Some(c) = h.conns.get(&conn) { let _ = c.to.shutdown(Shutdown::Write); if c.over { h.conns.remove(&conn); } } }
-/// What a life says to somebody. Only the one in front is heard.
+fn hang_up(h: &mut Hub, conn: u64) { if let Some(c) = h.conns.get_mut(&conn) { c.ends = true; } bring(h, conn); }
+/// Sends what is on its way to somebody, one after the other, without anybody else having to wait for it.
+fn bring(h: &mut Hub, conn: u64) { let Some(c) = h.conns.get_mut(&conn) else { return }; if c.busy { return; } if c.out.is_empty() { if c.ends { let _ = c.to.shutdown(Shutdown::Write); if c.over { h.conns.remove(&conn); } } return; } c.busy = true; std::thread::spawn(move || { let mut h = hub(); loop { let Some(c) = h.conns.get_mut(&conn) else { return }; let b = std::mem::take(&mut c.out); if b.is_empty() { c.busy = false; bring(&mut h, conn); return; } let to = c.to.clone(); drop(h); let _ = (&*to).write_all(&b); h = hub(); } }); }
+/// What a life says to somebody. Only the one in front is heard. Whatever it says is taken from it while nothing else happens, so that at any
+/// moment it is known who said what.
 fn go_out(id: u32, conn: u64, s: Arc<TcpStream>) { let mut b = vec![0u8; 1 << 16]; loop {
-    let n = (&*s).read(&mut b).unwrap_or(0); let mut h = hub(); let front = h.front == id; let Some(l) = h.lives.get_mut(&id) else { return }; let Some(k) = l.links.get_mut(&conn) else { return };
-    if n == 0 { k.over = true; if front { hang_up(&mut h, conn); } return; } if !front { k.since.extend_from_slice(&b[..n]); continue; } let Some(c) = h.conns.get_mut(&conn) else { continue }; c.told = true; let to = c.to.clone(); let w = h.writing.clone(); w.fetch_add(1, SeqCst); drop(h); let _ = (&*to).write_all(&b[..n]); w.fetch_sub(1, SeqCst); } }
+    sys::wait_for(&s); let mut h = hub(); let front = h.front == id; if front && h.conns.get(&conn).is_some_and(|c| c.busy || !c.out.is_empty()) { drop(h); std::thread::sleep(Duration::from_micros(200)); continue; }
+    let Some(k) = h.lives.get_mut(&id).and_then(|l| l.links.get_mut(&conn)) else { return }; let Some(n) = sys::take(&s, &mut b) else { continue }; if n == 0 { k.over = true; if front { hang_up(&mut h, conn); } return; } if !front { k.since.extend_from_slice(&b[..n]); continue; }
+    let Some(c) = h.conns.get_mut(&conn) else { continue }; let first = c.told.is_empty(); if c.told.len() < LONG { c.told.extend_from_slice(&b[..n]); } c.busy = true; let to = c.to.clone(); if first { h.heard.push(conn); } h.until = sys::now(); drop(h); let _ = (&*to).write_all(&b[..n]); let mut h = hub(); if let Some(c) = h.conns.get_mut(&conn) { c.busy = false; } bring(&mut h, conn); } }
+/// Everything that a life has said until this moment.
+fn hear_out(k: &mut Link) { let mut b = [0u8; 1 << 14]; while let Some(n) = if k.over { None } else { sys::take(&k.to, &mut b) } { if n == 0 { k.over = true; } k.since.extend_from_slice(&b[..n]); } }
+fn drain(l: &mut Life) { l.links.values_mut().for_each(hear_out); }
 
 /// Lets a life go on until everything in it waits for something from outside, or for a time after `until`. Its clock skips the waiting.
 fn settle(id: u32, until: i64, stop: &dyn Fn() -> bool) -> Result<(), String> {
-    let (world, pid) = { let h = hub(); let Some(l) = h.lives.get(&id) else { return Err("it is gone".into()) }; (l.world, l.pid) }; let mut late: Option<Instant> = None; loop {
+    let (world, pid) = { let h = hub(); let Some(l) = h.lives.get(&id) else { return Err("it is gone".into()) }; (l.world, l.pid) }; let (mut late, mut ghost): (Option<Instant>, Option<Instant>) = (None, None); loop {
         if stop() { return Err(String::new()); } { let h = hub(); if let Some(c) = h.lives.get(&id).and_then(|l| l.ended) { return Err(format!("it ended with {c}")); } }
-        if !sys::quiet(pid) { std::thread::sleep(Duration::from_micros(50)); continue; }
-        let lag = world.lag.load(SeqCst); let now = sys::now() - lag; let waits: Vec<i64> = world.waits.iter().map(|w| w.load(SeqCst)).filter(|w| *w != 0).collect();
+        if !sys::quiet(pid, world) { if !sys::nobody_asks(pid, world) { ghost = None; } else if ghost.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(1) { world.asking.store(0, SeqCst); } std::thread::sleep(Duration::from_micros(50)); continue; } ghost = None;
+        let lag = world.lag.load(SeqCst); let now = sys::now() - lag; let waits: Vec<i64> = world.waits.iter().map(|w| w.end.load(SeqCst)).filter(|w| *w != 0).collect();
         // Whoever has waited long enough gets the time to notice. Somebody who was stopped while waiting never will.
         if waits.iter().any(|w| *w <= now) { let t = *late.get_or_insert_with(Instant::now); if t.elapsed() < Duration::from_millis(20) { std::thread::sleep(Duration::from_micros(100)); continue; } } else { late = None; }
         let next = waits.iter().copied().filter(|w| *w > now).min().unwrap_or(i64::MAX); let to = next.min(until); if to > now { world.lag.store((sys::now() - to).max(0), SeqCst); } if next > until { return Ok(()); }
@@ -113,34 +134,40 @@ fn settle(id: u32, until: i64, stop: &dyn Fn() -> bool) -> Result<(), String> {
 }
 /// Starts the new version and lets it live through everything. If it gets to where the old one is, it takes its place.
 fn again(stop: &dyn Fn() -> bool) -> Result<String, String> {
-    let t = Instant::now(); let id = begin(true).map_err(|e| e.to_string())?; let fail = |e: String| { let mut h = hub(); if let Some(l) = h.lives.remove(&id) { sys::kill_all(l.pid); let said = String::from_utf8_lossy(&l.said).trim().to_string(); sys::forget(l.world); let _ = std::fs::remove_dir_all(l.dir); if !e.is_empty() && !said.is_empty() { return format!("{e}\n{said}"); } } e };
-    let mut i = 0; let mut ready = Duration::ZERO; loop {
-        let next = { let h = hub(); h.log.get(i).map(|e| (e.at, e.what.clone())) }; let Some((at, what)) = next else { settle(id, sys::now(), stop).map_err(fail)?; if take_over(id, i) { break; } continue }; settle(id, at, stop).map_err(fail)?;
-        if let What::Open { port, .. } = &what { let from = Instant::now(); while !hub().lives.get(&id).is_some_and(|l| l.ports.iter().any(|p| p.public == *port && p.open)) { if from.elapsed() > Duration::from_secs(10) { return Err(fail(format!("nobody is at port {port} any more"))); } settle(id, at, stop).map_err(fail)?; std::thread::sleep(Duration::from_millis(1)); } } if i == 0 { ready = t.elapsed(); }
-        give(id, &what); i += 1;
+    let t = Instant::now(); let id = begin(true).map_err(|e| e.to_string())?; let fail = |e: String| { let mut h = hub(); if let Some(l) = h.lives.remove(&id) { sys::kill_all(l.pid); drop_files(&l); let said = String::from_utf8_lossy(&l.said).trim().to_string(); sys::forget(l.world); let _ = std::fs::remove_dir_all(l.dir); if !e.is_empty() && !said.is_empty() { return format!("{e}\n{said}"); } } e };
+    let world = hub().lives[&id].world; let clock = || sys::now() - world.lag.load(SeqCst); let mut i = 0; let mut ready = Duration::ZERO; let (mut was, mut then) = (0, 0); loop {
+        let (next, heard, until) = { let h = hub(); match h.log.get(i) { Some(e) => (Some((e.at, e.what.clone())), e.heard.clone(), e.until), None => (None, h.heard.clone(), h.until) } }; let at = next.as_ref().map_or_else(sys::now, |n| n.0);
+        // It gets as much time as the old one took to say what it said, and then whoever got an answer from the old one has to have one from it too.
+        settle(id, at.max(if i > 0 && until > was { then + until - was } else { 0 }), stop).map_err(fail)?; let from = clock();
+        loop { { let mut h = hub(); let Some(l) = h.lives.get_mut(&id) else { return Err(fail("it is gone".into())) }; if heard.iter().all(|c| l.links.get_mut(c).is_none_or(|k| { hear_out(k); k.over || !k.since.is_empty() })) { break; } } let Some(t) = world.waits.iter().map(|w| w.end.load(SeqCst)).filter(|w| *w > clock()).min().filter(|t| *t < from + 10_000_000_000) else { break }; settle(id, t, stop).map_err(fail)?; }
+        let Some((at, what)) = next else { if take_over(id, i) { break; } continue };
+        if let What::Open { port, .. } = &what { let from = Instant::now(); while !hub().lives.get(&id).is_some_and(|l| l.ports.iter().any(|p| p.public == *port && p.open)) { if from.elapsed() > Duration::from_secs(10) { return Err(fail(format!("nobody is at port {port} any more"))); } settle(id, clock(), stop).map_err(fail)?; std::thread::sleep(Duration::from_millis(1)); } } if ready.is_zero() && matches!(what, What::Open { .. }) { ready = t.elapsed(); }
+        (was, then) = (at, clock()); give(id, &what); i += 1;
     }
     Ok(format!("{:.0} ms: {:.0} ms to start, {:.0} ms for {i} things that came in", t.elapsed().as_secs_f64() * 1e3, ready.as_secs_f64() * 1e3, (t.elapsed() - ready).as_secs_f64() * 1e3))
 }
 /// The moment between two moments: nothing comes in or goes out, both lives wait, and from now on the new one is the program.
 fn take_over(id: u32, i: usize) -> bool {
-    let from = Instant::now(); let mut h = hub(); loop { if h.log.len() > i { return false; } let old = h.lives.get(&h.front).filter(|l| l.ended.is_none()).map(|l| l.pid); if from.elapsed() > Duration::from_secs(5) || h.writing.load(SeqCst) == 0 && old.is_none_or(sys::quiet) && h.lives.get(&id).is_some_and(|l| sys::quiet(l.pid)) { break; } let w = me().news.wait_timeout(h, Duration::from_micros(200)).unwrap_or_else(|e| e.into_inner()); h = w.0; }
-    let was = h.front; let old = h.lives.remove(&was); h.front = id; let h_ = &mut *h; let new = h_.lives.get_mut(&id).unwrap(); let mut over = vec![];
-    // Whoever still waits for an answer gets it from the new one. Whoever has one already does not get a second.
-    for (c, k) in &mut new.links { if let Some(x) = h_.conns.get_mut(c) { if !x.told && !k.since.is_empty() { let _ = (&*x.to).write_all(&k.since); x.told = true; } k.since = vec![]; if k.over { over.push(*c); } } }
-    new.world.again.store(0, SeqCst); new.world.lag.store(0, SeqCst); new.said = vec![]; let ports: HashSet<u16> = new.ports.iter().filter(|p| p.open).map(|p| p.public).collect(); for c in over { hang_up(&mut h, c); } for p in ports { open(&mut h, p); } drop(h);
-    if let Some(l) = old { if l.ended.is_none() { sys::kill_all(l.pid); } sys::forget(l.world); let _ = std::fs::remove_dir_all(l.dir); } true
+    let from = Instant::now(); let mut h = hub(); loop { if h.log.len() > i { return false; } let old = h.lives.get(&h.front).filter(|l| l.ended.is_none()).map(|l| (l.pid, l.world)); let Some(new) = h.lives.get(&id) else { return true }; let new = sys::quiet(new.pid, new.world); if new && (old.is_none_or(|(p, w)| sys::quiet(p, w)) || from.elapsed() > Duration::from_secs(5)) { break; } if from.elapsed() > Duration::from_secs(5) { return false; } h = me().news.wait_timeout(h, Duration::from_micros(200)).unwrap_or_else(|e| e.into_inner()).0; }
+    let was = h.front; let mut old = h.lives.remove(&was); if let Some(l) = &old { if l.ended.is_none() { sys::kill_all(l.pid); } } h.front = id; let h_ = &mut *h; let new = h_.lives.get_mut(&id).unwrap(); let mut out = vec![];
+    // What the old one said is said. What the new one says to the same goes on from there, if it says the same up to there. If it does not,
+    // whoever has an answer keeps it, and whoever still waits for one gets the new one.
+    if let Some(l) = &mut old { drain(l); for (c, k) in &mut l.links { if let Some(x) = h_.conns.get_mut(c) { x.told.extend_from_slice(&k.since); x.out.append(&mut k.since); } out.push(*c); } }
+    drain(new); for (c, k) in &mut new.links { let since = std::mem::take(&mut k.since); if let Some(x) = h_.conns.get_mut(c) { if let Some(rest) = since.strip_prefix(&x.told[..]) { x.told.extend_from_slice(rest); x.out.extend_from_slice(rest); } x.ends |= k.over; } out.push(*c); }
+    settle_files(new); new.world.again.store(0, SeqCst); new.world.lag.store(0, SeqCst); new.said = vec![]; let ports: Vec<u16> = new.ports.iter().filter(|p| p.open).map(|p| p.public).collect(); for c in out { bring(&mut h, c); } for p in ports { open(&mut h, p); } drop(h);
+    if let Some(l) = old { sys::forget(l.world); let _ = std::fs::remove_dir_all(l.dir); } true
 }
 
 /// What a file or a directory was like: how long and since when, or what is in it.
 #[derive(PartialEq, Clone)] enum Stamp { File(u64, std::time::SystemTime), Dir(BTreeSet<std::ffi::OsString>) }
 fn stamp(p: &Path) -> Option<Stamp> { let m = std::fs::metadata(p).ok()?; Some(if m.is_dir() { Stamp::Dir(std::fs::read_dir(p).ok()?.flatten().map(|e| e.file_name()).collect()) } else { Stamp::File(m.len(), m.modified().unwrap_or(std::time::UNIX_EPOCH)) }) }
 /// The files that the program was made from, as far as it is known by now, and the ones that it writes itself: those say nothing about it.
-#[derive(Default)] struct Watch { read: HashMap<u32, usize>, own: HashSet<PathBuf>, seen: HashMap<PathBuf, Option<Stamp>> }
+#[derive(Default)] struct Watch { read: HashMap<u32, usize>, seen: HashMap<PathBuf, Option<Stamp>> }
 impl Watch {
-    fn learn(&mut self) { let l: Vec<(u32, PathBuf)> = hub().lives.values().map(|l| (l.id, l.dir.join("files"))).collect(); self.read.retain(|k, _| l.iter().any(|x| x.0 == *k)); for (id, f) in l { let at = self.read.entry(id).or_insert(0); let Ok(b) = std::fs::read(&f) else { continue }; let Some(end) = b.iter().rposition(|c| *c == b'\n').filter(|e| *e >= *at) else { continue };
-        for l in b[*at..end].split(|c| *c == b'\n').filter(|l| l.len() > 1) { let p = PathBuf::from(unsafe { std::ffi::OsStr::from_encoded_bytes_unchecked(&l[1..]) }); if l[0] == b'w' { self.seen.remove(&p); self.own.insert(p); } else if !self.own.contains(&p) && !p.starts_with(&me().dir) && !self.seen.contains_key(&p) { let s = stamp(&p); self.seen.insert(p, s); } } *at = end + 1; } }
+    fn learn(&mut self) { let mut h = hub(); let l: Vec<(u32, PathBuf)> = h.lives.values().map(|l| (l.id, l.dir.join("files"))).collect(); self.read.retain(|k, _| l.iter().any(|x| x.0 == *k)); let mut read = vec![]; for (id, f) in l { let at = self.read.entry(id).or_insert(0); let Ok(b) = std::fs::read(&f) else { continue }; let Some(end) = b.iter().rposition(|c| *c == b'\n').filter(|e| *e >= *at) else { continue };
+        for l in b[*at..end].split(|c| *c == b'\n').filter(|l| l.len() > 1) { let p = PathBuf::from(unsafe { std::ffi::OsStr::from_encoded_bytes_unchecked(&l[1..]) }); if l[0] == b'w' { h.own.insert(p); } else { read.push(p); } } *at = end + 1; } self.seen.retain(|p, _| !h.own.contains(p)); read.retain(|p| !h.own.contains(p) && !p.starts_with(&me().dir)); drop(h); for p in read { self.seen.entry(p).or_insert_with_key(|p| stamp(p)); } }
     /// What somebody else changed since the last time.
-    fn changed(&mut self) -> Vec<PathBuf> { self.learn(); let mut l = vec![]; for (p, s) in &mut self.seen { let n = stamp(p); if n == *s || n.is_none() { continue; } match (&*s, &n) { (Some(Stamp::Dir(a)), Some(Stamp::Dir(b))) => l.extend(a.symmetric_difference(b).map(|n| p.join(n)).filter(|q| !self.own.contains(q))), _ => l.push(p.clone()) } *s = n; } if me().verbose && !l.is_empty() { say(&format!("changed: {l:?}")); } l }
+    fn changed(&mut self) -> Vec<PathBuf> { self.learn(); let mut l = vec![]; for (p, s) in &mut self.seen { let n = stamp(p); if n == *s || n.is_none() { continue; } match (&*s, &n) { (Some(Stamp::Dir(a)), Some(Stamp::Dir(b))) => l.extend(a.symmetric_difference(b).filter(|n| !n.to_string_lossy().contains(".midair-")).map(|n| p.join(n)).filter(|q| !hub().own.contains(q))), _ => l.push(p.clone()) } *s = n; } if me().verbose && !l.is_empty() { say(&format!("changed: {l:?}")); } l }
 }
 
 fn main() {
@@ -155,9 +182,9 @@ fn main() {
         std::thread::sleep(Duration::from_millis(20)); let mut l = w.changed(); if l.is_empty() { continue; }
         // More of it may still be on its way.
         loop { std::thread::sleep(Duration::from_millis(20)); let m = w.changed(); if m.is_empty() { break; } l.extend(m); }
-        loop {
-            let mut n: Vec<String> = l.iter().filter_map(|p| Some(p.file_name()?.to_string_lossy().into_owned())).collect(); n.sort(); n.dedup(); let k = n.len(); let what = if k > 3 { format!("{} and {} more", n[..2].join(", "), k - 2) } else { n.join(", ") };
-            let look = std::cell::RefCell::new((&mut w, vec![], Instant::now())); let r = again(&|| { let mut s = look.borrow_mut(); if s.1.is_empty() && s.2.elapsed() > Duration::from_millis(50) { let m = s.0.changed(); s.1.extend(m); s.2 = Instant::now(); } !s.1.is_empty() });
+        let mut tries = 0; loop {
+            tries += 1; let mut n: Vec<String> = l.iter().filter_map(|p| Some(p.file_name()?.to_string_lossy().into_owned())).collect(); n.sort(); n.dedup(); let k = n.len(); let what = if k > 3 { format!("{} and {} more", n[..2].join(", "), k - 2) } else { n.join(", ") };
+            let look = std::cell::RefCell::new((&mut w, vec![], Instant::now())); let r = again(&|| { let mut s = look.borrow_mut(); /* Files that never come to rest must not keep it from ever getting there. */ if tries < 4 && s.1.is_empty() && s.2.elapsed() > Duration::from_millis(50) { let m = s.0.changed(); s.1.extend(m); s.2 = Instant::now(); } !s.1.is_empty() });
             let more = look.into_inner().1; match r { Ok(s) => say(&format!("{what}: updated in {s}")), Err(_) if !more.is_empty() => {} Err(e) => say(&format!("{what}: the program goes on as it was. The new version did not work: {e}")) }
             // What changed meanwhile makes another version.
             if more.is_empty() { break; } l.extend(more);

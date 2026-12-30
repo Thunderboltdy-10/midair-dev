@@ -185,7 +185,7 @@ fn at(t: Ty, l: Vec<(Ty, Op)>) -> (Op, i64, Vec<(i64, u32, Op)>) {
     let mut it = l.into_iter(); let base = it.next().unwrap().1; let (mut off, mut var, mut cur) = (0i64, vec![], None::<Ty>);
     for (it, o) in it { let (size, next): (i64, Ty) = match &cur { None => (t.size() as i64, t.clone()), Some(T::Struct(f, p)) => { let Op::K(k) = &o else { panic!() }; let i = match &**k { K::Int(i) => *i as usize, _ => 0 }; off += T::Struct(f.clone(), *p).offset(i) as i64; cur = Some(f[i].clone()); continue; } Some(c) => { let e = c.part(0); (e.size() as i64, e) } };
         match &o { Op::K(k) if matches!(**k, K::Int(_) | K::Zero) => { let b = it.bits(); let v = match &**k { K::Int(v) => ((*v << (128 - b)) as i128 >> (128 - b)) as i64, _ => 0 }; off = off.wrapping_add(v.wrapping_mul(size)); } _ => var.push((size, it.bits(), o)) } cur = Some(next); }
-    (base, off, var)
+    let b = T::Ptr.bits().clamp(1, 64); (base, off << (64 - b) >> (64 - b), var) // addresses go round: there are no more of them than a pointer has bits for
 }
 fn line(s: &str, n: &mut Names, named: &HashMap<String, Ty>, b: &mut Block) -> R<()> {
     let mut p = P::new(s, named); let to = if p.peek() == b'%' { p.i += 1; let r = n.reg(p.name()); p.must(b'=')?; Some(r) } else { None };

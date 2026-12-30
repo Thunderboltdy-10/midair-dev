@@ -1,5 +1,6 @@
 //! What every system has, but calls something else. Everything that midair needs from a system is in here.
 use crate::{Peer, World};
+use std::sync::atomic::Ordering::SeqCst;
 use libc::*;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
@@ -16,9 +17,12 @@ pub fn world(dir: &Path) -> io::Result<&'static World> { let f = std::fs::OpenOp
 pub fn forget(w: &'static World) { unsafe { munmap(w as *const _ as _, std::mem::size_of::<World>()); } }
 #[cfg(target_os = "macos")] const LET_IN: &str = "DYLD_INSERT_LIBRARIES"; #[cfg(not(target_os = "macos"))] const LET_IN: &str = "LD_PRELOAD";
 /// Has a program start with `outside` between it and the system, in a group of its own.
-pub fn begin(c: &mut Command, outside: &Path) -> io::Result<Child> { let mut l = outside.as_os_str().to_owned(); if let Some(x) = std::env::var_os(LET_IN).filter(|x| !x.is_empty()) { l.push(":"); l.push(x); } c.env(LET_IN, l).process_group(0).spawn() }
+/// Every life of it finds its memory at the same places, because some programs draw their luck from there.
+pub fn begin(c: &mut Command, outside: &Path) -> io::Result<Child> { let mut l = outside.as_os_str().to_owned(); if let Some(x) = std::env::var_os(LET_IN).filter(|x| !x.is_empty()) { l.push(":"); l.push(x); } c.env(LET_IN, l).process_group(0); #[cfg(target_os = "linux")] unsafe { c.pre_exec(|| { let p = personality(0xffff_ffff); if p >= 0 { personality(p as c_ulong | ADDR_NO_RANDOMIZE as c_ulong); } Ok(()) }); } c.spawn() }
 pub fn code(s: ExitStatus) -> i32 { s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0)) }
 
+/// Whether a file can get from one directory to the other without being copied, so that whoever has it open still has it.
+pub fn same_disk(a: &Path, b: &Path) -> bool { use std::os::unix::fs::MetadataExt; let d = |p: &Path| std::fs::metadata(p).ok().map(|m| m.dev()); d(a).is_some() && d(a) == d(b) }
 pub fn addr(p: &Peer) -> SocketAddr { SocketAddr::new(if p.family == 4 { IpAddr::V4(Ipv4Addr::new(p.addr[0], p.addr[1], p.addr[2], p.addr[3])) } else { IpAddr::V6(Ipv6Addr::from(p.addr)) }, p.port) }
 pub fn peer(a: &SocketAddr) -> Peer { let mut addr = [0; 16]; match a.ip() { IpAddr::V4(x) => addr[..4].copy_from_slice(&x.octets()), IpAddr::V6(x) => addr = x.octets() } Peer { family: if a.is_ipv4() { 4 } else { 6 }, port: a.port(), addr } }
 fn raw(a: &SocketAddr) -> (sockaddr_storage, socklen_t) { let mut s: sockaddr_storage = unsafe { std::mem::zeroed() }; let n = match a { SocketAddr::V4(x) => { let t = unsafe { &mut *(&mut s as *mut _ as *mut sockaddr_in) }; t.sin_family = AF_INET as _; t.sin_port = x.port().to_be(); t.sin_addr.s_addr = u32::from_ne_bytes(x.ip().octets()); std::mem::size_of::<sockaddr_in>() } SocketAddr::V6(x) => { let t = unsafe { &mut *(&mut s as *mut _ as *mut sockaddr_in6) }; t.sin6_family = AF_INET6 as _; t.sin6_port = x.port().to_be(); t.sin6_addr.s6_addr = x.ip().octets(); std::mem::size_of::<sockaddr_in6>() } }; (s, n as _) }
@@ -31,15 +35,35 @@ pub fn free(a: &SocketAddr) -> bool { let Ok(s) = open(a) else { return false };
 /// Connects to a program. `from` is told the port this comes from before the program can see it.
 pub fn dial(to: &SocketAddr, from: impl FnOnce(u16)) -> io::Result<TcpStream> { let s = open(to)?; let t = unsafe { TcpStream::from_raw_fd(s) }; let near = if to.is_ipv4() { SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 0) } else { SocketAddr::new(Ipv6Addr::LOCALHOST.into(), 0) }; let (b, n) = raw(&near); if unsafe { bind(s, &b as *const _ as _, n) } != 0 { return Err(io::Error::last_os_error()); } from(t.local_addr()?.port()); let (b, n) = raw(to); if unsafe { connect(s, &b as *const _ as _, n) } != 0 { return Err(io::Error::last_os_error()); } t.set_nodelay(true)?; Ok(t) }
 
+/// Waits until there is something to read, or nothing will come any more.
+pub fn wait_for(s: &TcpStream) { let mut p = pollfd { fd: s.as_raw_fd(), events: POLLIN, revents: 0 }; while unsafe { poll(&mut p, 1, -1) } < 0 {} }
+/// Reads what is there now. Nothing if there is nothing yet; none at all if the other side is done.
+pub fn take(s: &TcpStream, b: &mut [u8]) -> Option<usize> { let n = unsafe { recv(s.as_raw_fd(), b.as_mut_ptr() as _, b.len(), MSG_DONTWAIT) }; if n >= 0 { return Some(n as usize); } match io::Error::last_os_error().kind() { io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted => None, _ => Some(0) } }
+
 /// All processes that came from this one, itself included.
 pub fn tree(root: u32) -> Vec<u32> { let mut l = vec![root]; let mut i = 0; while i < l.len() { kids(l[i], &mut l); i += 1; } l }
 #[cfg(target_os = "linux")] fn kids(p: u32, l: &mut Vec<u32>) { let Ok(d) = std::fs::read_dir(format!("/proc/{p}/task")) else { return }; for t in d.flatten() { if let Ok(s) = std::fs::read_to_string(t.path().join("children")) { l.extend(s.split_whitespace().filter_map(|x| x.parse::<u32>().ok())); } } }
 #[cfg(target_os = "macos")] fn kids(p: u32, l: &mut Vec<u32>) { extern "C" { fn proc_listchildpids(p: i32, b: *mut i32, n: i32) -> i32; } let mut b = [0i32; 256]; let n = unsafe { proc_listchildpids(p as i32, b.as_mut_ptr(), 1024) }; l.extend(b[..n.clamp(0, 256) as usize].iter().map(|x| *x as u32)); }
 pub fn kill_all(root: u32) { let l = tree(root); unsafe { kill(-(root as i32), SIGKILL); for p in l { kill(p as i32, SIGKILL); } } }
 pub fn signal_to(root: u32, s: i32) { unsafe { kill(-(root as i32), s); } }
-/// Whether nothing in this program is doing anything: everything in it waits. The second number tells whether something did since the last time.
-#[cfg(target_os = "linux")] pub fn quiet(root: u32) -> bool { for p in tree(root) { let Ok(d) = std::fs::read_dir(format!("/proc/{p}/task")) else { continue }; for t in d.flatten() { if let Ok(s) = std::fs::read_to_string(t.path().join("stat")) { if let Some(i) = s.rfind(')') { if matches!(s.as_bytes().get(i + 2), Some(b'R' | b'D')) { return false; } } } } } true }
-#[cfg(target_os = "macos")] pub fn quiet(root: u32) -> bool { extern "C" { fn proc_pidinfo(p: i32, f: i32, a: u64, b: *mut u8, n: i32) -> i32; } tree(root).iter().all(|p| { let mut b = [0u8; 96]; let n = unsafe { proc_pidinfo(*p as i32, 4, 0, b.as_mut_ptr(), 96) }; n < 96 || i32::from_ne_bytes(b[88..92].try_into().unwrap()) == 0 }) }
+/// Whether everything in this program waits for the world at one and the same moment. Its threads can only be looked at one after another, and
+/// one may wake another in between. So they are looked at twice: whoever sleeps both times and has not run since slept all along, also at the
+/// moment between the two looks, and that is the same moment for all of them. Whoever waits for a time looks at the clock now and then, which
+/// is no work: it says which wait it is in, and it is the same one as long as nothing came. Whoever waits for midair does not wait for the world.
+pub fn quiet(root: u32, w: &World) -> bool { still(root, w) == Some(0) }
+/// Somebody who was ended in the middle of a question waits for no answer, but still counts.
+pub fn nobody_asks(root: u32, w: &World) -> bool { still(root, w).is_some_and(|n| n > 0) }
+/// If everything waits: how many of them for midair.
+#[cfg(target_os = "linux")] fn still(root: u32, w: &World) -> Option<u32> {
+    let waits = || -> std::collections::HashMap<u32, u64> { w.waits.iter().enumerate().filter(|(_, w)| w.end.load(SeqCst) != 0).map(|(i, w)| (w.who.load(SeqCst), (i as u64) << 32 | w.nth.load(SeqCst) as u64)).collect() };
+    let look = || { let mut l = vec![]; let known = waits(); for p in tree(root) { let Ok(d) = std::fs::read_dir(format!("/proc/{p}/task")) else { continue }; for t in d.flatten() {
+        let Some(n) = t.file_name().to_str().and_then(|n| n.parse().ok()) else { continue }; let wait = known.get(&n); let mut tries = 0; let state = loop { let Ok(s) = std::fs::read_to_string(t.path().join("stat")) else { return None }; let state = *s.as_bytes().get(s.rfind(')')? + 2)?; if !matches!(state, b'R' | b'D') { break state; } tries += 1; if wait.is_none() || tries > 9 { return None; } std::thread::yield_now(); };
+        if matches!(state, b'Z' | b'X') { continue; } l.push(match wait { Some(k) => (n, true, *k), None => (n, false, runs(&t.path())?) }); } } Some(l) };
+    let a = look()?; let asked = w.asking.load(SeqCst); let b = look()?; let last = waits(); (a == b && a.iter().all(|x| !x.1 || last.get(&x.0) == Some(&x.2))).then_some(asked)
+}
+/// How many times a thread got a processor.
+#[cfg(target_os = "linux")] fn runs(t: &Path) -> Option<u64> { if let Ok(s) = std::fs::read_to_string(t.join("schedstat")) { return s.split_whitespace().nth(2)?.parse().ok(); } let s = std::fs::read_to_string(t.join("status")).ok()?; Some(s.lines().filter(|l| l.contains("ctxt_switches")).filter_map(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok()).sum()) }
+#[cfg(target_os = "macos")] fn still(root: u32, w: &World) -> Option<u32> { extern "C" { fn proc_pidinfo(p: i32, f: i32, a: u64, b: *mut u8, n: i32) -> i32; } let asked = w.asking.load(SeqCst); tree(root).iter().all(|p| { let mut b = [0u8; 96]; let n = unsafe { proc_pidinfo(*p as i32, 4, 0, b.as_mut_ptr(), 96) }; n < 96 || i32::from_ne_bytes(b[88..92].try_into().unwrap()) == 0 }).then_some(asked) }
 
 /// Hands on what whoever runs midair wants the program to do.
 pub fn signals(f: fn(i32)) { static F: std::sync::OnceLock<fn(i32)> = std::sync::OnceLock::new(); static P: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1); F.set(f).ok(); extern "C" fn on(s: i32) { let b = [s as u8]; unsafe { write(P.load(std::sync::atomic::Ordering::Relaxed), b.as_ptr() as _, 1); } } let mut p = [0; 2]; unsafe { pipe(p.as_mut_ptr()); fcntl(p[0], F_SETFD, FD_CLOEXEC); fcntl(p[1], F_SETFD, FD_CLOEXEC); P.store(p[1], std::sync::atomic::Ordering::Relaxed); for s in [SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGWINCH, SIGUSR1, SIGUSR2] { signal(s, on as *const () as _); } signal(SIGPIPE, SIG_IGN); } std::thread::spawn(move || loop { let mut b = [0u8]; if unsafe { read(p[0], b.as_mut_ptr() as _, 1) } == 1 { F.get().unwrap()(b[0] as i32); } }); }

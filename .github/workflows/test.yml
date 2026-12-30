@@ -23,6 +23,17 @@ jobs:
       - run: npm ci
       - run: sh test/all.sh
         env: { LINES_MAX: 60 }
+  again:
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-24.04, ubuntu-24.04-arm] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: cargo build --release -p midair-run -p midair-outside
+        working-directory: rust
+      - run: for i in 1 2 3; do node test/again/run.js node python ruby php perl java c rust || exit 1; done
   factory:
     strategy: { fail-fast: false, matrix: { language: [lua, wren, quickjs, python, ruby, php, perl, tcl, janet] } }
     runs-on: ubuntu-24.04

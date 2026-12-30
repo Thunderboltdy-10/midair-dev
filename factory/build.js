@@ -8,6 +8,7 @@ import { cpus } from 'node:os';
 import { basename, extname, join, resolve } from 'node:path';
 
 const here = import.meta.dirname, work = process.env.MIDAIR_WORK || join(here, 'work'), read = join(here, '../rust/target/release/midair-read');
+process.env.MIDAIR_BRIDGE ??= join(work, 'bridge');
 const all = JSON.parse(readFileSync(join(here, 'languages.json'), 'utf8')), names = process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(all);
 const env = { ...process.env, FACTORY: here, MIDAIR_CC: process.env.MIDAIR_CC || 'clang-18', MIDAIR_CXX: process.env.MIDAIR_CXX || 'clang++-18', PATH: join(here, 'bin') + ':' + process.env.PATH, CC: 'cc', CXX: 'c++', AR: 'llvm-ar-18', RANLIB: 'llvm-ranlib-18' };
 const run = (cmd, cwd) => { const r = spawnSync('sh', ['-c', cmd], { cwd, env, encoding: 'utf8', maxBuffer: 1 << 28 }); if (r.status) throw new Error(`${cmd}\n${(r.stdout + r.stderr).slice(-3000)}`); return r.stdout; };

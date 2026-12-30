@@ -8,6 +8,7 @@ import { dirname, extname, join, resolve } from 'node:path';
 import { run } from './run.js';
 
 const here = import.meta.dirname, work = process.env.MIDAIR_WORK || join(here, 'work'), out = join(here, '../rust/target/release'), cc = process.env.MIDAIR_CC || 'clang-18';
+process.env.MIDAIR_BRIDGE ??= join(work, 'bridge');
 const all = JSON.parse(readFileSync(join(here, 'languages.json'), 'utf8')), names = process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(all).filter(n => all[n].live);
 const sh = (cmd, cwd, env) => { const r = spawnSync('sh', ['-c', cmd], { cwd, env: { ...process.env, ...env }, encoding: 'utf8', maxBuffer: 1 << 28 }); if (r.status) throw new Error(`${cmd}\n${(r.stdout + r.stderr).slice(-3000)}`); return r.stdout; };
 async function many(l, n, f) { const o = []; let i = 0; await Promise.all(Array.from({ length: n }, async () => { while (i < l.length) { const k = i++; o[k] = await f(l[k]); } })); return o; }

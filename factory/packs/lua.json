@@ -253,6 +253,6 @@
   ],
   "ran": 81,
   "instructions": 488499,
-  "slots used through a pointer": 2149
+  "slots used through a pointer": 43
  }
 }

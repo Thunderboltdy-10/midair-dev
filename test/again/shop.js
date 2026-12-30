@@ -1,0 +1,3 @@
+import http from 'node:http'; import { randomUUID } from 'node:crypto'; import { appendFileSync, readFileSync } from 'node:fs';
+const name = 'ONE', price = 5, token = randomUUID(); let n = 0, total = 0, ticks = 0; setInterval(() => ticks++, 50);
+http.createServer((q, r) => { n++; total += price; const k = n, t = total; appendFileSync('sales.txt', price + '\n'); const sold = readFileSync('sales.txt', 'utf8').trim().split('\n').reduce((a, b) => a + +b, 0); setTimeout(() => r.end(JSON.stringify({ name, n: k, total: t, sold, token, luck: Math.random() })), q.url === '/slow' ? 400 : 0); }).listen(+process.env.PORT);
