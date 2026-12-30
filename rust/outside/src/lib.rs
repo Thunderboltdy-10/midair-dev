@@ -131,14 +131,6 @@ type Start = extern "C" fn(*mut c_void) -> *mut c_void;
     struct Born(Start, *mut c_void, u64); extern "C" fn born(p: *mut c_void) -> *mut c_void { let b = *unsafe { Box::from_raw(p as *mut Born) }; THREAD.set((b.2, 0, 0)); b.0(b.1) }
     let real = real!(pthread_create(*mut pthread_t, *const pthread_attr_t, Start, *mut c_void) -> c_int); if world().is_none() { return real(t, a, f, p); } let (me, kids, n) = THREAD.get(); THREAD.set((me, kids + 1, n)); let b = Box::into_raw(Box::new(Born(f, p, mix(me, kids + 1) | 1))); let r = real(t, a, born, b as _); if r != 0 { drop(Box::from_raw(b)); } r
 }
-/// ChaCha20.
-fn block(key: &[u8; 32], count: u32, nonce: [u32; 3]) -> [u8; 64] {
-    let mut s = [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574, 0, 0, 0, 0, 0, 0, 0, 0, count, nonce[0], nonce[1], nonce[2]]; for i in 0..8 { s[4 + i] = u32::from_le_bytes(key[i * 4..i * 4 + 4].try_into().unwrap()); } let mut x = s;
-    fn q(x: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize) { x[a] = x[a].wrapping_add(x[b]); x[d] = (x[d] ^ x[a]).rotate_left(16); x[c] = x[c].wrapping_add(x[d]); x[b] = (x[b] ^ x[c]).rotate_left(12); x[a] = x[a].wrapping_add(x[b]); x[d] = (x[d] ^ x[a]).rotate_left(8); x[c] = x[c].wrapping_add(x[d]); x[b] = (x[b] ^ x[c]).rotate_left(7); }
-    for _ in 0..10 { q(&mut x, 0, 4, 8, 12); q(&mut x, 1, 5, 9, 13); q(&mut x, 2, 6, 10, 14); q(&mut x, 3, 7, 11, 15); q(&mut x, 0, 5, 10, 15); q(&mut x, 1, 6, 11, 12); q(&mut x, 2, 7, 8, 13); q(&mut x, 3, 4, 9, 14); }
-    let mut o = [0u8; 64]; for i in 0..16 { o[i * 4..i * 4 + 4].copy_from_slice(&x[i].wrapping_add(s[i]).to_le_bytes()); } o
-}
-fn mix(a: u64, b: u64) -> u64 { let x = (a ^ b.wrapping_mul(0x9E3779B97F4A7C15)).wrapping_mul(0xBF58476D1CE4E5B9); x ^ x >> 31 }
 static WHO: AtomicU64 = AtomicU64::new(0); static FORKS: AtomicU64 = AtomicU64::new(0);
 /// Which process of the program this is: what it was started as and which one of those, and for a copy of a process, which copy.
 fn who() -> u64 { let w = WHO.load(SeqCst); if w != 0 { return w; } let h = std::env::args_os().fold(7, |h, a| a.as_encoded_bytes().iter().fold(mix(h, 1), |h, b| mix(h, *b as u64))); let n = ask(&format!("who {h}")).and_then(|s| s.parse().ok()).unwrap_or(0); let w = mix(h, n).max(1); WHO.store(w, SeqCst); w }
@@ -214,13 +206,25 @@ unsafe fn moved(p: P8) { if world().is_none() { return; } let e = *errno(); let 
 /// What midair puts next to a file is nobody else's business.
 macro_rules! listing { ($($n:ident -> $t:ty),*) => { $(#[no_mangle] pub unsafe extern "C" fn $n(d: *mut DIR) -> *mut $t { loop { let e = real!($n(*mut DIR) -> *mut $t)(d); if e.is_null() || world().is_none() || !std::ffi::CStr::from_ptr((*e).d_name.as_ptr()).to_bytes().windows(8).any(|w| w == b".midair-") { return e; } } })* } }
 listing!(readdir -> dirent); #[cfg(target_os = "linux")] listing!(readdir64 -> dirent64);
-/// Programs that a program starts may be something that it made just now.
+/// Programs that a program starts may be something that it made just now. And those that never go through here, because they carry everything they
+/// need in themselves, are started by midair, so that the system hands it their questions.
 type List = *const *const c_char;
-#[no_mangle] pub unsafe extern "C" fn execve(p: P8, a: List, e: List) -> c_int { let q = place(HERE, p, 'r'); real!(execve(P8, List, List) -> c_int)(or(p, &q), a, e) }
-#[no_mangle] pub unsafe extern "C" fn execv(p: P8, a: List) -> c_int { let q = place(HERE, p, 'r'); real!(execv(P8, List) -> c_int)(or(p, &q), a) }
-#[no_mangle] pub unsafe extern "C" fn execvp(p: P8, a: List) -> c_int { let q = if strchr(p, b'/' as c_int).is_null() { None } else { place(HERE, p, 'r') }; real!(execvp(P8, List) -> c_int)(or(p, &q), a) }
-#[no_mangle] pub unsafe extern "C" fn posix_spawn(i: *mut pid_t, p: P8, f: *const c_void, t: *const c_void, a: List, e: List) -> c_int { let q = place(HERE, p, 'r'); real!(posix_spawn(*mut pid_t, P8, *const c_void, *const c_void, List, List) -> c_int)(i, or(p, &q), f, t, a, e) }
-#[no_mangle] pub unsafe extern "C" fn posix_spawnp(i: *mut pid_t, p: P8, f: *const c_void, t: *const c_void, a: List, e: List) -> c_int { let q = if strchr(p, b'/' as c_int).is_null() { None } else { place(HERE, p, 'r') }; real!(posix_spawnp(*mut pid_t, P8, *const c_void, *const c_void, List, List) -> c_int)(i, or(p, &q), f, t, a, e) }
+#[cfg(target_os = "linux")] unsafe fn alone(p: P8) -> bool { if world().is_none() { return false; } let e = *errno(); let mut b = [0u8; 4200]; let r = canon(HERE, p, &mut b).and_then(|n| ask(&format!("alone {}", std::str::from_utf8(&b[..n]).ok()?))).is_some_and(|a| a == "1"); *errno() = e; r }
+#[cfg(not(target_os = "linux"))] unsafe fn alone(_: P8) -> bool { false }
+/// The file to start and the words to start it with.
+unsafe fn start<R>(p: P8, a: List, go: impl FnOnce(P8, List) -> R) -> R {
+    if world().is_none() || p.is_null() { return go(p, a); } let q = place(HERE, p, 'r'); let p = or(p, &q); let e = *errno(); let own = alone(p); *errno() = e; if !own || a.is_null() { return go(p, a); } let Some(me) = env(c"MIDAIR_LIFE").and_then(|d| { let d = d.to_bytes(); let k = d.iter().rposition(|c| *c == b'/')?; std::ffi::CString::new([&d[..k], b"/midair"].concat()).ok() }) else { return go(p, a) };
+    let mut l = vec![c"midair".as_ptr(), c"--raw".as_ptr(), p]; let mut i = 0; while !(*a.add(i)).is_null() { l.push(*a.add(i)); i += 1; } if i == 0 { l.push(p); } l.push(std::ptr::null()); go(me.as_ptr(), l.as_ptr())
+}
+/// Where the system would find a program.
+unsafe fn sought(p: P8) -> std::ffi::CString { let n = std::ffi::CStr::from_ptr(p); if !n.to_bytes().contains(&b'/') { if let Some(l) = env(c"PATH") { for d in l.to_bytes().split(|c| *c == b':') { if let Ok(f) = std::ffi::CString::new([if d.is_empty() { b"." } else { d }, b"/", n.to_bytes()].concat()) { if real!(access(P8, c_int) -> c_int)(f.as_ptr(), X_OK) == 0 { return f; } } } } } n.to_owned() }
+extern "C" { static environ: List; }
+#[no_mangle] pub unsafe extern "C" fn execve(p: P8, a: List, e: List) -> c_int { start(p, a, |p, a| real!(execve(P8, List, List) -> c_int)(p, a, e)) }
+#[no_mangle] pub unsafe extern "C" fn execv(p: P8, a: List) -> c_int { execve(p, a, environ) }
+#[no_mangle] pub unsafe extern "C" fn execvp(p: P8, a: List) -> c_int { let f = sought(p); if alone(f.as_ptr()) { return execve(f.as_ptr(), a, environ); } let q = if strchr(p, b'/' as c_int).is_null() { None } else { place(HERE, p, 'r') }; real!(execvp(P8, List) -> c_int)(or(p, &q), a) }
+#[cfg(target_os = "linux")] #[no_mangle] pub unsafe extern "C" fn execvpe(p: P8, a: List, e: List) -> c_int { let f = sought(p); if alone(f.as_ptr()) { return execve(f.as_ptr(), a, e); } let q = if strchr(p, b'/' as c_int).is_null() { None } else { place(HERE, p, 'r') }; real!(execvpe(P8, List, List) -> c_int)(or(p, &q), a, e) }
+#[no_mangle] pub unsafe extern "C" fn posix_spawn(i: *mut pid_t, p: P8, f: *const c_void, t: *const c_void, a: List, e: List) -> c_int { start(p, a, |p, a| real!(posix_spawn(*mut pid_t, P8, *const c_void, *const c_void, List, List) -> c_int)(i, p, f, t, a, e)) }
+#[no_mangle] pub unsafe extern "C" fn posix_spawnp(i: *mut pid_t, p: P8, f: *const c_void, t: *const c_void, a: List, e: List) -> c_int { let g = sought(p); if alone(g.as_ptr()) { return posix_spawn(i, g.as_ptr(), f, t, a, e); } let q = if strchr(p, b'/' as c_int).is_null() { None } else { place(HERE, p, 'r') }; real!(posix_spawnp(*mut pid_t, P8, *const c_void, *const c_void, List, List) -> c_int)(i, or(p, &q), f, t, a, e) }
 
 // ---- Ports
 

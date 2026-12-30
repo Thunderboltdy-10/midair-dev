@@ -4,6 +4,7 @@
 //! changes, the program is started once more, out of sight, and lives through all of it again: the same input in the same order, by the
 //! same clock, with chance falling the same way. So it ends up as if the new version had been running all along. Then it takes the place of
 //! the old one, between one moment and the next, and whoever is connected stays connected. Nothing in here knows any language.
+#[cfg(target_os = "linux")] mod raw;
 mod sys;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{Read, Write};
@@ -60,23 +61,27 @@ fn begin(hidden: bool) -> std::io::Result<u32> {
 /// What a life prints. Only the one in front is heard; of the other ones, the last of it is kept in case something goes wrong.
 fn hear(id: u32, mut from: impl Read, err: bool) { let mut b = vec![0u8; 1 << 16]; while let Ok(n) = from.read(&mut b) { if n == 0 { break; } let mut h = hub(); let front = h.front == id; if !front { if let Some(l) = h.lives.get_mut(&id) { l.said.extend_from_slice(&b[..n]); let k = l.said.len().saturating_sub(1 << 14); l.said.drain(..k); } continue; } drop(h); if err { let _ = std::io::stderr().write_all(&b[..n]); } else { let mut o = std::io::stdout(); let _ = o.write_all(&b[..n]); let _ = o.flush(); } } }
 fn watch_over(id: u32, mut child: Child, a: std::thread::JoinHandle<()>, b: std::thread::JoinHandle<()>) {
-    let code = child.wait().map_or(1, sys::code); let _ = (a.join(), b.join()); let mut h = hub(); let front = h.front == id; let served = h.lives.get(&id).is_some_and(|l| !l.ports.is_empty()); if let Some(l) = h.lives.get_mut(&id) { l.ended = Some(code); } me().news.notify_all(); drop(h);
+    sys::ended(&child); let code = child.wait().map_or(1, sys::code); let _ = (a.join(), b.join()); let mut h = hub(); let front = h.front == id; let served = h.lives.get(&id).is_some_and(|l| !l.ports.is_empty()); if let Some(l) = h.lives.get_mut(&id) { l.ended = Some(code); } me().news.notify_all(); drop(h);
     if front { if code == 0 || !served || STOP.load(SeqCst) != 0 { finish(code); } say(&format!("the program ended with {code}. As soon as one of its files changes, it goes on from where it was")); }
 }
 fn finish(code: i32) -> ! { let h = hub(); for l in h.lives.values() { if l.ended.is_none() { sys::kill_all(l.pid); } drop_files(l); } let _ = std::fs::remove_dir_all(&me().dir); std::process::exit(code) }
 
+fn life_dir(id: u32) -> PathBuf { me().dir.join(format!("{id:08}")) }
 /// Answers what processes ask, over a socket next to their directories.
-fn answer(s: std::os::unix::net::UnixStream) {
-    let mut line = String::new(); let mut r = std::io::BufReader::new(&s); if std::io::BufRead::read_line(&mut r, &mut line).is_err() { return; } let w: Vec<&str> = line.split_whitespace().collect(); if w.len() < 3 { return; } let Ok(id) = w[0].parse::<u32>() else { return }; let mut h = hub();
-    let said = match (w[2], &w[3..]) {
+fn answer(s: std::os::unix::net::UnixStream) { let Some((line, extra)) = sys::hear(&s) else { return }; let mut w = line.splitn(3, ' '); let (Some(id), Some(pid), Some(what)) = (w.next().and_then(|x| x.parse().ok()), w.next().and_then(|x| x.parse().ok()), w.next()) else { return };
+    #[cfg(target_os = "linux")] if let ("raw", Some(f)) = (what, extra) { let world = hub().lives.get(&id).map(|l| l.world); if let Some(w) = world { raw::serve(id, w, f); let _ = (&s).write_all(b"0\n"); } return; } #[cfg(not(target_os = "linux"))] let _ = extra;
+    let _ = (&s).write_all(format!("{}\n", asked(id, pid, what).unwrap_or_default()).as_bytes()); }
+fn asked(id: u32, pid: u32, line: &str) -> Option<String> { let w: Vec<&str> = line.split_whitespace().collect(); if w.is_empty() { return None; } let mut h = hub();
+    match (w[0], &w[1..]) {
         ("who", [k]) => h.lives.get_mut(&id).map(|l| { let n = l.whos.entry(k.to_string()).or_insert(0); *n += 1; n.to_string() }),
         ("bind", [f, a, port, private, only, both]) => { let mut addr = [0u8; 16]; for (i, b) in addr.iter_mut().enumerate() { *b = u8::from_str_radix(a.get(i * 2..i * 2 + 2).unwrap_or("0"), 16).unwrap_or(0); } let p = Peer { family: f.parse().unwrap_or(4), port: port.parse().unwrap_or(0), addr }; Some(bind(&mut h, id, p, private.parse().unwrap_or(0), *only == "1", *both != "0").to_string()) }
         ("listen", [p]) => { let p: u16 = p.parse().unwrap_or(0); let front = h.front == id; let mut public = None; if let Some(l) = h.lives.get_mut(&id) { for x in &mut l.ports { if x.private.port() == p { x.open = true; public = Some(x.public); } } } if let Some(p) = public.filter(|_| front) { open(&mut h, p); } me().news.notify_all(); Some("0".into()) }
-        ("mine", _) => Some((h.own.contains(Path::new(line.trim_end_matches('\n').splitn(4, ' ').nth(3).unwrap_or(""))) as u8).to_string()),
-        ("call", [wait, ..]) => { let to = line.trim_end_matches('\n').splitn(5, ' ').nth(4).unwrap_or("").to_string(); let wait = *wait == "1"; drop(h); let r = call(id, to, wait); h = hub(); Some(r) }
-        ("file", [how, ..]) => { let p = PathBuf::from(line.trim_end_matches('\n').splitn(5, ' ').nth(4).unwrap_or("")); let by = w[1].parse().unwrap_or(0); Some(place(&mut h, id, how, p, by)) }
+        #[cfg(target_os = "linux")] ("alone", _) => { drop(h); return Some((raw::alone(Path::new(line.splitn(2, ' ').nth(1).unwrap_or(""))) as u8).to_string()); }
+        ("mine", _) => Some((h.own.contains(Path::new(line.splitn(2, ' ').nth(1).unwrap_or(""))) as u8).to_string()),
+        ("call", [wait, ..]) => { let to = line.splitn(3, ' ').nth(2).unwrap_or("").to_string(); let wait = *wait == "1"; drop(h); return Some(call(id, to, wait)); }
+        ("file", [how, ..]) => { let p = PathBuf::from(line.splitn(3, ' ').nth(2).unwrap_or("")); Some(place(&mut h, id, how, p, pid)) }
         _ => None,
-    }; drop(h); let _ = (&s).write_all(format!("{}\n", said.unwrap_or_default()).as_bytes());
+    }
 }
 /// Where a file is for this life of the program. The one in front has the real ones, and midair keeps what they were like before.
 /// The others have their own, which begin as the real ones were back then.
@@ -222,9 +227,9 @@ impl Watch {
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect(); if args.is_empty() { eprintln!("midair <program> [arguments]    runs a program, and updates it while it runs whenever its files change"); std::process::exit(2); }
+    let args: Vec<String> = std::env::args().skip(1).collect(); #[cfg(target_os = "linux")] if args.first().is_some_and(|a| a == "--raw") { raw::enter(); } if args.is_empty() { eprintln!("midair <program> [arguments]    runs a program, and updates it while it runs whenever its files change"); std::process::exit(2); }
     let own = std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_path_buf())).unwrap_or_default(); let outside = std::env::var_os("MIDAIR_OUTSIDE").map_or(own.join(if cfg!(target_os = "macos") { "libmidair_outside.dylib" } else { "libmidair_outside.so" }), PathBuf::from); let seed = sys::secret(); let dir = std::env::temp_dir().join(format!("midair-{}-{:02x}{:02x}{:02x}{:02x}", std::process::id(), seed[28], seed[29], seed[30], seed[31]));
-    { use std::os::unix::fs::DirBuilderExt; std::fs::DirBuilder::new().mode(0o700).create(&dir).expect("a directory for midair"); } let l = std::os::unix::net::UnixListener::bind(dir.join("hub")).expect("a socket for midair"); let mut key = seed; key[28..].copy_from_slice(&seed[..4]);
+    { use std::os::unix::fs::DirBuilderExt; std::fs::DirBuilder::new().mode(0o700).create(&dir).expect("a directory for midair"); let _ = std::os::unix::fs::symlink(std::env::current_exe().unwrap_or_default(), dir.join("midair")); } let l = std::os::unix::net::UnixListener::bind(dir.join("hub")).expect("a socket for midair"); let mut key = seed; key[28..].copy_from_slice(&seed[..4]);
     ME.set(Midair { hub: Mutex::new(Hub::default()), news: Condvar::new(), args, dir, outside, seed: key, began: sys::now(), verbose: std::env::var_os("MIDAIR_VERBOSE").is_some() }).ok(); std::thread::spawn(move || for s in l.incoming().flatten() { std::thread::spawn(move || answer(s)); });
     sys::signals(|s| { if sys::ends(s) { STOP.store(1, SeqCst); } let h = hub(); if let Some(l) = h.lives.get(&h.front) { if l.ended.is_none() { sys::signal_to(l.pid, s); return; } } drop(h); if sys::ends(s) { finish(128 + s); } });
     if let Err(e) = begin(false) { say(&format!("{}: {e}", me().args[0])); let _ = std::fs::remove_dir_all(&me().dir); std::process::exit(127); }
