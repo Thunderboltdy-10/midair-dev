@@ -9,6 +9,6 @@
     "build": "make -C quickjs-2026-06-04 qjs CC=cc HOST_CC=cc AR=llvm-ar-18 CONFIG_CLANG=y CONFIG_LTO=", "program": "quickjs-2026-06-04/qjs", "in": "quickjs-2026-06-04/tests", "learn": ["test_closure.js", "test_language.js"], "check": ["test_{closure,language,loop,bigint,std}.js"], "swap": [5, 4],
     "live": { "show": "test_closure.js", "ways": [""] } },
   "python": { "from": { "https://www.python.org/ftp/python/3.13.1/Python-3.13.1.tar.xz": "9cf9427bee9e2242e3877dd0f6b641c1853ca461f39d6503ce260a59c80bf0d9" },
-    "build": "cd Python-3.13.1 && ./configure --without-ensurepip --disable-test-modules && make python sharedmods", "program": "Python-3.13.1/python", "in": "Python-3.13.1", "with": ["-I", "-S"], "learn": ["Lib/this.py", "Lib/colorsys.py", "Lib/dis.py"], "check with": ["-B"], "check": ["Lib/test/test_{scope,generators,funcattrs,class,descr,dict,exceptions,functools,coroutines,gc,weakref,super,decorators,with,code,threading,contextlib,collections,types,call}.py"], "swap": [5, 4],
-    "live": { "show": "live/show/python.py", "ways": [""] } }
+    "build": "cd Python-3.13.1 && ./configure --without-ensurepip --disable-test-modules && make python sharedmods", "program": "Python-3.13.1/python", "in": "Python-3.13.1", "with": ["-I", "-S"], "learn": ["Lib/this.py", "Lib/colorsys.py", "Lib/dis.py"], "swap": [5, 4],
+    "live": { "show": "live/show/python.py", "tests with": ["-B"], "tests": ["Lib/test/test_{scope,generators,funcattrs,class,descr,dict,exceptions,functools,coroutines,gc,weakref,super,decorators,with,code,threading,contextlib,collections,types,call}.py"], "ways": [""] } }
 }

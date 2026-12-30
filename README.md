@@ -181,6 +181,19 @@ Being built. `factory/languages.json` says where a language's own source is and 
 
 Then `node factory/live.js lua` makes the interpreter that people would run. It is the language's own, compiled at full speed, with a few doors in it: places where midair can come in (`doors.rs` finds them, `rust/inside` is what they open to). When a file is saved, the interpreter loads it once more with its own code, midair compares the two versions function by function, and the ones that changed are replaced wherever they are held. Functions that are running finish first. What the program has in memory stays.
 
+### What the instructions of a language mean
+
+`rust/read/src/follow.rs` carries out an interpreter's own steps with unknowns in place of numbers, by the same rules that run whole programs. What comes out holds for every number at once: for each kind of instruction, which slots of the running function it reads and writes, how long it is and where it can go on. Then real programs are run, and every single step is held against that.
+
+| | Lua | Wren | QuickJS | Python |
+|---|---|---|---|---|
+| Kinds of instructions | 83 | 77 | 256 | 256 |
+| Of those, with a step that has no rule | 0 | 0 | 0 | 0 |
+| Instructions held against it (kinds that ran) | 488,499 (81) | 39,808 (48) | 7,824 (142) | 301,447 (157) |
+| Went somewhere else than worked out | 0 | 0 | 0 | 0 |
+
+Two things are not proven by this. Some functions keep the place in memory they are given (the packs list for which kinds); that they only go up from there is what real programs show. And slots can be used through a pointer that something else holds, a captured variable for instance; that is counted. This is what moving a function that is still running to its new code will stand on; nothing uses it yet.
+
 ```sh
 node factory/build.js lua && node factory/live.js lua
 node factory/run.js factory/work/lua/lua-5.4.7/src/lua.doors app.lua     # now edit app.lua while it runs
