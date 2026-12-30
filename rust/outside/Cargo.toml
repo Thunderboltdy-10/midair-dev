@@ -1,0 +1,11 @@
+[package]
+name = "midair-outside"
+version = "0.1.0"
+edition = "2021"
+description = "Stands between any program and its system: clocks, chance, waiting, ports and files. Knows no language."
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+libc = "0.2"

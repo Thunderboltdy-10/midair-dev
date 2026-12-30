@@ -1,0 +1,199 @@
+//! Stands between a program and its system, for any program at all: nothing in here knows a language. A program that is living through
+//! again what it has already been through must not notice: its clock says what it said then, chance falls the way it fell then, waiting
+//! takes no time, and the ports it asks for are its own. What a program that runs as usual asks for goes straight to the system.
+#![allow(clippy::missing_safety_doc, clippy::missing_transmute_annotations, invalid_runtime_symbol_definitions, suspicious_runtime_symbol_definitions, non_upper_case_globals)]
+use libc::*;
+use std::sync::atomic::{AtomicI64, AtomicPtr, AtomicU32, AtomicU64, Ordering::*};
+
+pub const SLOTS: usize = 1024; pub const PORTS: usize = 256;
+/// What midair and all processes of one life of a program share.
+#[repr(C)]
+pub struct World {
+    /** How far the program's clock is behind the real one, in nanoseconds. */ pub lag: AtomicI64, /** Whether it is living through something again. */ pub again: AtomicU32, _a: u32, pub seed: [u8; 32],
+    /** Until when each thread that waits would wait, by the program's clock; 0 if nobody does. */ pub waits: [AtomicI64; SLOTS],
+    /** The ports that the program asked for: which one it really has, which one it thinks it has. */ pub ports: [AtomicU64; PORTS], pub homes: [Peer; PORTS],
+    /** Who really is at the other end of a connection that comes from this port. */ pub peers: [Peer; 65536],
+}
+#[repr(C)] #[derive(Clone, Copy)] pub struct Peer { pub family: u16, pub port: u16, pub addr: [u8; 16] }
+
+/// The system's own function with this name.
+macro_rules! real { ($n:ident($($a:ty),*) -> $r:ty) => {{ static P: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut()); let mut p = P.load(Relaxed); if p.is_null() { p = next(concat!(stringify!($n), "\0").as_ptr() as _); P.store(p, Relaxed); } std::mem::transmute::<*mut c_void, unsafe extern "C" fn($($a),*) -> $r>(p) }}; }
+/// Some systems have an old and a new kind of the same function, and give the old one to whoever does not say which.
+unsafe fn next(n: P8) -> *mut c_void { #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))] { extern "C" { fn dlvsym(h: *mut c_void, n: P8, v: P8) -> *mut c_void; } if std::ffi::CStr::from_ptr(n).to_bytes().starts_with(b"pthread_cond_") { let p = dlvsym(RTLD_NEXT, n, c"GLIBC_2.3.2".as_ptr()); if !p.is_null() { return p; } } } dlsym(RTLD_NEXT, n) }
+type P8 = *const c_char;
+#[cfg(target_os = "linux")] unsafe fn errno() -> *mut c_int { __errno_location() }
+#[cfg(target_os = "macos")] unsafe fn errno() -> *mut c_int { __error() }
+unsafe fn fail(e: c_int) -> c_int { *errno() = e; -1 }
+
+static WORLD: AtomicPtr<World> = AtomicPtr::new(std::ptr::null_mut()); static OFF: AtomicU32 = AtomicU32::new(0);
+fn env(n: &std::ffi::CStr) -> Option<&'static std::ffi::CStr> { let p = unsafe { getenv(n.as_ptr()) }; (!p.is_null()).then(|| unsafe { std::ffi::CStr::from_ptr(p) }) }
+fn join(d: &[u8], n: &[u8]) -> [u8; 1024] { let mut b = [0u8; 1024]; let k = d.len().min(1000); b[..k].copy_from_slice(&d[..k]); b[k..k + n.len()].copy_from_slice(n); b }
+/// The world, or nothing if midair did not start this program.
+fn world() -> Option<&'static World> {
+    let p = WORLD.load(Acquire); if !p.is_null() { return Some(unsafe { &*p }); } if OFF.load(Relaxed) == 1 { return None; }
+    unsafe { let e = *errno(); let p = env(c"MIDAIR_LIFE").and_then(|d| { let f = real!(open(P8, c_int, c_int) -> c_int)(join(d.to_bytes(), b"/world").as_ptr() as _, O_RDWR | O_CLOEXEC, 0); if f < 0 { return None; } let p = mmap(std::ptr::null_mut(), std::mem::size_of::<World>(), PROT_READ | PROT_WRITE, MAP_SHARED, f, 0); close(f); (p != MAP_FAILED).then_some(p as *mut World) }); *errno() = e; match p { Some(p) => { WORLD.store(p, Release); Some(&*p) } None => { OFF.store(1, Relaxed); None } } }
+}
+/// The world, while the program is living through something again.
+#[inline] fn again() -> Option<&'static World> { world().filter(|w| w.again.load(Acquire) != 0) }
+
+/// Asks midair something, and waits for the answer.
+fn ask(what: &str) -> Option<String> { unsafe {
+    let e = *errno(); let r = env(c"MIDAIR_LIFE").and_then(|d| { let d = d.to_bytes(); let at = d.iter().rposition(|c| *c == b'/')?; let p = join(&d[..at], b"/hub"); let mut a: sockaddr_un = std::mem::zeroed(); a.sun_family = AF_UNIX as _; for (x, y) in a.sun_path.iter_mut().zip(p.iter().take(100)) { *x = *y as _; }
+        let s = socket(AF_UNIX, SOCK_STREAM, 0); if s < 0 { return None; } fcntl(s, F_SETFD, FD_CLOEXEC); let r = (|| { if real!(connect(c_int, *const sockaddr, socklen_t) -> c_int)(s, &a as *const _ as _, std::mem::size_of::<sockaddr_un>() as _) != 0 { return None; } let m = format!("{} {} {what}\n", String::from_utf8_lossy(&d[at + 1..]), getpid()); let mut k = 0; while k < m.len() { let n = send(s, m[k..].as_ptr() as _, m.len() - k, NOSIGNAL); if n <= 0 { return None; } k += n as usize; }
+            let mut o = vec![]; let mut b = [0u8; 512]; loop { let n = recv(s, b.as_mut_ptr() as _, 512, 0); if n < 0 && *errno() == EINTR { continue; } if n <= 0 { break; } o.extend_from_slice(&b[..n as usize]); if o.ends_with(b"\n") { o.pop(); return String::from_utf8(o).ok(); } } None })(); close(s); r }); *errno() = e; r } }
+#[cfg(target_os = "linux")] const NOSIGNAL: c_int = MSG_NOSIGNAL;
+#[cfg(target_os = "macos")] const NOSIGNAL: c_int = 0;
+
+// ---- Clocks
+
+const SEC: i64 = 1_000_000_000;
+unsafe fn real_now(c: clockid_t) -> i64 { let mut t: timespec = std::mem::zeroed(); real!(clock_gettime(clockid_t, *mut timespec) -> c_int)(c, &mut t); t.tv_sec as i64 * SEC + t.tv_nsec as i64 }
+/// What the program's clock says. Clocks that count the work of a processor are left alone.
+unsafe fn now(c: clockid_t) -> i64 { real_now(c) - world().map_or(0, |w| w.lag.load(Acquire)) }
+#[cfg(target_os = "linux")] fn counts(c: clockid_t) -> bool { matches!(c, CLOCK_REALTIME | CLOCK_MONOTONIC | CLOCK_MONOTONIC_RAW | CLOCK_REALTIME_COARSE | CLOCK_MONOTONIC_COARSE | CLOCK_BOOTTIME) }
+#[cfg(target_os = "macos")] fn counts(c: clockid_t) -> bool { c == CLOCK_REALTIME || c == CLOCK_MONOTONIC || c == 4 || c == 5 || c == 8 || c == 9 }
+fn spec(n: i64) -> timespec { timespec { tv_sec: n.div_euclid(SEC) as _, tv_nsec: n.rem_euclid(SEC) as _ } }
+unsafe fn nanos(t: *const timespec) -> i64 { ((*t).tv_sec as i64).saturating_mul(SEC).saturating_add((*t).tv_nsec as i64) }
+#[no_mangle] pub unsafe extern "C" fn clock_gettime(c: clockid_t, t: *mut timespec) -> c_int { let r = real!(clock_gettime(clockid_t, *mut timespec) -> c_int)(c, t); if r == 0 && counts(c) { let l = world().map_or(0, |w| w.lag.load(Acquire)); if l != 0 { *t = spec(nanos(t) - l); } } r }
+#[no_mangle] pub unsafe extern "C" fn gettimeofday(t: *mut timeval, z: *mut c_void) -> c_int { if !z.is_null() { return real!(gettimeofday(*mut timeval, *mut c_void) -> c_int)(t, z); } if !t.is_null() { let n = now(CLOCK_REALTIME); (*t).tv_sec = (n / SEC) as _; (*t).tv_usec = (n % SEC / 1000) as _; } 0 }
+#[no_mangle] pub unsafe extern "C" fn time(t: *mut time_t) -> time_t { let n = (now(CLOCK_REALTIME) / SEC) as time_t; if !t.is_null() { *t = n; } n }
+
+// ---- Waiting
+
+/// Waits until `end` by the program's clock, a little at a time, since that clock may jump. `turn` waits for that long and says what came, if anything did.
+unsafe fn wait<R>(w: &World, end: i64, mut turn: impl FnMut(i64) -> Option<R>) -> Option<R> {
+    let first = (gettid_() as usize * 7) % SLOTS; let mut slot = None; for i in 0..SLOTS { let s = &w.waits[(first + i) % SLOTS]; if s.compare_exchange(0, end, SeqCst, Relaxed).is_ok() { slot = Some(s); break; } }
+    let r = loop { let left = end - now(CLOCK_REALTIME); if left <= 0 { break turn(0); } if let Some(r) = turn(if w.again.load(Acquire) != 0 { left.min(500_000) } else { left }) { break Some(r); } };
+    if let Some(s) = slot { s.store(0, SeqCst); } r
+}
+#[cfg(target_os = "linux")] unsafe fn gettid_() -> i64 { real!(syscall(c_long, c_long, c_long, c_long, c_long, c_long, c_long) -> c_long)(SYS_gettid, 0, 0, 0, 0, 0, 0) as i64 }
+#[cfg(target_os = "macos")] unsafe fn gettid_() -> i64 { pthread_self() as i64 >> 12 }
+unsafe fn doze(n: i64) { let t = spec(n); real!(nanosleep(*const timespec, *mut timespec) -> c_int)(&t, std::ptr::null_mut()); }
+unsafe fn sleep_until(w: &World, end: i64) { wait::<()>(w, end, |n| { if n > 0 { doze(n); } None }); }
+#[no_mangle] pub unsafe extern "C" fn nanosleep(a: *const timespec, b: *mut timespec) -> c_int { match again() { Some(w) if !a.is_null() => { sleep_until(w, now(CLOCK_REALTIME) + nanos(a)); 0 } _ => real!(nanosleep(*const timespec, *mut timespec) -> c_int)(a, b) } }
+#[no_mangle] pub unsafe extern "C" fn usleep(n: useconds_t) -> c_int { match again() { Some(w) => { sleep_until(w, now(CLOCK_REALTIME) + n as i64 * 1000); 0 } _ => real!(usleep(useconds_t) -> c_int)(n) } }
+#[no_mangle] pub unsafe extern "C" fn sleep(n: c_uint) -> c_uint { match again() { Some(w) => { sleep_until(w, now(CLOCK_REALTIME) + n as i64 * SEC); 0 } _ => real!(sleep(c_uint) -> c_uint)(n) } }
+#[cfg(target_os = "linux")] #[no_mangle] pub unsafe extern "C" fn clock_nanosleep(c: clockid_t, f: c_int, a: *const timespec, b: *mut timespec) -> c_int { match again() { Some(w) if counts(c) => { let left = if f & TIMER_ABSTIME != 0 { nanos(a) - now(c) } else { nanos(a) }; sleep_until(w, now(CLOCK_REALTIME) + left); 0 } _ => real!(clock_nanosleep(clockid_t, c_int, *const timespec, *mut timespec) -> c_int)(c, f, a, b) } }
+#[no_mangle] pub unsafe extern "C" fn poll(p: *mut pollfd, n: nfds_t, ms: c_int) -> c_int { let f = real!(poll(*mut pollfd, nfds_t, c_int) -> c_int); match again() { Some(w) if ms > 0 => wait(w, now(CLOCK_REALTIME) + ms as i64 * 1_000_000, |t| some(poll_for(p, n, t))).unwrap_or(0), _ => f(p, n, ms) } }
+fn some(r: c_int) -> Option<c_int> { (r != 0).then_some(r) }
+#[cfg(target_os = "linux")] unsafe fn poll_for(p: *mut pollfd, n: nfds_t, t: i64) -> c_int { let t = spec(t); real!(ppoll(*mut pollfd, nfds_t, *const timespec, *const sigset_t) -> c_int)(p, n, &t, std::ptr::null()) }
+#[cfg(target_os = "macos")] unsafe fn poll_for(p: *mut pollfd, n: nfds_t, t: i64) -> c_int { if t > 0 { let r = real!(poll(*mut pollfd, nfds_t, c_int) -> c_int)(p, n, 0); if r != 0 { return r; } doze(t); } real!(poll(*mut pollfd, nfds_t, c_int) -> c_int)(p, n, 0) }
+#[no_mangle] pub unsafe extern "C" fn select(n: c_int, r: *mut fd_set, w_: *mut fd_set, e: *mut fd_set, t: *mut timeval) -> c_int {
+    let f = real!(select(c_int, *mut fd_set, *mut fd_set, *mut fd_set, *mut timeval) -> c_int); let Some(w) = again() else { return f(n, r, w_, e, t) }; if t.is_null() || (*t).tv_sec == 0 && (*t).tv_usec == 0 { return f(n, r, w_, e, t); }
+    let keep = |p: *mut fd_set| (!p.is_null()).then(|| *p); let was = [keep(r), keep(w_), keep(e)]; let end = now(CLOCK_REALTIME) + (*t).tv_sec as i64 * SEC + (*t).tv_usec as i64 * 1000;
+    let x = wait(w, end, |k| { for (p, o) in [r, w_, e].into_iter().zip(&was) { if let Some(o) = o { *p = *o; } } let mut t = timeval { tv_sec: (k / SEC) as _, tv_usec: (k % SEC / 1000) as _ }; some(f(n, r, w_, e, &mut t)) }).unwrap_or(0); let left = (end - now(CLOCK_REALTIME)).max(0); (*t).tv_sec = (left / SEC) as _; (*t).tv_usec = (left % SEC / 1000) as _; x
+}
+/// Which clock a time is meant by, if whoever says it cannot be asked: the one it is nearer to.
+unsafe fn clock_of(t: i64) -> clockid_t { if (t - now(CLOCK_REALTIME)).abs() < (t - now(CLOCK_MONOTONIC)).abs() { CLOCK_REALTIME } else { CLOCK_MONOTONIC } }
+/// Waits for something that takes a time to wait until, by a clock.
+unsafe fn until(w: &World, c: clockid_t, t: *const timespec, f: impl Fn(&timespec) -> c_int) -> c_int { let end = now(CLOCK_REALTIME) + nanos(t) - now(c); wait(w, end, |k| { let r = f(&spec(real_now(c) + k)); (r != ETIMEDOUT).then_some(r) }).unwrap_or(ETIMEDOUT) }
+#[no_mangle] pub unsafe extern "C" fn pthread_cond_timedwait(c: *mut pthread_cond_t, m: *mut pthread_mutex_t, t: *const timespec) -> c_int { let f = real!(pthread_cond_timedwait(*mut pthread_cond_t, *mut pthread_mutex_t, *const timespec) -> c_int); match again() { Some(w) => until(w, clock_of(nanos(t)), t, |t| f(c, m, t)), _ => f(c, m, t) } }
+
+#[cfg(target_os = "linux")] mod linux { use super::*;
+    #[no_mangle] pub unsafe extern "C" fn ppoll(p: *mut pollfd, n: nfds_t, t: *const timespec, s: *const sigset_t) -> c_int { let f = real!(ppoll(*mut pollfd, nfds_t, *const timespec, *const sigset_t) -> c_int); match again() { Some(w) if !t.is_null() && nanos(t) > 0 => wait(w, now(CLOCK_REALTIME) + nanos(t), |k| { let t = spec(k); some(f(p, n, &t, s)) }).unwrap_or(0), _ => f(p, n, t, s) } }
+    #[no_mangle] pub unsafe extern "C" fn pselect(n: c_int, r: *mut fd_set, w: *mut fd_set, e: *mut fd_set, t: *const timespec, s: *const sigset_t) -> c_int { if again().is_some() && !t.is_null() && s.is_null() { let mut v = timeval { tv_sec: (*t).tv_sec, tv_usec: (*t).tv_nsec / 1000 }; return super::select(n, r, w, e, &mut v); } real!(pselect(c_int, *mut fd_set, *mut fd_set, *mut fd_set, *const timespec, *const sigset_t) -> c_int)(n, r, w, e, t, s) }
+    unsafe fn epoll(e: c_int, v: *mut epoll_event, n: c_int, t: Option<i64>, s: *const sigset_t) -> c_int { let f = real!(epoll_pwait2(c_int, *mut epoll_event, c_int, *const timespec, *const sigset_t) -> c_int); let one = |k: Option<i64>| match k { Some(k) => { let t = spec(k); f(e, v, n, &t, s) } None => f(e, v, n, std::ptr::null(), s) }; match (again(), t) { (Some(w), Some(t)) if t > 0 => wait(w, now(CLOCK_REALTIME) + t, |k| some(one(Some(k)))).unwrap_or(0), _ => one(t) } }
+    fn ms(t: c_int) -> Option<i64> { (t >= 0).then_some(t as i64 * 1_000_000) }
+    #[no_mangle] pub unsafe extern "C" fn epoll_wait(e: c_int, v: *mut epoll_event, n: c_int, t: c_int) -> c_int { if again().is_none() { return real!(epoll_wait(c_int, *mut epoll_event, c_int, c_int) -> c_int)(e, v, n, t); } epoll(e, v, n, ms(t), std::ptr::null()) }
+    #[no_mangle] pub unsafe extern "C" fn epoll_pwait(e: c_int, v: *mut epoll_event, n: c_int, t: c_int, s: *const sigset_t) -> c_int { if again().is_none() { return real!(epoll_pwait(c_int, *mut epoll_event, c_int, c_int, *const sigset_t) -> c_int)(e, v, n, t, s); } epoll(e, v, n, ms(t), s) }
+    #[no_mangle] pub unsafe extern "C" fn epoll_pwait2(e: c_int, v: *mut epoll_event, n: c_int, t: *const timespec, s: *const sigset_t) -> c_int { epoll(e, v, n, (!t.is_null()).then(|| nanos(t)), s) }
+    #[no_mangle] pub unsafe extern "C" fn pthread_cond_clockwait(c: *mut pthread_cond_t, m: *mut pthread_mutex_t, k: clockid_t, t: *const timespec) -> c_int { let f = real!(pthread_cond_clockwait(*mut pthread_cond_t, *mut pthread_mutex_t, clockid_t, *const timespec) -> c_int); match again() { Some(w) => until(w, k, t, |t| f(c, m, k, t)), _ => f(c, m, k, t) } }
+    #[no_mangle] pub unsafe extern "C" fn sem_timedwait(s: *mut sem_t, t: *const timespec) -> c_int { let f = real!(sem_timedwait(*mut sem_t, *const timespec) -> c_int); match again() { Some(w) => { let r = until(w, CLOCK_REALTIME, t, |t| if f(s, t) == 0 { 0 } else { *errno() }); if r == 0 { 0 } else { fail(r) } } _ => f(s, t) } }
+    #[no_mangle] pub unsafe extern "C" fn sem_clockwait(s: *mut sem_t, k: clockid_t, t: *const timespec) -> c_int { let f = real!(sem_clockwait(*mut sem_t, clockid_t, *const timespec) -> c_int); match again() { Some(w) => { let r = until(w, k, t, |t| if f(s, k, t) == 0 { 0 } else { *errno() }); if r == 0 { 0 } else { fail(r) } } _ => f(s, k, t) } }
+    /// Programs that ask the system without its library's own words for it.
+    #[no_mangle] pub unsafe extern "C" fn syscall(n: c_long, a: c_long, b: c_long, c: c_long, d: c_long, e: c_long, g: c_long) -> c_long {
+        let f = real!(syscall(c_long, c_long, c_long, c_long, c_long, c_long, c_long) -> c_long);
+        match n {
+            SYS_getrandom if world().is_some() => chance(std::slice::from_raw_parts_mut(a as *mut u8, b as usize)) as c_long,
+            SYS_clock_gettime => super::clock_gettime(a as _, b as _) as c_long,
+            SYS_futex if d != 0 => { let o = b as c_int & 127; let abs = o == FUTEX_WAIT_BITSET; if o != FUTEX_WAIT && !abs { return f(n, a, b, c, d, e, g); } let Some(w) = again() else { return f(n, a, b, c, d, e, g) }; let t = d as *const timespec; let k = if b as c_int & FUTEX_CLOCK_REALTIME != 0 { CLOCK_REALTIME } else { CLOCK_MONOTONIC }; let end = now(CLOCK_REALTIME) + if abs { nanos(t) - now(k) } else { nanos(t) };
+                wait(w, end, |x| { let t = spec(if abs { real_now(k) + x } else { x }); let r = f(n, a, b, c, &t as *const _ as c_long, e, g); (r == 0 || *errno() != ETIMEDOUT).then_some(r) }).unwrap_or_else(|| fail(ETIMEDOUT) as c_long) }
+            _ => f(n, a, b, c, d, e, g),
+        }
+    }
+}
+
+// ---- Chance
+
+/// Falls the way it fell the last time: the n-th time that a process asks, it gets the same. Nobody else can know what, since the seed is a secret of this run.
+unsafe fn chance(b: &mut [u8]) -> ssize_t { static ASKED: AtomicU64 = AtomicU64::new(0); let Some(w) = world() else { return 0 }; let (who, n) = (who(), ASKED.fetch_add(1, SeqCst)); for (i, c) in b.chunks_mut(64).enumerate() { let k = block(&w.seed, i as u32, [who as u32, (who >> 32) as u32 ^ (n >> 32) as u32, n as u32]); c.copy_from_slice(&k[..c.len()]); } b.len() as ssize_t }
+/// ChaCha20.
+fn block(key: &[u8; 32], count: u32, nonce: [u32; 3]) -> [u8; 64] {
+    let mut s = [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574, 0, 0, 0, 0, 0, 0, 0, 0, count, nonce[0], nonce[1], nonce[2]]; for i in 0..8 { s[4 + i] = u32::from_le_bytes(key[i * 4..i * 4 + 4].try_into().unwrap()); } let mut x = s;
+    fn q(x: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize) { x[a] = x[a].wrapping_add(x[b]); x[d] = (x[d] ^ x[a]).rotate_left(16); x[c] = x[c].wrapping_add(x[d]); x[b] = (x[b] ^ x[c]).rotate_left(12); x[a] = x[a].wrapping_add(x[b]); x[d] = (x[d] ^ x[a]).rotate_left(8); x[c] = x[c].wrapping_add(x[d]); x[b] = (x[b] ^ x[c]).rotate_left(7); }
+    for _ in 0..10 { q(&mut x, 0, 4, 8, 12); q(&mut x, 1, 5, 9, 13); q(&mut x, 2, 6, 10, 14); q(&mut x, 3, 7, 11, 15); q(&mut x, 0, 5, 10, 15); q(&mut x, 1, 6, 11, 12); q(&mut x, 2, 7, 8, 13); q(&mut x, 3, 4, 9, 14); }
+    let mut o = [0u8; 64]; for i in 0..16 { o[i * 4..i * 4 + 4].copy_from_slice(&x[i].wrapping_add(s[i]).to_le_bytes()); } o
+}
+fn mix(a: u64, b: u64) -> u64 { let x = (a ^ b.wrapping_mul(0x9E3779B97F4A7C15)).wrapping_mul(0xBF58476D1CE4E5B9); x ^ x >> 31 }
+static WHO: AtomicU64 = AtomicU64::new(0); static FORKS: AtomicU64 = AtomicU64::new(0);
+/// Which process of the program this is: what it was started as and which one of those, and for a copy of a process, which copy.
+fn who() -> u64 { let w = WHO.load(SeqCst); if w != 0 { return w; } let h = std::env::args_os().fold(7, |h, a| a.as_encoded_bytes().iter().fold(mix(h, 1), |h, b| mix(h, *b as u64))); let n = ask(&format!("who {h}")).and_then(|s| s.parse().ok()).unwrap_or(0); let w = mix(h, n).max(1); WHO.store(w, SeqCst); w }
+unsafe extern "C" fn forking() { if WHO.load(SeqCst) == 0 && world().is_some() { who(); } FORKS.fetch_add(1, SeqCst); }
+unsafe extern "C" fn forked() { let w = WHO.load(SeqCst); if w != 0 { WHO.store(mix(w, FORKS.load(SeqCst)).max(1), SeqCst); } }
+#[no_mangle] pub unsafe extern "C" fn getentropy(p: *mut c_void, n: size_t) -> c_int { if world().is_none() { return real!(getentropy(*mut c_void, size_t) -> c_int)(p, n); } if n > 256 { return fail(EIO); } chance(std::slice::from_raw_parts_mut(p as *mut u8, n)); 0 }
+#[cfg(target_os = "linux")] #[no_mangle] pub unsafe extern "C" fn getrandom(p: *mut c_void, n: size_t, f: c_uint) -> ssize_t { if world().is_none() { return real!(getrandom(*mut c_void, size_t, c_uint) -> ssize_t)(p, n, f); } chance(std::slice::from_raw_parts_mut(p as *mut u8, n)) }
+unsafe fn is_chance(p: P8) -> bool { !p.is_null() && matches!(std::ffi::CStr::from_ptr(p).to_bytes(), b"/dev/urandom" | b"/dev/random") && world().is_some() }
+/// A file full of chance.
+unsafe fn dice(f: c_int) -> c_int { let mut b = vec![0u8; 1 << 16]; chance(&mut b); let t = tmpfile_(); if t < 0 { return t; } let mut k = 0; while k < b.len() { let n = write(t, b[k..].as_ptr() as _, b.len() - k); if n <= 0 { break; } k += n as usize; } lseek(t, 0, SEEK_SET); if f & O_CLOEXEC != 0 { fcntl(t, F_SETFD, FD_CLOEXEC); } t }
+#[cfg(target_os = "linux")] unsafe fn tmpfile_() -> c_int { memfd_create(c"chance".as_ptr(), 0) }
+#[cfg(target_os = "macos")] unsafe fn tmpfile_() -> c_int { let mut n = *b"/tmp/midair-XXXXXX\0"; let f = mkstemp(n.as_mut_ptr() as _); unlink(n.as_ptr() as _); f }
+
+// ---- Files
+
+/// Tells midair which file was read: when it changes, there is a new version of the program. What the program itself writes says nothing.
+unsafe fn read_from(f: c_int, flags: c_int) { if f < 0 || world().is_none() { return; } let e = *errno(); let mut b = [0u8; 4100]; let n = where_is(f, &mut b[1..]); if n > 0 && b[1] == b'/' && ![&b"/proc/"[..], b"/sys/", b"/dev/"].iter().any(|p| b[1..].starts_with(p)) { b[0] = if flags & O_ACCMODE == O_RDONLY { b'r' } else { b'w' }; note(&mut b, n + 1); } *errno() = e; }
+unsafe fn note(b: &mut [u8], n: usize) {
+    static SEEN: [AtomicU64; 1024] = [const { AtomicU64::new(0) }; 1024]; let h = b[..n].iter().fold(11, |h, c| mix(h, *c as u64)) | 1; let s = &SEEN[(h >> 8) as usize % 1024]; if s.swap(h, Relaxed) == h { return; }
+    let Some(d) = env(c"MIDAIR_LIFE") else { return }; let f = real!(open(P8, c_int, c_int) -> c_int)(join(d.to_bytes(), b"/files").as_ptr() as _, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0o600); if f >= 0 { b[n] = b'\n'; write(f, b.as_ptr() as _, n + 1); close(f); }
+}
+#[cfg(target_os = "linux")] unsafe fn where_is(f: c_int, b: &mut [u8]) -> usize { let mut p = *b"/proc/self/fd/\0\0\0\0\0\0\0\0\0\0\0\0"; let mut n = f; let mut d = [0u8; 10]; let mut k = 0; loop { d[k] = b'0' + (n % 10) as u8; n /= 10; k += 1; if n == 0 { break; } } for i in 0..k { p[14 + i] = d[k - 1 - i]; } readlink(p.as_ptr() as _, b.as_mut_ptr() as _, 4095).max(0) as usize }
+#[cfg(target_os = "macos")] unsafe fn where_is(f: c_int, b: &mut [u8]) -> usize { if fcntl(f, F_GETPATH, b.as_mut_ptr()) != 0 { return 0; } b.iter().position(|c| *c == 0).unwrap_or(0) }
+macro_rules! opens { ($($n:ident),*) => { $(#[no_mangle] pub unsafe extern "C" fn $n(p: P8, f: c_int, m: c_int) -> c_int { if is_chance(p) { return dice(f); } let r = real!($n(P8, c_int, c_int) -> c_int)(p, f, m); read_from(r, f); r })* } }
+macro_rules! openats { ($($n:ident),*) => { $(#[no_mangle] pub unsafe extern "C" fn $n(d: c_int, p: P8, f: c_int, m: c_int) -> c_int { if is_chance(p) { return dice(f); } let r = real!($n(c_int, P8, c_int, c_int) -> c_int)(d, p, f, m); read_from(r, f); r })* } }
+macro_rules! fopens { ($($n:ident),*) => { $(#[no_mangle] pub unsafe extern "C" fn $n(p: P8, m: P8) -> *mut FILE { if is_chance(p) { return fdopen(dice(O_CLOEXEC), m); } let r = real!($n(P8, P8) -> *mut FILE)(p, m); if !r.is_null() { let plus = std::ffi::CStr::from_ptr(m).to_bytes(); read_from(fileno(r), if plus[0] == b'r' && !plus.contains(&b'+') { O_RDONLY } else { O_RDWR }); } r })* } }
+opens!(open); openats!(openat); fopens!(fopen);
+#[cfg(target_os = "linux")] opens!(open64); #[cfg(target_os = "linux")] openats!(openat64); #[cfg(target_os = "linux")] fopens!(fopen64);
+#[cfg(target_os = "linux")] #[no_mangle] pub unsafe extern "C" fn __open_2(p: P8, f: c_int) -> c_int { open(p, f, 0) }
+#[cfg(target_os = "linux")] #[no_mangle] pub unsafe extern "C" fn __open64_2(p: P8, f: c_int) -> c_int { open64(p, f, 0) }
+#[cfg(target_os = "linux")] #[no_mangle] pub unsafe extern "C" fn __openat_2(d: c_int, p: P8, f: c_int) -> c_int { openat(d, p, f, 0) }
+#[cfg(target_os = "linux")] #[no_mangle] pub unsafe extern "C" fn __openat64_2(d: c_int, p: P8, f: c_int) -> c_int { openat64(d, p, f, 0) }
+
+/// A file that was written under another name first.
+unsafe fn moved(p: P8) { if world().is_none() { return; } let e = *errno(); let r = realpath(p, std::ptr::null_mut()); if !r.is_null() { let s = std::ffi::CStr::from_ptr(r).to_bytes(); if s.len() < 4096 { let mut b = [0u8; 4100]; b[0] = b'w'; b[1..=s.len()].copy_from_slice(s); note(&mut b, s.len() + 1); } free(r as _); } *errno() = e; }
+#[no_mangle] pub unsafe extern "C" fn rename(a: P8, b: P8) -> c_int { let r = real!(rename(P8, P8) -> c_int)(a, b); if r == 0 { moved(b); } r }
+#[no_mangle] pub unsafe extern "C" fn renameat(d: c_int, a: P8, e: c_int, b: P8) -> c_int { let r = real!(renameat(c_int, P8, c_int, P8) -> c_int)(d, a, e, b); if r == 0 && (e == AT_FDCWD || *b == b'/' as c_char) { moved(b); } r }
+
+#[no_mangle] pub unsafe extern "C" fn mkdir(p: P8, m: mode_t) -> c_int { let r = real!(mkdir(P8, mode_t) -> c_int)(p, m); if r == 0 { moved(p); } r }
+
+// ---- Ports
+
+/// Address and port of a socket address, if it is one that has those.
+unsafe fn read_addr(a: *const sockaddr) -> Option<Peer> { if a.is_null() { return None; } match (*a).sa_family as c_int { AF_INET => { let s = &*(a as *const sockaddr_in); let mut b = [0u8; 16]; b[..4].copy_from_slice(&s.sin_addr.s_addr.to_ne_bytes()); Some(Peer { family: 4, port: u16::from_be(s.sin_port), addr: b }) } AF_INET6 => { let s = &*(a as *const sockaddr_in6); Some(Peer { family: 6, port: u16::from_be(s.sin6_port), addr: s.sin6_addr.s6_addr }) } _ => None } }
+/// Writes one over another, and keeps the kind that the program expects.
+unsafe fn write_addr(a: *mut sockaddr, p: &Peer) { match (*a).sa_family as c_int { AF_INET if p.family == 4 => { let s = &mut *(a as *mut sockaddr_in); s.sin_port = p.port.to_be(); s.sin_addr.s_addr = u32::from_ne_bytes(p.addr[..4].try_into().unwrap()); } AF_INET6 => { let s = &mut *(a as *mut sockaddr_in6); s.sin6_port = p.port.to_be(); s.sin6_addr.s6_addr = if p.family == 6 { p.addr } else { let mut b = [0u8; 16]; b[10] = 255; b[11] = 255; b[12..].copy_from_slice(&p.addr[..4]); b }; } _ => {} } }
+fn own(w: &World, private: u16) -> Option<Peer> { w.ports.iter().position(|p| p.load(Acquire) >> 16 == private as u64).filter(|_| private != 0).map(|i| w.homes[i]) }
+unsafe fn stream(s: c_int) -> bool { let mut t: c_int = 0; let mut n = 4; getsockopt(s, SOL_SOCKET, SO_TYPE, &mut t as *mut _ as _, &mut n) == 0 && t == SOCK_STREAM }
+type Bind = unsafe extern "C" fn(c_int, *const sockaddr, socklen_t) -> c_int;
+#[no_mangle] pub unsafe extern "C" fn bind(s: c_int, a: *const sockaddr, n: socklen_t) -> c_int {
+    let f: Bind = real!(bind(c_int, *const sockaddr, socklen_t) -> c_int); let (Some(_), Some(p)) = (world(), read_addr(a)) else { return f(s, a, n) }; if !stream(s) { return f(s, a, n); }
+    // Midair has the port that the program asks for; the program gets one that only midair knows.
+    let hex: String = p.addr.iter().map(|b| format!("{b:02x}")).collect(); let mut only: c_int = 0; let mut k = 4; let mut both: c_int = 0; getsockopt(s, SOL_SOCKET, SO_REUSEPORT, &mut both as *mut _ as _, &mut k); k = 4; if p.family == 6 { getsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, &mut only as *mut _ as _, &mut k); }
+    let mut b: sockaddr_storage = std::mem::zeroed(); std::ptr::copy_nonoverlapping(a as *const u8, &mut b as *mut _ as *mut u8, n as usize); let mut own = Peer { family: p.family, port: 0, addr: [0; 16] }; if p.family == 4 { own.addr[0] = 127; own.addr[3] = 1; } else { own.addr[15] = 1; } write_addr(&mut b as *mut _ as _, &own);
+    let r = f(s, &b as *const _ as _, n); if r != 0 { return f(s, a, n); } let mut m = std::mem::size_of::<sockaddr_storage>() as socklen_t; real!(getsockname(c_int, *mut sockaddr, *mut socklen_t) -> c_int)(s, &mut b as *mut _ as _, &mut m); let private = read_addr(&b as *const _ as _).map_or(0, |p| p.port);
+    match ask(&format!("bind {} {hex} {} {private} {only} {both}", p.family, p.port)).and_then(|s| s.parse::<c_int>().ok()) { Some(0) => 0, Some(e) => fail(e), None => fail(EADDRNOTAVAIL) }
+}
+#[no_mangle] pub unsafe extern "C" fn listen(s: c_int, n: c_int) -> c_int { let r = real!(listen(c_int, c_int) -> c_int)(s, n); if r == 0 && world().is_some() && stream(s) { let mut b: sockaddr_storage = std::mem::zeroed(); let mut m = std::mem::size_of::<sockaddr_storage>() as socklen_t; real!(getsockname(c_int, *mut sockaddr, *mut socklen_t) -> c_int)(s, &mut b as *mut _ as _, &mut m); if let Some(p) = read_addr(&b as *const _ as _) { ask(&format!("listen {}", p.port)); } } r }
+#[no_mangle] pub unsafe extern "C" fn getsockname(s: c_int, a: *mut sockaddr, n: *mut socklen_t) -> c_int { let r = real!(getsockname(c_int, *mut sockaddr, *mut socklen_t) -> c_int)(s, a, n); if r == 0 { if let (Some(w), Some(p)) = (world(), read_addr(a)) { if let Some(h) = own(w, p.port) { write_addr(a, &h); } } } r }
+/// Whoever is at the other end is not midair, but whoever is behind it.
+unsafe fn behind(a: *mut sockaddr) { if let (Some(w), Some(p)) = (world(), read_addr(a)) { let q = std::ptr::read_volatile(&w.peers[p.port as usize]); if q.family != 0 && (p.addr[..4] == [127, 0, 0, 1] || p.addr[15] == 1) { write_addr(a, &q); } } }
+#[no_mangle] pub unsafe extern "C" fn getpeername(s: c_int, a: *mut sockaddr, n: *mut socklen_t) -> c_int { let r = real!(getpeername(c_int, *mut sockaddr, *mut socklen_t) -> c_int)(s, a, n); if r == 0 { behind(a); } r }
+#[no_mangle] pub unsafe extern "C" fn accept(s: c_int, a: *mut sockaddr, n: *mut socklen_t) -> c_int { let r = real!(accept(c_int, *mut sockaddr, *mut socklen_t) -> c_int)(s, a, n); if r >= 0 { behind(a); } r }
+#[cfg(target_os = "linux")] #[no_mangle] pub unsafe extern "C" fn accept4(s: c_int, a: *mut sockaddr, n: *mut socklen_t, g: c_int) -> c_int { let r = real!(accept4(c_int, *mut sockaddr, *mut socklen_t, c_int) -> c_int)(s, a, n, g); if r >= 0 { behind(a); } r }
+/// What a program sends to itself does not go through midair: living through it again, it will send it again.
+#[no_mangle] pub unsafe extern "C" fn connect(s: c_int, a: *const sockaddr, n: socklen_t) -> c_int {
+    let f: Bind = real!(connect(c_int, *const sockaddr, socklen_t) -> c_int); let (Some(w), Some(p)) = (world(), read_addr(a)) else { return f(s, a, n) }; let near = if p.family == 4 { p.addr[0] == 127 || p.addr[..4] == [0; 4] } else { p.addr[..15] == [0; 15] };
+    if near { for x in &w.ports { let x = x.load(Acquire); if x != 0 && (x & 0xffff) as u16 == p.port { let mut b: sockaddr_storage = std::mem::zeroed(); std::ptr::copy_nonoverlapping(a as *const u8, &mut b as *mut _ as *mut u8, n as usize); write_addr(&mut b as *mut _ as _, &Peer { port: (x >> 16) as u16, ..p }); return f(s, &b as *const _ as _, n); } } } f(s, a, n)
+}
+
+unsafe extern "C" fn begin() { if world().is_none() { return; } pthread_atfork(Some(forking), None, Some(forked)); #[cfg(target_os = "linux")] { let mut b = [0u8; 4100]; b[0] = b'r'; let n = readlink(c"/proc/self/exe".as_ptr(), b[1..].as_mut_ptr() as _, 4095); if n > 0 { note(&mut b, n as usize + 1); } } }
+#[used] #[cfg_attr(target_os = "linux", link_section = ".init_array")] #[cfg_attr(target_os = "macos", link_section = "__DATA,__mod_init_func")] static BEGIN: unsafe extern "C" fn() = begin;

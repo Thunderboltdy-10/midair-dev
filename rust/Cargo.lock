@@ -48,6 +48,13 @@ name = "midair-inside"
 version = "0.1.0"
 
 [[package]]
+name = "midair-outside"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "midair-read"
 version = "0.1.0"
 
@@ -57,4 +64,11 @@ version = "0.1.0"
 dependencies = [
  "iced-x86",
  "memmap2",
+]
+
+[[package]]
+name = "midair-run"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]

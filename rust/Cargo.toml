@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["midair", "release", "c", "read", "inside"]
+members = ["midair", "release", "c", "read", "inside", "outside", "run"]
 
 [profile.release.package.midair-read]
 opt-level = 3

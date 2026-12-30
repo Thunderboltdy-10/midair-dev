@@ -1,0 +1,12 @@
+[package]
+name = "midair-run"
+version = "0.1.0"
+edition = "2021"
+description = "Runs any program, in any language, and lets it take on new versions of itself without losing anything."
+
+[[bin]]
+name = "midair"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2"
