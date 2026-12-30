@@ -190,10 +190,10 @@ node factory/run.js factory/work/lua/lua.doors app.lua     # now edit app.lua wh
 |---|---|---|
 | Its own tests end the same with doors | 28 of 28 | 5 of 5 |
 | Versions a running program took on in 4 seconds, with nothing lost | 159 | 159 |
-| How long the program stands still for each, with 5,000 to 10,000 functions held | 3 to 6 ms | 2 ms |
-| Speed next to the ordinary build | the same | the same, but making many small objects takes about 40% longer |
+| How long the program stands still for each, with 5,000 to 10,000 functions held | 3 to 6 ms | 2 to 3 ms |
+| Speed next to the ordinary build | the same; work on text about 15% slower | the same; work on text about 45%, making many small objects about 55% slower |
 
-No line in either is about one language. What does not work yet: a function that never stops running (a main loop) keeps its old code; a function that uses other variables from around it than before needs a restart, and midair says so; lines at the top of a file only run at the start; only the file that the program was started with has been tried, not files it loads itself. Wren and Python have no doors yet.
+No line in either is about one language. What does not work yet: a function that never stops running (a main loop) keeps its old code; a function that uses other variables from around it than before needs a restart, and midair says so; lines at the top of a file only run at the start; in Lua, files that the program loads itself are updated too, in QuickJS that has not been tried. Wren and Python have no doors yet.
 
 Nothing in `rust/read` or `rust/inside` knows any language. This part needs x86-64 Linux with clang, lld and llvm 18; it runs when midair is built, never on the computer of someone who uses it.
 

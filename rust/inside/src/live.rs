@@ -120,7 +120,7 @@ impl Midair {
         if calls.is_empty() { return out; }
         // From everything that points to a call, other than the calls themselves, up to who called it, and so on.
         let (up, down) = (f.up[0], f.down.first().copied().unwrap_or(usize::MAX)); let mut seen: HashSet<usize> = HashSet::new(); let looks = |c: usize| calls.contains_key(&c) || theirs().at(c).is_some_and(|(p, n)| p == c && n == size);
-        theirs().each(&mut |p, n| { let call = n == size && looks(p); for a in (p..p + n - 7).step_by(8) { let mut c = w(a); if !theirs().has(c) || !looks(c) { continue; } if call && (a - p == up || a - p == down) || down != usize::MAX && w(c + up) == a.wrapping_sub(down) { continue; } while looks(c) && seen.insert(c) { c = w(c + up); } } });
+        theirs().each(&mut |p, n| { let call = n == size && looks(p); for a in (p..p + n - 7).step_by(8) { let mut c = w(a); if !theirs().has(c) || !looks(c) { continue; } if call && (a - p == up || a - p == down) || down != usize::MAX && w(c + up) == a.wrapping_sub(down) { continue; } if calls.contains_key(&c) { why(|| format!("a call of {} at {c:x} is known to {p:x} of {n} at {}", calls[&c], a - p)); } while looks(c) && seen.insert(c) { c = w(c + up); } } });
         for (c, i) in calls { if seen.contains(&c) { out.insert(i); } } out
     }
 
