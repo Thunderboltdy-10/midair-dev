@@ -11,7 +11,7 @@ const here = import.meta.dirname, work = process.env.MIDAIR_WORK || join(here, '
 const all = JSON.parse(readFileSync(join(here, 'languages.json'), 'utf8')), names = process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(all);
 const env = { ...process.env, FACTORY: here, MIDAIR_CC: process.env.MIDAIR_CC || 'clang-18', MIDAIR_CXX: process.env.MIDAIR_CXX || 'clang++-18', PATH: join(here, 'bin') + ':' + process.env.PATH, CC: 'cc', CXX: 'c++', AR: 'llvm-ar-18', RANLIB: 'llvm-ranlib-18' };
 const run = (cmd, cwd) => { const r = spawnSync('sh', ['-c', cmd], { cwd, env, encoding: 'utf8', maxBuffer: 1 << 28 }); if (r.status) throw new Error(`${cmd}\n${(r.stdout + r.stderr).slice(-3000)}`); return r.stdout; };
-const start = (args, cwd) => new Promise(done => execFile(read, args, { cwd, timeout: 120_000, maxBuffer: 1 << 28 }, (e, out, err) => done({ ok: !e, out, err })));
+const start = (args, cwd) => new Promise(done => execFile(read, args, { cwd, timeout: 300_000, maxBuffer: 1 << 28 }, (e, out, err) => done({ ok: !e, out, err, why: !e ? '' : e.killed ? 'took too long' : e.signal || `ended with ${e.code}` })));
 async function many(l, n, f) { const out = []; let i = 0; await Promise.all(Array.from({ length: n }, async () => { while (i < l.length) { const k = i++; out[k] = await f(l[k], k); } })); return out; }
 
 let bad = 0;
@@ -24,8 +24,8 @@ for (const name of names) try {
   const bin = join(dir, e.program), ll = join(dir, name + '.ll'); if (!existsSync(ll)) { run(e.build, dir); run(`llvm-dis-18 '${bin}.0.0.preopt.bc' -o '${ll}'`, dir); }
   const size = run(`'${read}' count '${ll}'`, dir).trim(); console.log(`${name}: built (${took()}), ${size}`);
   const cwd = join(dir, e.in), files = e.learn.flatMap(p => globSync(p, { cwd }).sort());
-  const facts = (await many(files, cpus().length, async (f, i) => { const o = join(dir, `facts.${i}.json`); rmSync(o, { force: true }); await start(['learn', ll, o, ...(e.with || []), f], cwd); return existsSync(o) ? { from: f, ...JSON.parse(readFileSync(o, 'utf8')) } : null; })).filter(Boolean);
-  if (!facts.length) throw new Error('none of its programs taught anything');
+  const why = [], facts = (await many(files, cpus().length, async (f, i) => { const o = join(dir, `facts.${i}.json`); rmSync(o, { force: true }); const r = await start(['learn', ll, o, ...(e.with || []), f], cwd); if (!r.ok && !existsSync(o)) why.push(`${f}: ${r.why} ${r.err.slice(-400)}`); return existsSync(o) ? { from: f, ...JSON.parse(readFileSync(o, 'utf8')) } : null; })).filter(Boolean);
+  if (!facts.length) throw new Error('none of its programs taught anything\n' + why.slice(0, 3).join('\n'));
   // Programs teach different amounts. The way that most calls went through is the one; what any of them found counts.
   const by = new Map(); for (const f of facts) by.set(String(f.fields), (by.get(String(f.fields)) || 0) + f.calls); const way = [...by].sort((a, b) => b[1] - a[1])[0][0], same = facts.filter(f => String(f.fields) === way), join_ = k => [...new Set(same.flatMap(f => f[k]))].sort();
   const pack = { language: name, source: e.from, instructions: same[0].instructions, kinds: Math.max(...same.map(f => f.kinds)), way: same[0].fields.toReversed(), field: same[0].field, calls: same.reduce((n, f) => n + f.calls, 0), programs: facts.length, agree: same.length, start: join_('start'), again: join_('again'), can: join_('can'), unknown: join_('unknown') };
