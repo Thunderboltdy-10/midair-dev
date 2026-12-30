@@ -85,9 +85,8 @@ pub struct Block { pub name: String, pub phis: Vec<(u32, Ty, Vec<(Op, u32)>)>, p
 pub struct Fun { pub name: String, pub ret: Ty, pub params: Vec<(Ty, u32, Option<Ty>)>, pub more: bool, pub blocks: Vec<Block>, pub regs: u32, pub dbg: u32, pub names: Vec<String>, pub row: u32 }
 #[derive(Clone, Debug)]
 pub struct Global { pub name: String, pub ty: Ty, pub init: Option<K>, pub align: u64, pub constant: bool, pub dbg: u32 }
-#[derive(Default)]
-#[derive(Clone)]
-pub struct Module { pub types: HashMap<String, Ty>, pub globals: Vec<Global>, pub funs: Vec<Fun>, pub outside: HashMap<String, (Ty, bool)>, pub alias: Vec<(String, K)>, pub meta: HashMap<u32, String>, pub of: HashMap<String, usize>, pub gof: HashMap<String, usize> }
+#[derive(Default, Clone)]
+pub struct Module { pub types: HashMap<String, Ty>, pub globals: Vec<Global>, pub funs: Vec<Fun>, pub outside: HashMap<String, (Ty, bool)>, pub alias: Vec<(String, K)>, pub meta: HashMap<u32, String>, pub of: HashMap<String, usize>, pub gof: HashMap<String, usize>, /** What all this was read from. Only running it needs that. */ pub text: Rc<str> }
 
 pub struct P<'a> { pub s: &'a [u8], pub i: usize, named: &'a HashMap<String, Ty>, /** Some computers have more than one memory: which one the last address was for. */ space: u32 }
 type R<X> = Result<X, String>;
@@ -101,9 +100,9 @@ impl<'a> P<'a> {
     pub fn rest(&self) -> String { String::from_utf8_lossy(&self.s[self.i..self.s.len().min(self.i + 90)]).into() }
     pub fn word(&mut self) -> &'a str { self.ws(); let a = self.i; while self.i < self.s.len() && (self.s[self.i].is_ascii_alphanumeric() || b"_.-+".contains(&self.s[self.i])) { self.i += 1; } std::str::from_utf8(&self.s[a..self.i]).unwrap() }
     pub fn see(&mut self, w: &str) -> bool { let a = self.i; if self.word() == w { true } else { self.i = a; false } }
-    fn flags(&mut self) { loop { let a = self.i; let w = self.word(); if w.is_empty() || !SKIP.contains(&w) { self.i = a; return; } if w == "inrange" && self.peek() == b'(' { self.round(); } } }
+    pub fn flags(&mut self) { loop { let a = self.i; let w = self.word(); if w.is_empty() || !SKIP.contains(&w) { self.i = a; return; } if w == "inrange" && self.peek() == b'(' { self.round(); } } }
     /// Skips something in brackets.
-    fn round(&mut self) { let mut d = 0; while self.i < self.s.len() { match self.s[self.i] { b'(' | b'[' | b'{' => d += 1, b')' | b']' | b'}' => { d -= 1; if d == 0 { self.i += 1; return; } } b'"' => { self.i += 1; while self.s[self.i] != b'"' { self.i += 1; } } _ => {} } self.i += 1; } }
+    pub fn round(&mut self) { let mut d = 0; while self.i < self.s.len() { match self.s[self.i] { b'(' | b'[' | b'{' => d += 1, b')' | b']' | b'}' => { d -= 1; if d == 0 { self.i += 1; return; } } b'"' => { self.i += 1; while self.s[self.i] != b'"' { self.i += 1; } } _ => {} } self.i += 1; } }
     /// The name after % or @.
     pub fn name(&mut self) -> String { if self.i < self.s.len() && self.s[self.i] == b'"' { self.i += 1; let a = self.i; while self.s[self.i] != b'"' { self.i += 1; } let r = String::from_utf8_lossy(&self.s[a..self.i]).into(); self.i += 1; return r; } let a = self.i; while self.i < self.s.len() && (self.s[self.i].is_ascii_alphanumeric() || b"_.$-".contains(&self.s[self.i])) { self.i += 1; } String::from_utf8_lossy(&self.s[a..self.i]).into() }
     pub fn ty(&mut self) -> R<Ty> {
@@ -162,26 +161,25 @@ fn top(p: &mut P, n: &mut Names) -> R<(Ty, Op)> { let t = p.ty()?; let o = op(p,
 fn label(p: &mut P, n: &Names) -> R<u32> { p.see("label"); p.must(b'%')?; let b = p.name(); n.blocks.get(&b).copied().ok_or(format!("no block {b}")) }
 
 /// Words between the parts of a call or a function that say something about values: only `byval` changes what happens.
-fn words(p: &mut P, named: &HashMap<String, Ty>) -> R<Option<Ty>> {
+pub fn words(p: &mut P, named: &HashMap<String, Ty>) -> R<Option<Ty>> {
     let mut by = None; loop { p.ws(); let a = p.i; let c = p.peek(); if c == b'"' { p.name(); if p.eat(b'=') { p.name(); } continue; } if !c.is_ascii_alphabetic() { return Ok(by); } let w = p.word();
         if w == "ptr" || w == "void" || w == "x86_fp80" || w == "metadata" || w == "token" || w == "opaque" || matches!(w, "float" | "double" | "half" | "fp128" | "label" | "bfloat" | "ppc_fp128" | "x86_mmx" | "x86_amx" | "target") || w.starts_with('i') && w[1..].parse::<u32>().is_ok() || p.s[a] == b'c' && p.s.get(a + 1) == Some(&b'"') || matches!(w, "null" | "undef" | "poison" | "true" | "false" | "zeroinitializer" | "none" | "splat" | "blockaddress" | "getelementptr" | "asm" | "dso_local_equivalent" | "no_cfi" | "icmp" | "fcmp" | "extractelement" | "insertelement" | "shufflevector" | "select" | "fneg" | "extractvalue" | "insertvalue" | "ptrauth") || cast(w).is_some() || bin(w).is_some() || w.is_empty() { p.i = a; return Ok(by); }
         if w == "align" { p.word(); continue; }
         if p.i < p.s.len() && p.s[p.i] == b'(' { if w == "byval" || w == "byref" && false { p.i += 1; by = Some(p.ty()?); p.must(b')')?; } else { p.round(); } } let _ = named; }
 }
-/// What programs write down for the processor itself. There is no other way to say these, so they need a rule each: per processor, never per language.
-const PROCESSOR: &[&str] = &["pause", "yield", "movq %fs:$1, $0", "fnstcw $0", "fldcw $0"];
 fn call(p: &mut P, n: &mut Names, named: &HashMap<String, Ty>) -> R<I> { let begin = p.i;
     p.flags(); words(p, named)?; p.flags(); words(p, named)?; let ret = p.ty()?; // `void (ptr, ...)` gives the whole type of the function; only what it returns matters here
     let ret = if ret == T::Opaque { let e = p.i; p.i = begin; p.flags(); words(p, named)?; p.flags(); words(p, named)?; let r = first(p)?; p.i = e; r } else { ret };
-    let f = if p.see("asm") { p.flags(); while p.peek() != b'"' { if p.word().is_empty() { return Err(format!("asm: {}", p.rest())); } } let w = p.name(); p.must(b',')?; p.ws(); p.name(); Op::K(Rc::new(K::Sym(format!("asm:{w}")))) } else { op(p, &T::Ptr, n)? }; p.must(b'(')?; let (mut args, mut rest) = (vec![], false); if !p.eat(b')') { loop { if p.peek() == b'.' { p.word(); rest = true; } else if p.see("metadata") { p.ws(); let mut d = 0; while p.i < p.s.len() { match p.s[p.i] { b'(' => d += 1, b')' if d > 0 => d -= 1, b')' | b',' if d == 0 => break, _ => {} } p.i += 1; } } else { let t = p.ty()?; let by = words(p, named)?; let o = op(p, &t, n)?; args.push((t, o, by)); } if p.eat(b')') { break; } p.must(b',')?; } }
+    let f = if p.see("asm") { p.flags(); while p.peek() != b'"' { if p.word().is_empty() { return Err(format!("asm: {}", p.rest())); } } let w = p.name(); p.must(b',')?; p.ws(); let how = p.name(); Op::K(Rc::new(K::Sym(if w.is_empty() { "asm:".into() } else { format!("asm:{w}:{how}") }))) } else { op(p, &T::Ptr, n)? }; p.must(b'(')?; let (mut args, mut rest) = (vec![], false); if !p.eat(b')') { loop { if p.peek() == b'.' { p.word(); rest = true; } else if p.see("metadata") { p.ws(); let mut d = 0; while p.i < p.s.len() { match p.s[p.i] { b'(' => d += 1, b')' if d > 0 => d -= 1, b')' | b',' if d == 0 => break, _ => {} } p.i += 1; } } else { let t = p.ty()?; let by = words(p, named)?; let o = op(p, &t, n)?; args.push((t, o, by)); } if p.eat(b')') { break; } p.must(b',')?; } }
     // More that is handed over: `[ "name"(values), … ]`, and whatever this function was given beyond what it has names for.
     let mut what = String::new(); loop { p.ws(); if p.peek() == b'#' { p.i += 1; p.word(); continue; } if p.peek() == b'"' { p.name(); if p.eat(b'=') { p.name(); } continue; } if p.peek() == b'[' { break; } let a = p.i; let w = p.word(); if w.is_empty() || matches!(w, "to" | "unwind") { p.i = a; break; } if p.i < p.s.len() && p.s[p.i] == b'(' { p.round(); } }
     let mut also = vec![]; if p.eat(b'[') { while !p.eat(b']') { if p.peek() != b'"' { return Err(format!("what is handed over: {}", p.rest())); } what.push_str(" and "); what.push_str(&p.name()); p.must(b'(')?; if !p.eat(b')') { loop { if p.see("metadata") { while !matches!(p.peek(), b',' | b')') { p.i += 1; } } else { also.push(top(p, n)?); } if p.eat(b')') { break; } p.must(b',')?; } } p.eat(b','); } }
     if rest { what.push_str(" and the rest"); } if !what.is_empty() { let mut l = vec![(T::Ptr, f)]; let by: Vec<String> = args.iter().enumerate().filter_map(|(i, x): (usize, &(Ty, Op, Option<Ty>))| Some(format!(" {i} by value {:?}", x.2.as_ref()?))).collect(); l.extend(args.into_iter().map(|a| (a.0, a.1))); l.extend(also); return Ok(I::Unknown(format!("call{what}{}", by.concat()), l)); }
-    if let Op::K(k) = &f { if let K::Sym(s) = &**k { if matches!(s.as_str(), "asm:" | "asm:pause" | "asm:yield") { return Ok(if ret == T::Void { I::Nothing } else if args.len() != 1 { I::Unknown(s[..].into(), args.into_iter().map(|a| (a.0, a.1)).collect()) } else { I::Copy(ret, args.pop().unwrap().1) }); } if let Some(w) = s.strip_prefix("asm:") { if !PROCESSOR.contains(&w) { return Ok(I::Unknown(format!("asm {w}"), args.into_iter().map(|a| (a.0, a.1)).collect())); } } } }
+    // Words for the processor stand for a call, since nothing is known about what they do. Without any words, they only keep a value where it is.
+    if let Op::K(k) = &f { if matches!(&**k, K::Sym(s) if s == "asm:") { if ret == T::Void { return Ok(I::Nothing); } if args.len() == 1 && args[0].0 == ret { return Ok(I::Copy(ret, args.pop().unwrap().1)); } } }
     Ok(I::Call(ret, f, args))
 }
-fn first(p: &mut P) -> R<Ty> { match p.peek() { b'%' | b'[' | b'{' | b'<' => { let s = p.i; let t = p.ty()?; if t == T::Opaque { p.i = s; if p.s[s] == b'%' { p.i += 1; let n = p.name(); return Ok(p.named.get(&n).cloned().unwrap_or(T::Opaque)); } } Ok(t) } _ => { let a = p.i; let w = p.word(); if w == "target" { p.i = a; return p.ty(); } let s = w.to_string(); let mut q = P::new(&s, p.named); q.ty() } } }
+pub fn first(p: &mut P) -> R<Ty> { match p.peek() { b'%' | b'[' | b'{' | b'<' => { let s = p.i; let t = p.ty()?; if t == T::Opaque { p.i = s; if p.s[s] == b'%' { p.i += 1; let n = p.name(); return Ok(p.named.get(&n).cloned().unwrap_or(T::Opaque)); } } Ok(t) } _ => { let a = p.i; let w = p.word(); if w == "target" { p.i = a; return p.ty(); } let s = w.to_string(); let mut q = P::new(&s, p.named); q.ty() } } }
 /// An address worked out from another one: a fixed distance, and distances that depend on values.
 fn at(t: Ty, l: Vec<(Ty, Op)>) -> (Op, i64, Vec<(i64, u32, Op)>) {
     let mut it = l.into_iter(); let base = it.next().unwrap().1; let (mut off, mut var, mut cur) = (0i64, vec![], None::<Ty>);

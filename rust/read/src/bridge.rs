@@ -1,0 +1,78 @@
+//! The way between a program that is run by the rules and the system around it. How values are handed over is different for every processor
+//! and every system, and some of what programs say is written for the processor itself. None of that is known here: for each way a program
+//! calls something outside, for each piece of processor code in it, and for each function of it that the system may call, a small piece of
+//! the same LLVM text is written, and the compiler that the program was built with makes the bridge out of it.
+use crate::ir::*;
+use std::collections::{BTreeSet, HashMap};
+use std::fmt::Write;
+
+/// What a call looks like in the text: what comes back, the processor's own words if it is not a call at all, and what is handed over.
+struct Said { ret: String, asm: Option<String>, args: Vec<(String, String, String)> }
+const PLACE: &[&str] = &["private", "internal", "available_externally", "linkonce", "weak", "common", "appending", "extern_weak", "linkonce_odr", "weak_odr", "external", "default", "hidden", "protected", "dllimport", "dllexport", "dso_local", "dso_preemptable", "unnamed_addr", "local_unnamed_addr"];
+fn cut<'a>(p: &P<'a>, a: usize, b: usize) -> &'a str { std::str::from_utf8(&p.s[a..b]).unwrap_or("").trim() }
+/// Everything between the brackets, one by one: the type, what is said about how it is handed over, and the value.
+fn args(p: &mut P) -> Option<Vec<(String, String, String)>> { let mut l = vec![]; if !p.eat(b'(') { return None; } if p.eat(b')') { return Some(l); } loop { p.ws(); if p.peek() == b'.' { return None; } let a = p.i; let t = p.ty().ok()?; if t == Ty::Opaque && cut(p, a, p.i) == "metadata" { return None; } let b = p.i;
+    let mut e = p.i; loop { p.ws(); let w = p.word(); if w.is_empty() { break; } let head = w.as_bytes()[0]; if head.is_ascii_digit() && !cut(p, b, e).ends_with("align") || head == b'-' || matches!(w, "null" | "undef" | "poison" | "true" | "false" | "zeroinitializer" | "none" | "splat" | "blockaddress" | "getelementptr" | "dso_local_equivalent" | "no_cfi" | "c") || cast(w).is_some() || bin(w).is_some() || matches!(w, "icmp" | "fcmp" | "select" | "ptrauth" | "extractelement" | "insertelement" | "shufflevector") { break; } if p.peek() == b'(' { p.round(); } e = p.i; } p.i = e; past(p); l.push((cut(p, a, b).to_string(), cut(p, b, e).to_string(), cut(p, e, p.i).to_string())); if p.eat(b')') { return Some(l); } if !p.eat(b',') { return None; } } }
+/// Goes over a value, whatever it is.
+fn past(p: &mut P) { while p.i < p.s.len() { match p.s[p.i] { b',' | b')' => return, b'"' => { p.name(); } b'(' | b'[' | b'{' | b'<' => p.round(), _ => p.i += 1 } } }
+fn said(l: &str, named: &HashMap<String, Ty>) -> Option<Said> {
+    let l = l.trim_start(); let l = if l.starts_with('%') { l.split_once(" = ")?.1 } else { l }; let mut p = P::new(l, named); while matches!(p.peek(), b'a'..=b'z') { let w = p.word(); if matches!(w, "call" | "invoke" | "callbr") { break; } if !matches!(w, "tail" | "musttail" | "notail") { return None; } }
+    p.flags(); p.ws(); let a = p.i; loop { match p.peek() { b'@' => { let r = cut(&p, a, p.i).to_string(); p.i += 1; p.name(); return Some(Said { ret: r, asm: None, args: args(&mut p)? }); }
+        b'(' => { p.round(); } b'%' | b'{' | b'[' | b'<' => { let b = p.i; if p.s[b] == b'%' { p.i += 1; p.name(); p.ws(); if p.i < p.s.len() && p.s[p.i] == b'(' && b > a { let i = p.i; if let Some(x) = args(&mut p) { return Some(Said { ret: cut(&p, a, b).to_string(), asm: None, args: x }); } p.i = i; } } else { p.round(); } }
+        _ => { let b = p.i; let w = p.word(); if w.is_empty() { return None; } if w == "asm" { while p.peek() != b'"' { if p.word().is_empty() { return None; } } p.name(); p.must(b',').ok()?; p.ws(); p.name(); let x = cut(&p, b, p.i).to_string(); return Some(Said { ret: cut(&p, a, b).to_string(), asm: Some(x), args: args(&mut p)? }); } if b > a && (matches!(w, "inttoptr" | "getelementptr" | "null" | "undef" | "poison")) { let r = cut(&p, a, b).to_string(); p.flags(); if p.peek() == b'(' { p.round(); } return Some(Said { ret: r, asm: None, args: args(&mut p)? }); } } } }
+}
+/// Every function whose address something holds: those may be called from outside.
+fn held(m: &Module) -> Vec<usize> {
+    fn k(m: &Module, x: &K, out: &mut BTreeSet<usize>) { match x { K::Sym(s) => { if let Some(i) = m.of.get(s) { out.insert(*i); } else if let Some((_, x)) = m.alias.iter().find(|a| a.0 == *s) { k(m, x, out) } } K::Many(l) | K::Gep(_, l) | K::Calc(_, l) => for (_, x) in l { k(m, x, out) }, K::Cast(_, _, x, _) => k(m, x, out), K::Bin(_, _, p) => { k(m, &p.0, out); k(m, &p.1, out); } _ => {} } }
+    let mut out = BTreeSet::new(); for g in &m.globals { if let Some(x) = &g.init { k(m, x, &mut out); } } let mut see = |o: &Op| if let Op::K(x) = o { k(m, x, &mut out) };
+    for b in m.funs.iter().flat_map(|f| &f.blocks) { for (_, _, l) in &b.phis { for (o, _) in l { see(o); } } for l in &b.lines { match &l.i { I::Call(_, Op::K(f), a) if matches!(**f, K::Sym(_)) => for x in a { see(&x.1) }, i => { i.clone().each(&mut |_, o| see(o)); } } } if let Some(e) = &b.end { e.clone().each(&mut |_, o| see(o)); } } out.into_iter().collect()
+}
+/// Where the bridge says which way to go on, after what came back.
+pub fn after(t: &Ty) -> u64 { (t.size().max(1) + 15) & !15 }
+/// Where each value of a list is put: one after the other, each at a multiple of 16.
+pub fn places<'a>(l: impl Iterator<Item = &'a Ty>) -> (Vec<u64>, u64) { let mut n = 0; (l.map(|t| { let a = n; n += (t.size().max(1) + 15) & !15; a }).collect(), n) }
+fn name(n: &str) -> String { n.bytes().map(|b| if (32..127).contains(&b) && b != b'"' && b != b'\\' { (b as char).to_string() } else { format!("\\{b:02X}") }).collect() }
+
+type Out = extern "C" fn(u64, *const u8, *mut u8);
+/// What the bridge offers: for each way of calling, how to do it; for each function that may be called from outside, where from; and where everything outside is.
+pub struct Bridge { pub out: Vec<Out>, pub back: Vec<(usize, u64)>, pub outside: HashMap<String, u64> }
+extern "C" { fn dlsym(h: *mut u8, n: *const u8) -> *mut u8; fn dlopen(n: *const u8, f: i32) -> *mut u8; fn dlerror() -> *const std::ffi::c_char; }
+
+/// Builds the bridge. Each step that needs it is told which way of calling it uses: `row` is one more than that, or 0.
+pub fn build(m: &mut Module, back: u64) -> Result<Bridge, String> {
+    let text = m.text.clone(); let lines: Vec<&str> = text.lines().collect(); if lines.is_empty() { return Err("the program's text is needed to run it".into()); } let mut ways: HashMap<String, u32> = HashMap::new(); let mut src = String::new();
+    for l in lines.iter().take_while(|l| !l.starts_with("define")) { if l.starts_with("target ") || l.starts_with('%') && l.contains(" = type ") { src.push_str(l); src.push('\n'); } }
+    src.push_str("@midair_back = global ptr null\n"); let (types, of) = (&m.types, &m.of); let mut weak = vec![];
+    for f in &mut m.funs { for x in &mut f.blocks { for l in &mut x.lines { let row = std::mem::take(&mut l.row) as usize; let I::Call(t, g, a) = &l.i else { continue }; if let Op::K(k) = g { if let K::Sym(s) = &**k { if of.contains_key(s) || s.starts_with("llvm.") { continue; } } }
+        let s = said(lines[row], types).filter(|s| s.args.len() == a.len()).ok_or_else(|| format!("no way to call: {}", lines[row].trim()))?; let (at, _) = places(a.iter().map(|x| &x.0));
+        let mut b = String::new(); let fixed = |v: &str| s.asm.is_some() && !v.contains(['%', '@']); /* the processor's words may need a number that is known beforehand */ for (i, ((ty, _, v), o)) in s.args.iter().zip(&at).enumerate() { if fixed(v) { continue; } let _ = write!(b, "  %p{i} = getelementptr i8, ptr %in, i64 {o}\n  %a{i} = load {ty}, ptr %p{i}, align 1\n"); } let given = s.args.iter().enumerate().map(|(i, (t, how, v))| if fixed(v) { format!("{t} {how} {v}") } else { format!("{t} {how} %a{i}") }).collect::<Vec<_>>().join(", ");
+        // Where to go on, if that is for the processor to say.
+        let ways_on = match (lines[row].contains("callbr "), &x.end) { (true, Some(End::Any(l))) => l.len(), _ => 0 };
+        // What comes back, without what is said about it or about how it is called.
+        let _ = write!(b, "  {}{} {} {}({given}){}\n", if *t == Ty::Void { "" } else { "%r = " }, if ways_on > 0 { "callbr" } else { "call" }, s.ret, s.asm.as_deref().unwrap_or("%f"), if ways_on > 0 { format!(" to label %w0 [{}]\nw0:", (1..ways_on).map(|i| format!("label %w{i}")).collect::<Vec<_>>().join(", ")) } else { String::new() }); if *t != Ty::Void { let mut p = P::new(&s.ret, types); words(&mut p, types)?; let x = p.i; first(&mut p)?; let mut r = cut(&p, x, p.i).to_string(); if r.is_empty() { r = s.ret.clone(); } let r = r.split(" (").next().unwrap().to_string(); let _ = write!(b, "  store {r} %r, ptr %out, align 1\n"); }
+        for i in 0..ways_on { let _ = write!(b, "{}  %e{i} = getelementptr i8, ptr %out, i64 {}\n  store i32 {i}, ptr %e{i}\n{}", if i > 0 { format!("w{i}:\n") } else { String::new() }, after(t), if i + 1 < ways_on { "  ret void\n" } else { "" }); }
+        let n = ways.len() as u32; let n = *ways.entry(b).or_insert(n); l.row = n + 1; } } }
+    let mut l: Vec<(&String, &u32)> = ways.iter().collect(); l.sort_by_key(|x| x.1); for (b, i) in &l { let _ = write!(src, "define void @midair_out_{i}(ptr %f, ptr %in, ptr %out) {{\n{b}  ret void\n}}\n"); }
+    let mut backs = vec![]; for i in held(m) { let f = &m.funs[i]; if f.more { continue; } let l = &lines[f.row as usize][6..]; let mut p = P::new(l, types); loop { let a = p.i; if !PLACE.contains(&p.word()) { p.i = a; break; } } p.ws(); let a = p.i; words(&mut p, types)?; let x = p.i; first(&mut p)?; let ret = cut(&p, x, p.i).to_string(); words(&mut p, types)?; let whole = cut(&p, a, p.i).to_string(); p.must(b'@')?; p.name(); let Some(g) = args(&mut p) else { continue }; if g.len() != f.params.len() { return Err(format!("what is {l}?")); }
+        let (at, n) = places(f.params.iter().map(|x| &x.0)); let _ = write!(src, "define {whole} @midair_in_{i}({}) align 16 {{\n  %in = alloca [{} x i8], align 16\n  %out = alloca [{} x i8], align 16\n", g.iter().enumerate().map(|(i, (t, how, _))| format!("{t} {how} %a{i}")).collect::<Vec<_>>().join(", "), n.max(16), f.ret.size().max(16));
+        for (k, ((t, ..), o)) in g.iter().zip(&at).enumerate() { let _ = write!(src, "  %p{k} = getelementptr i8, ptr %in, i64 {o}\n  store {t} %a{k}, ptr %p{k}, align 1\n"); } let _ = write!(src, "  %b = load ptr, ptr @midair_back\n  call void %b(i64 {i}, ptr %in, ptr %out)\n"); if f.ret == Ty::Void { src.push_str("  ret void\n}\n"); } else { let _ = write!(src, "  %r = load {ret}, ptr %out, align 1\n  ret {ret} %r\n}}\n"); } backs.push(i); }
+    for l in &lines { if l.starts_with("declare") && l.contains("extern_weak") || l.starts_with('@') && l.contains(" = ") && l.split_once(" = ").unwrap().1.starts_with("extern_weak") { weak.push(P::new(l.split_once('@').unwrap().1, types).name()); } }
+    let mut outside: Vec<String> = m.outside.keys().filter(|n| !n.starts_with("llvm.")).cloned().chain(m.globals.iter().filter(|g| g.init.is_none()).map(|g| g.name.clone())).collect(); outside.sort(); outside.dedup(); let funs: BTreeSet<&String> = m.outside.keys().collect();
+    // What belongs to a thread has no fixed place, so it is asked for.
+    let own: Vec<bool> = outside.iter().map(|n| lines.iter().any(|l| l.starts_with('@') && l[1..].starts_with(n.as_str()) && l[1 + n.len()..].starts_with(" = external") && l.contains("thread_local"))).collect();
+    for (n, own) in outside.iter().zip(&own) { let w = if weak.contains(n) { "extern_weak" } else { "external" }; if funs.contains(n) { let _ = write!(src, "declare {} void @\"{}\"()\n", if w == "external" { "" } else { w }, name(n)); } else { let _ = write!(src, "@\"{}\" = {w} {}global i8\n", name(n), if *own { "thread_local " } else { "" }); } }
+    let _ = write!(src, "declare ptr @llvm.threadlocal.address.p0(ptr)\ndefine void @midair_tables(ptr %to) {{\n"); let mut k = 0; let mut put = |src: &mut String, n: String, own: bool| { let v = if own { let _ = write!(src, "  %t{k} = call ptr @llvm.threadlocal.address.p0(ptr {n})\n"); format!("%t{k}") } else { n }; let _ = write!(src, "  %q{k} = getelementptr i64, ptr %to, i64 {k}\n  store ptr {v}, ptr %q{k}\n"); k += 1; };
+    for i in 0..l.len() { put(&mut src, format!("@midair_out_{i}"), false); } for i in &backs { put(&mut src, format!("@midair_in_{i}"), false); } for (n, own) in outside.iter().zip(&own) { put(&mut src, format!("@\"{}\"", name(n)), *own); } src.push_str("  ret void\n}\n");
+    let all = l.len() + backs.len() + outside.len(); let f = make(&src)?; let h = { let c = std::ffi::CString::new(f.to_string_lossy().as_bytes()).unwrap(); let h = unsafe { dlopen(c.as_ptr() as _, 1 | if cfg!(target_os = "macos") { 8 } else { 0x100 }) }; if h.is_null() { return Err(unsafe { std::ffi::CStr::from_ptr(dlerror()) }.to_string_lossy().into_owned()); } h };
+    let mut t = vec![0u64; all]; unsafe { *(dlsym(h, c"midair_back".as_ptr() as _) as *mut u64) = back; std::mem::transmute::<_, extern "C" fn(*mut u64)>(dlsym(h, c"midair_tables".as_ptr() as _))(t.as_mut_ptr()); }
+    let n = l.len(); Ok(Bridge { out: t[..n].iter().map(|a| unsafe { std::mem::transmute::<u64, Out>(*a) }).collect(), back: backs.iter().copied().zip(t[n..].iter().copied()).collect(), outside: outside.into_iter().zip(t[n + backs.len()..].iter().copied()).collect() })
+}
+/// Lets the compiler make it, with everything the program itself was put together with. The same text is only made once.
+fn make(src: &str) -> Result<std::path::PathBuf, String> {
+    use std::hash::Hasher; let cc = std::env::var("MIDAIR_CC").unwrap_or("clang-18".into()); let mut h = std::hash::DefaultHasher::new(); h.write(src.as_bytes()); h.write(cc.as_bytes()); let (kept, dir) = match std::env::var("MIDAIR_BRIDGE") { Ok(d) => (true, std::path::PathBuf::from(d)), _ => (false, std::env::temp_dir().join(format!("midair-bridge-{}-{:x}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())))) };
+    let e = |e: std::io::Error| format!("{}: {e}", dir.display()); if kept { std::fs::create_dir_all(&dir).map_err(e)?; } else { std::fs::create_dir(&dir).map_err(e)?; } let to = dir.join(format!("bridge-{:016x}.so", h.finish())); if kept && to.exists() { return Ok(to); }
+    let (ll, new) = (to.with_extension(format!("{}.ll", std::process::id())), to.with_extension(format!("{}.new", std::process::id()))); std::fs::write(&ll, src).map_err(e)?;
+    let mut c = std::process::Command::new(&cc); c.args(["-shared", "-fPIC", "-O1", "-Wno-override-module", "-x", "ir"]).arg(&ll).args(["-x", "none", "-o"]).arg(&new);
+    if let Ok(s) = std::env::var("MIDAIR_AS").and_then(|p| std::fs::read_to_string(format!("{p}.link")).map_err(|_| std::env::VarError::NotPresent)) { let mut l = s.trim_end().lines(); let cwd = std::path::PathBuf::from(l.next().unwrap_or(".")); let l: Vec<&str> = l.collect(); for (i, a) in l.iter().enumerate() { if i > 0 && l[i - 1] == "-o" { continue; } let f = cwd.join(a); if a.starts_with("-l") || a.starts_with("-L") || *a == "-pthread" { c.arg(a); } else if a.ends_with(".o") && std::fs::read(&f).is_ok_and(|b| !b.starts_with(b"BC\xC0\xDE")) { c.arg(f); } } c.current_dir(cwd); }
+    let o = c.output().map_err(|e| format!("{cc}: {e}"))?; let _ = std::fs::remove_file(&ll); if !o.status.success() { return Err(format!("the way to the system could not be built\n{}", String::from_utf8_lossy(&o.stderr).chars().take(3000).collect::<String>())); } std::fs::rename(&new, &to).map_err(e)?; Ok(to)
+}

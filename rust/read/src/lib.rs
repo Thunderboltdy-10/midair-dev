@@ -13,6 +13,7 @@ pub type Set<K> = std::collections::HashSet<K, std::hash::BuildHasherDefault<Fas
 pub mod ir;
 pub mod rules;
 pub mod run;
+pub mod bridge;
 pub mod follow;
 pub mod find;
 pub mod doors;
