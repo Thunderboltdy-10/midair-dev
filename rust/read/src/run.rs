@@ -35,7 +35,7 @@ impl Rules for Real {
     }
     #[inline] fn pick(&mut self, _: u32, c: &u128, a: &u128, b: &u128) -> u128 { if *c & 1 == 1 { *a } else { *b } }
     fn math(&mut self, n: &str, t: &Ty, a: &[u128]) -> Option<u128> {
-        let x = f(*a.first()?, t); let y = || f(a[1], t);
+        if !t.float() { return None; } let x = f(*a.first()?, t); let y = || f(a[1], t);
         Some(un(match n { "floor" => x.floor(), "ceil" => x.ceil(), "trunc" => x.trunc(), "sqrt" => if *t == Ty::F32 { return Some((f32::from_bits(a[0] as u32).sqrt()).to_bits() as u128) } else { x.sqrt() }, "rint" | "nearbyint" | "roundeven" => x.round_ties_even(), "round" => x.round(), "fma" => x.mul_add(y(), f(a[2], t)), "maxnum" => x.max(y()), "minnum" => x.min(y()), "pow" | "exp" | "exp2" | "log" | "log2" | "log10" | "sin" | "cos" if *t == Ty::F64 => unsafe { let c = std::ffi::CString::new(n).unwrap(); let p = dlsym(std::ptr::null_mut(), c.as_ptr() as _); if p.is_null() { return None; } if n == "pow" { std::mem::transmute::<_, extern "C" fn(f64, f64) -> f64>(p)(x, y()) } else { std::mem::transmute::<_, extern "C" fn(f64) -> f64>(p)(x) } }, "lrint" | "llrint" => return Some(x.round_ties_even() as i64 as u64 as u128), "lround" | "llround" => return Some(x.round() as i64 as u64 as u128), _ => return None }, t))
     }
 }
@@ -46,6 +46,17 @@ std::arch::global_asm!(".globl midair_native", "midair_native:", "push rbp", "mo
     "mov rax, r8", "inc rax", "and rax, -2", "shl rax, 3", "sub rsp, rax", "xor eax, eax", "2:", "cmp rax, r8", "jge 3f", "mov rdx, [rcx + rax*8]", "mov [rsp + rax*8], rdx", "inc rax", "jmp 2b", "3:",
     "movsd xmm0, [r12]", "movsd xmm1, [r12+8]", "movsd xmm2, [r12+16]", "movsd xmm3, [r12+24]", "movsd xmm4, [r12+32]", "movsd xmm5, [r12+40]", "movsd xmm6, [r12+48]", "movsd xmm7, [r12+56]",
     "mov rdi, [r10]", "mov rsi, [r10+8]", "mov rdx, [r10+16]", "mov rcx, [r10+24]", "mov r8, [r10+32]", "mov r9, [r10+40]", "mov eax, 8", "call r11", "mov [rbx], rax", "mov [rbx+8], rdx", "movsd [rbx+16], xmm0", "movsd [rbx+24], xmm1", "lea rsp, [rbp-16]", "pop r12", "pop rbx", "pop rbp", "ret");
+// The way back: the system calls one of the program's functions, such as the one that compares two entries for `qsort`.
+#[cfg(all(target_arch = "x86_64", unix))]
+std::arch::global_asm!(".globl midair_enter", "midair_enter:", "push rbp", "mov rbp, rsp", "sub rsp, 112", "mov [rsp], rdi", "mov [rsp+8], rsi", "mov [rsp+16], rdx", "mov [rsp+24], rcx", "mov [rsp+32], r8", "mov [rsp+40], r9", "movsd [rsp+48], xmm0", "movsd [rsp+56], xmm1", "movsd [rsp+64], xmm2", "movsd [rsp+72], xmm3", "mov rdi, r11", "mov rsi, rsp", "lea rdx, [rbp+16]", "call midair_back", "movq xmm0, rax", "leave", "ret");
+#[cfg(all(target_arch = "x86_64", unix))]
+extern "C" { fn midair_enter(); }
+static mut ME: *mut Machine = std::ptr::null_mut();
+#[no_mangle] unsafe extern "C" fn midair_back(i: u64, regs: *const u64, stack: *const u64) -> u64 {
+    let me = &mut *ME; let (mut ni, mut nf, mut ns) = (0, 0, 0); let mut next = |fl: bool| if fl && nf < 4 { nf += 1; *regs.add(5 + nf) } else if !fl && ni < 6 { ni += 1; *regs.add(ni - 1) } else { ns += 1; *stack.add(ns - 1) };
+    let args: Vec<(Ty, V)> = me.m.funs[i as usize].params.iter().map(|p| (p.0.clone(), Val::S(next(p.0.float()) as u128))).collect(); let sp = me.sp;
+    match me.within(i as usize, args) { Ok(v) => { me.sp = sp; v.s() as u64 } Err(e) => { eprintln!("{e}"); std::process::exit(1) } }
+}
 #[cfg(all(target_arch = "x86_64", unix))]
 extern "C" { fn midair_native(f: u64, ints: *const u64, floats: *const u64, stack: *const u64, n: usize, out: *mut u64); }
 #[cfg(not(all(target_arch = "x86_64", unix)))]
@@ -61,12 +72,13 @@ pub type R<X> = Result<X, String>;
 impl Machine {
     pub fn new(mut m: Module) -> R<Machine> {
         unsafe {
-            let zone = |n: usize, p| mmap(std::ptr::null_mut(), n, p, 0x4022 & !0x0 , -1, 0) as u64; // private, without reserving
+            let zone = |n: usize, p| mmap(std::ptr::null_mut(), n, p, 0x4022, -1, 0) as u64; // private, without reserving
             for l in ["libm.so.6", "libreadline.so.8", "libdl.so.2"] { let c = std::ffi::CString::new(l).unwrap(); dlopen(c.as_ptr() as _, 0x101); }
             let own: Vec<String> = m.outside.keys().filter(|n| n.starts_with("llvm.") || n.contains("setjmp") || n.contains("longjmp")).cloned().collect();
-            let mut targets = vec![]; let mut blocks = HashMap::new(); let code = zone(1 << 26, 0); let mut next = code + (m.funs.len() + own.len()) as u64 * FN;
+            let mut targets = vec![]; let mut blocks = HashMap::new(); let code = zone(1 << 26, 7); let mut next = code + (m.funs.len() + own.len()) as u64 * FN;
             for (i, f) in m.funs.iter().enumerate() { for (k, b) in f.blocks.iter().enumerate() { blocks.insert((f.name.clone(), b.name.clone()), next); targets.push((i, k)); next += 1; } } assert!(next < code + (1 << 26));
             let home: Vec<u64> = m.globals.iter().map(|g| if g.init.is_some() { let a = g.align.max(16) as usize; std::alloc::alloc_zeroed(std::alloc::Layout::from_size_align(g.ty.size().max(1) as usize, a).unwrap()) as u64 } else { let c = std::ffi::CString::new(g.name.as_str()).unwrap(); dlsym(std::ptr::null_mut(), c.as_ptr() as _) as u64 }).collect();
+            #[cfg(all(target_arch = "x86_64", unix))] for i in 0..m.funs.len() as u64 { let a = code + i * FN; let slot = code + (1 << 26) - 8; let mut b = vec![0x41, 0xBB]; b.extend((i as u32).to_le_bytes()); b.extend([0xFF, 0x25]); b.extend(((slot - (a + 12)) as i32).to_le_bytes()); std::ptr::copy_nonoverlapping(b.as_ptr(), a as *mut u8, 12); *(slot as *mut u64) = midair_enter as *const () as u64; }
             let size = 1usize << 28; let sp = zone(size, 3) + size as u64;
             let mut me = Machine { m: Module::default(), pool: vec![], code, own, frames: vec![], sp, jumps: vec![], steps: 0, blocks, targets, home }; std::mem::swap(&mut me.m, &mut m);
             for i in 0..me.m.globals.len() { if let Some(k) = me.m.globals[i].init.clone() { let t = me.m.globals[i].ty.clone(); let v = me.k(&t, &k)?; store(&t, &v, me.home[i]); } }
@@ -98,8 +110,11 @@ impl Machine {
     }
     /// Starts a function and stays with it until it is done.
     pub fn call(&mut self, name: &str, args: Vec<u64>) -> R<u64> {
-        let i = *self.m.of.get(name).ok_or(format!("no function {name}"))?; let a = self.m.funs[i].params.iter().map(|p| p.0.clone()).zip(args.into_iter().map(|a| Val::S(a as u128))).collect(); let base = self.frames.len(); self.enter(i, a, None)?; let mut last = Val::S(0);
-        while self.frames.len() > base { if let Some(v) = self.step(base).map_err(|e| format!("{e}\n  in {}", self.whereabouts()))? { last = v; } } Ok(last.s() as u64)
+        let i = *self.m.of.get(name).ok_or(format!("no function {name}"))?; let a = self.m.funs[i].params.iter().map(|p| p.0.clone()).zip(args.into_iter().map(|a| Val::S(a as u128))).collect(); unsafe { ME = self; } self.within(i, a).map(|v| v.s() as u64)
+    }
+    fn within(&mut self, i: usize, a: Vec<(Ty, V)>) -> R<V> {
+        let base = self.frames.len(); self.enter(i, a, None)?; let mut last = Val::S(0);
+        while self.frames.len() > base { if let Some(v) = self.step(base).map_err(|e| format!("{e}\n  in {}", self.whereabouts()))? { last = v; } } Ok(last)
     }
     pub fn whereabouts(&self) -> String { self.frames.iter().rev().take(12).map(|f| format!("{}:{}", self.m.funs[f.fun].name, self.m.funs[f.fun].blocks[f.block].name)).collect::<Vec<_>>().join(" < ") }
     fn step(&mut self, base: usize) -> R<Option<V>> {
@@ -132,7 +147,7 @@ impl Machine {
                 if name.contains("longjmp") { let tok = *(s(0) as *const u64) as usize; let v = (s(1) as u32).max(1); let (depth, b, l, r) = *self.jumps.get(tok).ok_or("jumps to where nothing was marked")?; if depth > self.frames.len() { return Err("jumps to a call that is over".into()); } while self.frames.len() > depth { self.sp = self.frames.pop().unwrap().sp; } let fr = self.frames.last_mut().unwrap(); fr.block = b; fr.line = l; self.set(r, Val::S(v as u128)); return Ok(None); }
                 if name.contains("setjmp") { let fr = self.frames.last().unwrap(); let j = (self.frames.len(), fr.block, fr.line, to); let i = self.jumps.iter().position(|x| x.0 >= self.frames.len()).unwrap_or(self.jumps.len()); self.jumps.truncate(i.max(self.jumps.iter().rposition(|x| x.0 < self.frames.len()).map_or(0, |x| x + 1))); self.jumps.push(j); *(s(0) as *mut u64) = self.jumps.len() as u64 - 1; self.set(to, Val::S(0)); return Ok(None); }
                 if is("va_start") { let more = std::mem::take(&mut self.frames.last_mut().unwrap().more); let mut n = 0u64; let mut at = vec![]; for (t, _) in &more { if *t == Ty::X80 { n = (n + 15) & !15; } at.push(n); n += if t.bits() > 64 { 16 } else { 8 }; } let p = self.room(n + 16, 16); for ((t, v), o) in more.iter().zip(at) { store(t, v, p + o); } self.frames.last_mut().unwrap().more = more; let l = s(0); *(l as *mut u32) = 48; *((l + 4) as *mut u32) = 176; *((l + 8) as *mut u64) = p; *((l + 16) as *mut u64) = 0; return Ok(None); }
-                if is("va_copy") { std::ptr::copy_nonoverlapping(s(1) as *const u8, s(0) as *mut u8, 24); return Ok(None); } if is("va_end") || is("prefetch") || is("stackrestore") || is("dbg") { return Ok(None); } if is("stacksave") { let p = self.sp; self.set(to, Val::S(p as u128)); return Ok(None); } if is("trap") { return Err("gives up".into()); }
+                if is("va_copy") { std::ptr::copy_nonoverlapping(s(1) as *const u8, s(0) as *mut u8, 24); return Ok(None); } if is("va_end") || is("prefetch") || is("stackrestore") || is("dbg") { return Ok(None); } if is("frameaddress") { let p = self.sp; self.set(to, Val::S(p as u128)); return Ok(None); } if is("returnaddress") { self.set(to, Val::S(0)); return Ok(None); } if is("stacksave") { let p = self.sp; self.set(to, Val::S(p as u128)); return Ok(None); } if is("trap") { return Err("gives up".into()); }
             }
             let ts: Vec<Ty> = a.iter().map(|x| x.0.clone()).collect(); let vs: Vec<V> = a.iter().map(|x| x.1.clone()).collect(); let v = rules::named(&mut Real, &name, t, &ts, &vs).ok_or(format!("no rule for {name}"))?; self.set(to, v); return Ok(None);
         }

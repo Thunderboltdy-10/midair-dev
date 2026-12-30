@@ -133,7 +133,7 @@ fn words(p: &mut P, named: &HashMap<String, Ty>) -> R<Option<Ty>> {
 fn call(p: &mut P, n: &mut Names, named: &HashMap<String, Ty>) -> R<I> {
     p.flags(); words(p, named)?; p.flags(); words(p, named)?; let ret = p.ty()?; // `void (ptr, ...)` gives the whole type of the function; only what it returns matters here
     let ret = if ret == T::Opaque { let e = p.i; p.i = 0; let s = std::str::from_utf8(p.s).unwrap(); let at = s.find("call ").or(s.find("invoke ")).unwrap(); p.i = at; p.word(); p.flags(); words(p, named)?; p.flags(); words(p, named)?; let r = first(p)?; p.i = e; r } else { ret };
-    if p.see("asm") { let e = p.s.len(); let w = String::from_utf8_lossy(&p.s[p.i..e.min(p.i + 200)]).to_string(); let q: Vec<&str> = w.split('"').collect(); if q.get(1) == Some(&"") { return Ok(I::Nothing); } return Ok(I::Unknown(format!("asm {}", w.trim()))); }
+    if p.see("asm") { let e = p.s.len(); let w = String::from_utf8_lossy(&p.s[p.i..e.min(p.i + 200)]).to_string(); let q: Vec<&str> = w.split('"').collect(); if matches!(q.get(1), Some(&"") | Some(&"pause") | Some(&"yield")) { return Ok(I::Nothing); } return Ok(I::Unknown(format!("asm {}", w.trim()))); }
     let f = op(p, &T::Ptr, n)?; p.must(b'(')?; let mut args = vec![]; if !p.eat(b')') { loop { if p.see("metadata") { p.ws(); let mut d = 0; while p.i < p.s.len() { match p.s[p.i] { b'(' => d += 1, b')' if d > 0 => d -= 1, b')' | b',' if d == 0 => break, _ => {} } p.i += 1; } } else { let t = p.ty()?; let by = words(p, named)?; let o = op(p, &t, n)?; args.push((t, o, by)); } if p.eat(b')') { break; } p.must(b',')?; } }
     Ok(I::Call(ret, f, args))
 }
