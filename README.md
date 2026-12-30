@@ -179,7 +179,23 @@ Being built. `factory/languages.json` says where a language's own source is and 
 4. lists every step in the interpreter that could ever read that field, and which ones do so while a call is running;
 5. writes a pack (`factory/packs`) and tries it: a function held by a running program is replaced, and has to go on with the state it had.
 
-Nothing in `rust/read` knows any language. This part needs x86-64 Linux with clang, lld and llvm 18; it runs when midair is built, never on the computer of someone who uses it.
+Then `node factory/live.js lua` makes the interpreter that people would run. It is the language's own, compiled at full speed, with a few doors in it: places where midair can come in (`doors.rs` finds them, `rust/inside` is what they open to). When a file is saved, the interpreter loads it once more with its own code, midair compares the two versions function by function, and the ones that changed are replaced wherever they are held. Functions that are running finish first. What the program has in memory stays.
+
+```sh
+node factory/build.js lua && node factory/live.js lua
+node factory/run.js factory/work/lua/lua.doors app.lua     # now edit app.lua while it runs
+```
+
+| | Lua 5.4 | JavaScript (QuickJS) |
+|---|---|---|
+| Its own tests end the same with doors | 28 of 28 | 5 of 5 |
+| Versions a running program took on in 4 seconds, with nothing lost | 159 | 159 |
+| How long the program stands still for each, with 5,000 to 10,000 functions held | 3 to 6 ms | 2 ms |
+| Speed next to the ordinary build | the same | the same, but making many small objects takes about 40% longer |
+
+No line in either is about one language. What does not work yet: a function that never stops running (a main loop) keeps its old code; a function that uses other variables from around it than before needs a restart, and midair says so; lines at the top of a file only run at the start; only the file that the program was started with has been tried, not files it loads itself. Wren and Python have no doors yet.
+
+Nothing in `rust/read` or `rust/inside` knows any language. This part needs x86-64 Linux with clang, lld and llvm 18; it runs when midair is built, never on the computer of someone who uses it.
 
 `proofs/Promise.lean` states the promise (every piece of work sees one version of the program, never a mix) and proves that the rules for swap and keep hold it, for any program and any order of events. The packs are not used by the rest of midair yet, and nothing ties the code to the proof yet.
 

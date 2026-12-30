@@ -31,9 +31,11 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: sudo apt-get update -q && sudo apt-get install -yq clang-18 lld-18 llvm-18 libreadline-dev
-      - run: cargo build --release -p midair-read
+      - run: cargo build --release -p midair-read -p midair-inside
         working-directory: rust
       - run: node factory/build.js ${{ matrix.language }}
+      - run: node factory/live.js ${{ matrix.language }}
+        if: matrix.language == 'lua' || matrix.language == 'quickjs'
       - run: git diff --stat; cat factory/packs/${{ matrix.language }}.json | head -20
   proofs:
     runs-on: ubuntu-24.04
