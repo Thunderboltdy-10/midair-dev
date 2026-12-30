@@ -29,22 +29,23 @@ pub struct Link { pub object: u64, pub off: i64, pub value: u64, pub by: Place, 
 /// One run of one function of the program: the way to its code, from the code outwards.
 #[derive(Clone, Debug)]
 pub struct Call { pub step: u64, pub depth: u32, pub start: i64, pub way: Vec<Link> }
-/// Every time the program started carrying out a function: not when it went back to one. What was read since the instruction before
-/// belongs to this call; of a value that was copied on the way, the first place it was read from counts.
-pub fn calls(t: &Trace) -> Vec<Call> {
-    let plain = |mut n: u32| { while let Some(From::Same { of, .. }) = t.from.get(n as usize) { n = *of; } n };
-    let mut out = vec![]; let mut before = 0; let mut last: HashMap<u32, u64> = HashMap::new(); let mut first: HashMap<u64, i64> = HashMap::new();
-    for (step, depth, mark, off) in &t.fetched {
-        // The piece of memory the code is in, however long ago its address was first read. The lowest place ever read from is its start.
-        let mut n = plain(*mark); let mut root = t.value(n); while let Some(From::Read { was, .. }) = t.from.get(n as usize) { n = plain(*was); if !matches!(t.from.get(n as usize), Some(From::Read { .. })) { break; } root = t.value(n); }
-        let at = (t.value(*mark) as i64).wrapping_add(*off).wrapping_sub(root as i64); let low = first.entry(root).or_insert(at); if at < *low { *low = at; } let start = at == *low; let other = last.insert(*depth, root) != Some(root);
-        if start || other { let (mut m, mut way) = (*mark, vec![]);
-            while way.len() < 8 { let mut n = plain(m); let mut best = None; while let Some(From::Read { base, off, was, value, step, by, .. }) = t.from.get(n as usize) { if *step <= before { break; } best = Some(Link { object: t.value(*base), off: *off, value: *value, by: *by, step: *step }); m = *base; n = plain(*was); } let Some(l) = best else { break }; way.push(l); }
-            if start && !way.is_empty() { out.push(Call { step: *step, depth: *depth, start: at, way }); } }
-        before = *step;
+/// Follows which functions a program carries out, instruction by instruction. A call begins with reading where its code is. Whatever leads
+/// back to that very read belongs to that call, however often it was put away and taken out again: a function that called another one and
+/// goes on, or one that was paused.
+#[derive(Default)]
+pub struct Follow { before: u64, known: HashMap<u32, (u32, u64)>, /** The call that is running now, and its code. */ pub now: (u32, u64) }
+impl Follow {
+    /// A call, if this instruction is the first of one.
+    pub fn next(&mut self, t: &Trace, (step, depth, mark, off): (u64, u32, u32, i64)) -> Option<Call> {
+        let before = std::mem::replace(&mut self.before, step); let plain = |mut n: u32| { while let Some(From::Same { of, .. }) = t.from.get(n as usize) { n = *of; } n };
+        let mut n = plain(mark); loop { if let Some(k) = self.known.get(&n) { self.now = *k; self.known.insert(mark, self.now); return None; } match t.from.get(n as usize) { Some(From::Read { was, .. }) => n = plain(*was), _ => break } }
+        // What was read since the instruction before belongs to the call. Of a value that was copied on the way, the first place it was read from counts.
+        let (mut m, mut way, mut entry) = (mark, vec![], 0); while way.len() < 8 { let mut n = plain(m); let mut best = None; while let Some(From::Read { base, off, was, value, step, by, .. }) = t.from.get(n as usize) { if *step <= before { break; } best = Some(Link { object: t.value(*base), off: *off, value: *value, by: *by, step: *step }); if way.is_empty() { entry = n; } m = *base; n = plain(*was); } let Some(l) = best else { break }; way.push(l); }
+        let code = way.first().map_or(t.value(mark), |l| l.value); self.now = (if entry != 0 { entry } else { mark }, code); self.known.insert(self.now.0, self.now); self.known.insert(mark, self.now);
+        (!way.is_empty()).then(|| Call { step, depth, start: (t.value(mark) as i64).wrapping_add(off).wrapping_sub(code as i64), way })
     }
-    out
 }
+pub fn calls(t: &Trace) -> Vec<Call> { let mut f = Follow::default(); t.fetched.iter().filter_map(|x| f.next(t, *x)).collect() }
 
 /// What was found out about an interpreter. All of it comes from its own code and from watching it run programs.
 #[derive(Clone, Debug)]
@@ -79,6 +80,21 @@ pub fn learn(m: Module, args: &[&str]) -> Result<(Facts, Machine), String> {
 fn sig(l: &[Link]) -> Vec<i64> { l.iter().map(|l| l.off).collect() }
 
 pub fn watch(m: Module, args: &[&str], fetch: HashSet<Place>) -> Result<(Machine, Result<u64, String>), String> { let mut x = Machine::new(m)?; x.trace = Some(Box::new(Trace { fetch, ..Default::default() })); let r = x.main(args); Ok((x, r)) }
+/// Tries the facts out on a program: two of its functions change places while it runs. `pick` names them by one call of each, counted
+/// from the end of the program, the later one last; it happens as soon as that call is over.
+/// Changing places instead of copying keeps every count of who holds what right, however a language cleans up. Gives how many calls went
+/// through one of them afterwards, and how many of those carried out the other code.
+pub fn swap(m: Module, f: &Facts, args: &[&str], pick: (usize, usize)) -> Result<(usize, usize), String> {
+    let n = f.fields.len(); type One = (u64, u64, u64); let of = move |c: &Call, f: &Facts, own: &[(u64, u64)]| -> Option<One> { let code = c.way[0].value; (sig(&c.way).starts_with(&f.fields) && !own.iter().any(|(a, n)| code >= *a && code < a + n)).then(|| (c.way[n - 1].object, c.way[n - 1].value, code)) };
+    let count = { let (x, r) = watch(m.clone(), args, f.fetch.clone())?; r?; let own = x.own(); let l: Vec<One> = calls(x.trace.as_ref().unwrap()).iter().filter_map(|c| of(c, f, &own)).collect(); if std::env::var("WHY").is_ok() { for (i, c) in l.iter().enumerate().skip(l.len().saturating_sub(50)) { eprintln!("call {} from the end: {:x}", l.len() - i, c.0); } } l.len() }; if count < pick.0.max(pick.1) { return Err(format!("only {count} calls")); }
+    let mut x = Machine::new(m)?; x.trace = Some(Box::new(Trace { fetch: f.fetch.clone(), ..Default::default() })); let told = std::rc::Rc::new(std::cell::Cell::new((0, 0))); let tell = told.clone(); let (off, f, mut go) = (f.fields[n - 1] as u64, f.clone(), Follow::default()); let (mut l, mut done, mut by): (Vec<One>, bool, u32) = (vec![], false, 0); let (p, q) = (count - pick.0, count - pick.1); let own = x.own();
+    x.each = Some(Box::new(move |t| {
+        let caller = go.now.0; if let Some(c) = go.next(t, *t.fetched.last().unwrap()) { if let Some(e) = of(&c, &f, &own) { if done { for (i, j) in [(p, q), (q, p)] { if e.0 == l[i].0 { let (a, b) = tell.get(); tell.set((a + 1, b + (e.2 == l[j].2) as usize)); } } } else { l.push(e); if l.len() == q + 1 { by = caller; } } } return vec![]; }
+        if !done && l.len() > q { let (a, b) = (l[p], l[q]); if go.now.0 == by { // whoever called it goes on, so it is over
+            done = true; return vec![(a.0.wrapping_add(off), b.1), (b.0.wrapping_add(off), a.1)]; } } vec![]
+    }));
+    x.main(args)?; Ok(told.get())
+}
 /// Where a step is, in the words of whoever wrote the interpreter.
 pub fn place(m: &Module, p: Place) -> String { let f = &m.funs[p.0 as usize]; let d = f.blocks[p.1 as usize].lines.get(p.2 as usize).map_or(0, |l| l.dbg); format!("{}:{}", f.name, tag(m.info(d), "line").unwrap_or("?")) }
 pub fn show(m: Module, args: &[&str]) -> Result<(), String> {
