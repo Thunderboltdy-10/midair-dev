@@ -1,3 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["midair", "release", "c", "read"]
+
+[profile.release.package.midair-read]
+opt-level = 3
+codegen-units = 1

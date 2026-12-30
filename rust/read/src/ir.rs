@@ -42,7 +42,7 @@ pub enum I {
 #[derive(Clone, Debug)]
 pub enum End { Go(u32), If(Op, u32, u32), Switch(Ty, Op, u32, Vec<(u128, u32)>), Jump(Op, Vec<u32>), Ret(Option<(Ty, Op)>), Never, Try(u32, u32), Unknown(String) }
 #[derive(Clone, Debug)]
-pub struct Line { pub to: Option<u32>, pub i: I, pub dbg: u32 }
+pub struct Line { pub to: Option<u32>, pub i: I, pub dbg: u32, /** Which field of which structure it touches, as the compiler noted it. */ pub field: u32, /** The structure that an address is worked out in. */ pub of: Option<Rc<str>> }
 #[derive(Clone, Debug, Default)]
 pub struct Block { pub name: String, pub phis: Vec<(u32, Ty, Vec<(Op, u32)>)>, pub lines: Vec<Line>, pub end: Option<End>, pub marks: Vec<(u32, Op)> }
 #[derive(Clone, Debug)]
@@ -170,7 +170,7 @@ fn line(s: &str, n: &mut Names, named: &HashMap<String, Ty>, b: &mut Block) -> R
         "insertelement" => { let (t, a) = top(&mut p, n)?; p.must(b',')?; let (_, v) = top(&mut p, n)?; p.must(b',')?; let (u, i) = top(&mut p, n)?; I::PutAt(t, a, v, u, i) }
         "shufflevector" => { let (t, a) = top(&mut p, n)?; p.must(b',')?; let (_, c) = top(&mut p, n)?; p.must(b',')?; let m = p.ty()?; let l = match p.k(&m)? { K::Many(l) => l.iter().map(|(_, k)| if let K::Int(i) = k { *i as u32 } else { 0 }).collect(), _ => vec![0; m.parts().unwrap()] }; I::Mix(t, a, c, l) }
         "call" => { if s.contains("@llvm.dbg.") || s.contains("@llvm.lifetime.") || s.contains("@llvm.assume(") || s.contains("@llvm.experimental.noalias") { if let Some(x) = mark(s, n, named) { b.marks.push(x); } return Ok(()); } call(&mut p, n, named)? }
-        "invoke" => { let c = call(&mut p, n, named)?; b.lines.push(Line { to, i: c, dbg }); let r = p.rest(); let k = r.find("to label").ok_or("invoke")?; p.i += k + 3; let a = label(&mut p, n)?; p.see("unwind"); let u = label(&mut p, n)?; b.end = Some(End::Try(a, u)); return Ok(()); }
+        "invoke" => { let c = call(&mut p, n, named)?; b.lines.push(Line { to, i: c, dbg, field: 0, of: None }); let r = p.rest(); let k = r.find("to label").ok_or("invoke")?; p.i += k + 3; let a = label(&mut p, n)?; p.see("unwind"); let u = label(&mut p, n)?; b.end = Some(End::Try(a, u)); return Ok(()); }
         "atomicrmw" => { p.flags(); let o = p.word().to_string(); let (_, a) = top(&mut p, n)?; p.must(b',')?; let (t, v) = top(&mut p, n)?; I::Rmw(o, t, a, v) }
         "cmpxchg" => { p.see("weak"); p.flags(); let (_, a) = top(&mut p, n)?; p.must(b',')?; let (t, c) = top(&mut p, n)?; p.must(b',')?; let (_, v) = top(&mut p, n)?; I::Swap(t, a, c, v) }
         "fence" => I::Nothing,
@@ -182,7 +182,7 @@ fn line(s: &str, n: &mut Names, named: &HashMap<String, Ty>, b: &mut Block) -> R
         "resume" | "catchswitch" | "catchret" | "cleanupret" | "callbr" => { b.end = Some(End::Unknown(w.into())); return Ok(()); }
         _ => I::Unknown(w.into()),
     };
-    b.lines.push(Line { to, i, dbg }); Ok(())
+    let field = s.rfind(", !tbaa !").and_then(|i| s[i + 9..].split(|c: char| !c.is_ascii_digit()).next().and_then(|x| x.parse().ok())).unwrap_or(0); let of = if let I::At(..) = &i { s.find("getelementptr ").and_then(|k| s[k + 14..].trim_start_matches("inbounds ").strip_prefix('%')).and_then(|x| x.split(',').next()).map(|x| x.trim_matches('"').into()) } else { None }; b.lines.push(Line { to, i, dbg, field, of }); Ok(())
 }
 /// Which variable of the source a value is, as the compiler wrote it down for debuggers.
 fn mark(s: &str, n: &mut Names, named: &HashMap<String, Ty>) -> Option<(u32, Op)> { let a = s.find("@llvm.dbg.value(metadata ").or(s.find("@llvm.dbg.declare(metadata "))?; let r = &s[a..]; let mut p = P::new(&r[r.find("metadata ")? + 9..], named); if p.peek() == b'!' { return None; } let (_, o) = top(&mut p, n).ok()?; let v = r.split("metadata !").nth(1)?; if !r.contains("!DIExpression()") { return None; } Some((v.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()?, o)) }

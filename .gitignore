@@ -2,3 +2,4 @@ node_modules/
 *.key
 target/
 .midair/
+factory/work/

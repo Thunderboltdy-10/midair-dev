@@ -1,0 +1,10 @@
+{
+  "lua": { "from": { "https://www.lua.org/ftp/lua-5.4.7.tar.gz": "9fbf5e28ef86c69858f6d3d34eccc32e911c1a28b4120ff3e84aaa70cfbf1e30", "https://www.lua.org/tests/lua-5.4.7-tests.tar.gz": "8a4898ffe4c7613c8009327a0722db7a41ef861d526c77c5b46114e59ebf811e" },
+    "build": "make -C lua-5.4.7/src linux CC=cc AR='llvm-ar-18 rcu' RANLIB=llvm-ranlib-18", "program": "lua-5.4.7/src/lua", "in": "lua-5.4.7-tests", "learn": ["closure.lua", "calls.lua", "coroutine.lua", "events.lua"], "check": ["[!ahmf]*.lua", "api.lua", "math.lua"], "check with": ["-e", "_U=true; _port=true; _soft=true"], "swap": [5, 4] },
+  "wren": { "from": { "https://codeload.github.com/wren-lang/wren/tar.gz/refs/tags/0.4.0": "23c0ddeb6c67a4ed9285bded49f7c91714922c2e7bb88f42428386bf1cf7b339" },
+    "build": "cd wren-0.4.0 && cc -Isrc/include -Isrc/vm -Isrc/optional $FACTORY/hosts/wren.c src/vm/*.c src/optional/*.c -lm -o wren", "program": "wren-0.4.0/wren", "in": "wren-0.4.0/test", "learn": ["language/closure/*.wren", "language/method/*.wren", "language/function/*.wren"], "check": ["core/*/*.wren", "language/*/*.wren"], "swap": [25, 20] },
+  "quickjs": { "from": { "https://bellard.org/quickjs/quickjs-2026-06-04.tar.xz": "b376e839b322978313d929fd20663b11ba58b75df5a46c126dd19ea2fa70ad2a" },
+    "build": "make -C quickjs-2026-06-04 qjs CC=cc HOST_CC=cc AR=llvm-ar-18 CONFIG_CLANG=y CONFIG_LTO=", "program": "quickjs-2026-06-04/qjs", "in": "quickjs-2026-06-04/tests", "learn": ["test_closure.js", "test_language.js"], "check": ["test_{closure,language,loop,bigint,std}.js"], "swap": [5, 4] },
+  "python": { "from": { "https://www.python.org/ftp/python/3.13.1/Python-3.13.1.tar.xz": "9cf9427bee9e2242e3877dd0f6b641c1853ca461f39d6503ce260a59c80bf0d9" },
+    "build": "cd Python-3.13.1 && ./configure --without-ensurepip --disable-test-modules && make python", "program": "Python-3.13.1/python", "in": "Python-3.13.1", "with": ["-I", "-S"], "learn": ["Lib/this.py", "Lib/colorsys.py", "Lib/dis.py"], "swap": [5, 4] }
+}

@@ -23,3 +23,15 @@ jobs:
       - run: npm ci
       - run: sh test/all.sh
         env: { LINES_MAX: 60 }
+  factory:
+    strategy: { fail-fast: false, matrix: { language: [lua, wren, quickjs, python] } }
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: sudo apt-get update -q && sudo apt-get install -yq clang-18 lld-18 llvm-18 libreadline-dev
+      - run: cargo build --release -p midair-read
+        working-directory: rust
+      - run: node factory/build.js ${{ matrix.language }}
+      - run: git diff --stat; cat factory/packs/${{ matrix.language }}.json | head -20
