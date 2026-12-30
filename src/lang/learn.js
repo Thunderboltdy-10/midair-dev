@@ -73,7 +73,7 @@ export function outcome(term, rules = {}) {
   const lines = log.map(row), env = {}; for (const [k, v] of m.top.vars) if (k.length === 1 && !/[pfgeCX]/.test(k) || /^q[0-8]$/.test(k)) env[k] = look(v); return { log: lines, env };
 }
 /** A call that only fails once somebody waits for it has failed. */
-const done = (w) => { const go = (w) => (w === null || typeof w !== 'object' ? w : Array.isArray(w) ? w.map(go) : w['#'] === 'other' && w.like ? go(w.like) : w), l = (x) => (x?.[0]?.['#'] === 'failed' ? null : go(x)); return { ...w, ...(w.does ? { does: w.does.map(l) } : {}), ...(w.has ? { has: Object.fromEntries(Object.entries(w.has).map(([k, x]) => [k, x.map(l)])) } : {}) }; };
+const done = (w) => { const go = (w) => (w === null || typeof w !== 'object' ? w : Array.isArray(w) ? w.map(go) : w['#'] === 'other' && w.like ? go(w.like) : w), l = (x) => (x?.[0]?.['#'] === 'failed' ? null : go(x)); return { ...w, ...(Array.isArray(w.does) ? { does: w.does.map(l) } : {}), ...(w.has ? { has: Object.fromEntries(Object.entries(w.has).map(([k, x]) => [k, x.map(l)])) } : {}) }; };
 /** Did the term do what the real thing did? 1 yes, 0 cannot say, -1 no, -0.5 it is more forgiving than the language. */
 export function judge(o, got) {
   if (got.err === 'X') return o.threw !== undefined ? (same(o.threw, got.thrown) ? 1 : o.threw?.['#'] ? 0.4 : -1) : o.odd !== undefined ? 0 : -1; if (got.vague ??= /"#":"later"/.test(JSON.stringify(got.env ?? 0))) return 0; let r = 1;

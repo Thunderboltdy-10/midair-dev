@@ -65,10 +65,10 @@ export class TypeTable {
       if (ts.isPropertyAccessExpression(n.parent) && n.parent.name === n || ts.isPropertyAssignment(n.parent) && n.parent.name === n) return;
       const p = o.parent, decl = ts.isIdentifier(o) && p.name === o && (ts.isVariableDeclaration(p) || ts.isParameter(p) || ts.isBindingElement(p));
       if (decl) { const l = this.flow.home(p); if (l && !(l.state && ts.isVariableDeclaration(p) && this.ad.isValue(p))) r.vars.push([a, { id: l.state ?? `${l.scope}.${l.name}`, at: l, T: this.type(this.flow.type(o)) }]); }
-      if (!ts.isExpression(o) && !ts.isBindingName(o) && !ts.isJsxAttributes(o)) return; back.set(a + ':' + b, o);
-      if (ts.isCallExpression(o)) { const f = this.flow.callee(o), k = f && this.ad.fns.get(f)?.key; if (k) r.calls.push([a, b, k]); }
+      if (!ts.isExpression(o) && !ts.isBindingName(o) && !ts.isJsxAttributes(o)) return; back.set(a + ':' + b, o); let inner = o; while (cast(inner)) inner = inner.expression; // `load() as Item` is the call as far as the text without types goes
+      if (ts.isCallExpression(inner)) { const f = this.flow.callee(inner), k = f && this.ad.fns.get(f)?.key; if (k) r.calls.push([a, b, k]); }
       const en = ts.isPropertyAccessExpression(o) || ts.isElementAccessExpression(o) ? this.c.getSymbolAtLocation(ts.isPropertyAccessExpression(o) ? o.name : o.argumentExpression) : null, is = en?.flags & ts.SymbolFlags.EnumMember ? this.c.getConstantValue(en.valueDeclaration) : undefined, t = is === undefined ? this.type(this.meant(o)) : this.fixed(o, is); if (t !== null) r.at.push([a, b, t]);
-      const s = t !== null && !this.kinds[t].k && this.source(o); if (s) r.from.push([a, b, s]);
+      const s = t !== null && !this.kinds[t].k && this.source(inner); if (s) r.from.push([a, b, s]);
       for (const [way, l] of [['in', doors?.in], ['out', doors?.out]]) for (let y = o; l && y; y = cast(y.parent) && y.parent.expression === y ? y.parent : null) { const d = l.get(y); if (d) { r.doors.push([a, b, { id: d.id, way, type: d.type, m: d.m, ...(d.list ? { list: 1 } : {}) }]); break; } }
     };
     v(out); return { text, table: r };
