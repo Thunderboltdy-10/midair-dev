@@ -2,7 +2,8 @@ use midair_read::*;
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect(); let r = match a.iter().map(|s| s.as_str()).collect::<Vec<_>>().as_slice() {
         ["count", f] => load(f).map(count),
-        ["run", f, rest @ ..] => load(f).and_then(|m| { let args: Vec<std::ffi::CString> = std::iter::once(*f).chain(rest.iter().copied()).map(|s| std::ffi::CString::new(s).unwrap()).collect(); let mut p: Vec<u64> = args.iter().map(|s| s.as_ptr() as u64).collect(); p.push(0); let mut x = run::Machine::new(m)?; let r = x.call("main", vec![args.len() as u64, p.as_ptr() as u64]); if std::env::var("STEPS").is_ok() { eprintln!("{} steps", x.steps); } r.map(|c| std::process::exit(c as i32)) }),
+        ["run", f, ..] => load(f).and_then(|m| { let mut x = run::Machine::new(m)?; let r = x.main(&a.iter().skip(1).map(|s| s.as_str()).collect::<Vec<_>>()); if std::env::var("STEPS").is_ok() { eprintln!("{} steps", x.steps); } r.map(|c| std::process::exit(c as i32)) }),
+        ["find", f, ..] => load(f).and_then(|m| find::show(m, &a.iter().skip(1).map(|s| s.as_str()).collect::<Vec<_>>())),
         _ => Err("midair-read count|run <program.ll> …".into()),
     }; if let Err(e) = r { eprintln!("{e}"); std::process::exit(1); }
 }

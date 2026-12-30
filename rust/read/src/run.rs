@@ -65,8 +65,36 @@ unsafe fn midair_native(_: u64, _: *const u64, _: *const u64, _: *const u64, _: 
 unsafe fn load(t: &Ty, p: u64) -> V { match t.parts() { Some(n) => Val::A(Rc::new((0..n).map(|i| load(&t.part(i), p + t.offset(i))).collect())), None => Val::S(match t { Ty::Int(b) if *b <= 8 => *(p as *const u8) as u128 & mask(*b), Ty::Int(b) if *b <= 16 => (p as *const u16).read_unaligned() as u128, Ty::Int(b) if *b <= 32 => (p as *const u32).read_unaligned() as u128 & mask(*b), Ty::F32 => (p as *const u32).read_unaligned() as u128, Ty::Ptr | Ty::F64 => (p as *const u64).read_unaligned() as u128, Ty::Int(b) if *b <= 64 => (p as *const u64).read_unaligned() as u128 & mask(*b), _ => { let mut b = [0u8; 16]; let n = ((t.bits() + 7) / 8) as usize; std::ptr::copy_nonoverlapping(p as *const u8, b.as_mut_ptr(), n); u128::from_le_bytes(b) } }) } }
 unsafe fn store(t: &Ty, v: &V, p: u64) { match t.parts() { Some(n) => for i in 0..n { store(&t.part(i), v.part(i), p + t.offset(i)); }, None => { let v = v.s(); match (t.bits() + 7) / 8 { 1 => *(p as *mut u8) = v as u8, 2 => (p as *mut u16).write_unaligned(v as u16), 4 => (p as *mut u32).write_unaligned(v as u32), 8 => (p as *mut u64).write_unaligned(v as u64), n => std::ptr::copy_nonoverlapping(v.to_le_bytes().as_ptr(), p as *mut u8, n as usize) } } } }
 
-struct Frame { fun: usize, block: usize, line: usize, regs: Vec<V>, sp: u64, more: Vec<(Ty, V)>, to: Option<u32> }
-pub struct Machine { m: Module, pool: Vec<V>, code: u64, own: Vec<String>, frames: Vec<Frame>, sp: u64, jumps: Vec<(usize, usize, usize, Option<u32>)>, pub steps: u64, blocks: HashMap<(String, String), u64>, targets: Vec<(usize, usize)>, home: Vec<u64> }
+/// Where a value came from. Marks travel with values while a program is watched: through registers, memory, calls and calculations.
+#[derive(Clone, Debug)]
+pub enum From {
+    /// Read from memory: `off` bytes behind the value with the mark `base`. `was` is the mark it had when it was written there.
+    Read { base: u32, off: i64, was: u32, value: u64, step: u64, depth: u32, by: Place },
+    /// Handed out by the system, or room on the stack.
+    New { value: u64, step: u64 }, Many(Vec<u32>),
+    /// The same thing without, or with, what is kept in its spare bits.
+    Same { of: u32, value: u64 },
+}
+/// A step of a program: function, block, line.
+pub type Place = (u32, u32, u32);
+/// What a program did, for finding out how it works (find.rs).
+#[derive(Default)]
+pub struct Trace {
+    pub from: Vec<From>, pub mem: HashMap<u64, (u64, u32)>,
+    /// Where one of many ways was chosen, and how often which one was.
+    pub forks: HashMap<(u32, u32), HashMap<u32, u64>>,
+    /// The steps that read the next instruction of a program, and every time one did: when, how deep, the mark of its address, how far behind it.
+    pub fetch: std::collections::HashSet<Place>, pub fetched: Vec<(u64, u32, u32, i64)>, pub entered: Vec<(u64, u32, u32)>,
+}
+impl Trace {
+    fn put(&mut self, f: From) -> u32 { if self.from.is_empty() { self.from.push(From::New { value: 0, step: 0 }); } self.from.push(f); self.from.len() as u32 - 1 }
+    pub fn value(&self, n: u32) -> u64 { match self.from.get(n as usize) { Some(From::Read { value, .. } | From::New { value, .. } | From::Same { value, .. }) => *value, _ => 0 } }
+    fn mem_copy(&mut self, from: u64, to: u64, n: u64) { let l: Vec<_> = (0..n / 8).map(|i| self.mem.get(&(from + i * 8)).copied()).collect(); for (i, x) in l.into_iter().enumerate() { let a = to + i as u64 * 8; match x { Some(x) => { self.mem.insert(a, x); } None => { self.mem.remove(&a); } } } }
+    fn wrote(&mut self, t: &Ty, p: u64, v: &V, m: u32) { match t.parts() { Some(n) => { let l = if let Some(From::Many(l)) = self.from.get(m as usize) { l.clone() } else { vec![] }; for i in 0..n.min(64) { self.wrote(&t.part(i), p + t.offset(i), v.part(i), l.get(i).copied().unwrap_or(0)); } } None => { if t.size() == 8 && m != 0 { self.mem.insert(p, (v.s() as u64, m)); } else { self.mem.remove(&(p & !7)); } } } }
+    fn read(&mut self, t: &Ty, p: u64, v: &V, base: u32, step: u64, depth: u32, by: Place) -> u32 { match t.parts() { Some(n) => { let l = (0..n.min(64)).map(|i| self.read(&t.part(i), p + t.offset(i), v.part(i), base, step, depth, by)).collect(); self.put(From::Many(l)) } None => { if t.size() != 8 { return 0; } let value = v.s() as u64; let was = match self.mem.get(&p) { Some((x, m)) if *x == value => *m, _ => 0 }; let off = p.wrapping_sub(self.value(base)) as i64; self.put(From::Read { base, off, was, value, step, depth, by }) } } }
+}
+struct Frame { marks: Vec<u32>, fun: usize, block: usize, line: usize, regs: Vec<V>, sp: u64, more: Vec<(Ty, V)>, to: Option<u32> }
+pub struct Machine { pub m: Module, pub trace: Option<Box<Trace>>, realloc: u64, pool: Vec<V>, code: u64, own: Vec<String>, frames: Vec<Frame>, sp: u64, jumps: Vec<(usize, usize, usize, Option<u32>)>, pub steps: u64, blocks: HashMap<(String, String), u64>, targets: Vec<(usize, usize)>, home: Vec<u64> }
 const FN: u64 = 16;
 pub type R<X> = Result<X, String>;
 impl Machine {
@@ -74,13 +102,14 @@ impl Machine {
         unsafe {
             let zone = |n: usize, p| mmap(std::ptr::null_mut(), n, p, 0x4022, -1, 0) as u64; // private, without reserving
             for l in ["libm.so.6", "libreadline.so.8", "libdl.so.2"] { let c = std::ffi::CString::new(l).unwrap(); dlopen(c.as_ptr() as _, 0x101); }
-            let own: Vec<String> = m.outside.keys().filter(|n| n.starts_with("llvm.") || n.contains("setjmp") || n.contains("longjmp")).cloned().collect();
+            let mut own: Vec<String> = m.outside.keys().filter(|n| n.starts_with("llvm.") || n.contains("setjmp") || n.contains("longjmp")).cloned().collect();
+            for f in &mut m.funs { for b in &mut f.blocks { for l in &mut b.lines { if let I::Call(_, Op::K(k), _) = &l.i { if let K::Sym(s) = &**k { if s.starts_with("asm:") && !own.contains(s) { own.push(s.clone()); } } } } } }
             let mut targets = vec![]; let mut blocks = HashMap::new(); let code = zone(1 << 26, 7); let mut next = code + (m.funs.len() + own.len()) as u64 * FN;
             for (i, f) in m.funs.iter().enumerate() { for (k, b) in f.blocks.iter().enumerate() { blocks.insert((f.name.clone(), b.name.clone()), next); targets.push((i, k)); next += 1; } } assert!(next < code + (1 << 26));
             let home: Vec<u64> = m.globals.iter().map(|g| if g.init.is_some() { let a = g.align.max(16) as usize; std::alloc::alloc_zeroed(std::alloc::Layout::from_size_align(g.ty.size().max(1) as usize, a).unwrap()) as u64 } else { let c = std::ffi::CString::new(g.name.as_str()).unwrap(); dlsym(std::ptr::null_mut(), c.as_ptr() as _) as u64 }).collect();
             #[cfg(all(target_arch = "x86_64", unix))] for i in 0..m.funs.len() as u64 { let a = code + i * FN; let slot = code + (1 << 26) - 8; let mut b = vec![0x41, 0xBB]; b.extend((i as u32).to_le_bytes()); b.extend([0xFF, 0x25]); b.extend(((slot - (a + 12)) as i32).to_le_bytes()); std::ptr::copy_nonoverlapping(b.as_ptr(), a as *mut u8, 12); *(slot as *mut u64) = midair_enter as *const () as u64; }
             let size = 1usize << 28; let sp = zone(size, 3) + size as u64;
-            let mut me = Machine { m: Module::default(), pool: vec![], code, own, frames: vec![], sp, jumps: vec![], steps: 0, blocks, targets, home }; std::mem::swap(&mut me.m, &mut m);
+            let realloc = dlsym(std::ptr::null_mut(), b"realloc\0".as_ptr()) as u64; let mut me = Machine { m: Module::default(), trace: None, realloc, pool: vec![], code, own, frames: vec![], sp, jumps: vec![], steps: 0, blocks, targets, home }; std::mem::swap(&mut me.m, &mut m);
             for i in 0..me.m.globals.len() { if let Some(k) = me.m.globals[i].init.clone() { let t = me.m.globals[i].ty.clone(); let v = me.k(&t, &k)?; store(&t, &v, me.home[i]); } }
             let mut funs = std::mem::take(&mut me.m.funs); me.m.funs = vec![]; let names: HashMap<String, usize> = me.m.of.clone(); let _ = names;
             let mut bad = None; for f in &mut funs { for b in &mut f.blocks { let mut fix = |t: &Ty, o: &mut Op| if let Op::K(k) = o { match me.k(t, k) { Ok(v) => { me.pool.push(v); *o = Op::C(me.pool.len() as u32 - 1); } Err(e) => bad = Some(e) } }; for (_, t, l) in &mut b.phis { for (o, _) in l { fix(t, o); } } for l in &mut b.lines { l.i.each(&mut fix); } if let Some(e) = &mut b.end { e.each(&mut fix); } } }
@@ -100,20 +129,30 @@ impl Machine {
         })
     }
     #[inline] fn get(&self, o: &Op) -> V { match o { Op::R(r) => self.frames.last().unwrap().regs[*r as usize].clone(), Op::C(c) => self.pool[*c as usize].clone(), Op::K(_) => unreachable!() } }
+    #[inline] fn mark(&self, o: &Op) -> u32 { match o { Op::R(r) => self.frames.last().unwrap().marks.get(*r as usize).copied().unwrap_or(0), _ => 0 } }
+    #[inline] fn note(&mut self, to: Option<u32>, m: u32) { if let Some(r) = to { if let Some(x) = self.frames.last_mut().unwrap().marks.get_mut(r as usize) { *x = m; } } }
+    /// The mark of what a calculation gives: moving a pointer, or hiding something in its spare bits, does not change where it came from.
+    fn marked(&mut self, i: &I) -> u32 { match i { I::At(b, ..) => self.mark(b), I::Cast(_, _, a, _) | I::Copy(_, a) => self.mark(a), I::Bin(_, _, a, b) => { let m = self.mark(a); if m != 0 { m } else { self.mark(b) } } I::Pick(_, c, a, b, false) => if self.get(c).s() & 1 == 1 { self.mark(a) } else { self.mark(b) },
+        I::Take(_, a, l) => { let mut m = self.mark(a); let tr = self.trace.as_ref().unwrap(); for i in l { m = match tr.from.get(m as usize) { Some(From::Many(l)) => l.get(*i).copied().unwrap_or(0), _ => 0 }; } m }
+        I::Put(_, a, _, b, l) if l.len() == 1 => { let (m, n) = (self.mark(a), self.mark(b)); let tr = self.trace.as_mut().unwrap(); let mut v = match tr.from.get(m as usize) { Some(From::Many(l)) => l.clone(), _ => vec![] }; if v.len() <= l[0] { v.resize(l[0] + 1, 0); } v[l[0]] = n; tr.put(From::Many(v)) } _ => 0 } }
     fn set(&mut self, to: Option<u32>, v: V) { if let Some(r) = to { self.frames.last_mut().unwrap().regs[r as usize] = v; } }
-    fn go(&mut self, b: u32) { let fr = self.frames.last().unwrap(); let (f, from) = (&self.m.funs[fr.fun], fr.block as u32); let l: Vec<(u32, V)> = f.blocks[b as usize].phis.iter().map(|(r, _, l)| (*r, self.get(&l.iter().find(|x| x.1 == from).unwrap().0))).collect(); let fr = self.frames.last_mut().unwrap(); for (r, v) in l { fr.regs[r as usize] = v; } fr.block = b as usize; fr.line = 0; }
+    fn go(&mut self, b: u32) { let fr = self.frames.last().unwrap(); let (f, from) = (&self.m.funs[fr.fun], fr.block as u32); let l: Vec<(u32, V)> = f.blocks[b as usize].phis.iter().map(|(r, _, l)| (*r, self.get(&l.iter().find(|x| x.1 == from).unwrap().0))).collect(); let ms: Vec<(u32, u32)> = if self.trace.is_some() { f.blocks[b as usize].phis.iter().map(|(r, _, l)| (*r, self.mark(&l.iter().find(|x| x.1 == from).unwrap().0))).collect() } else { vec![] }; let fr = self.frames.last_mut().unwrap(); for (r, m) in ms { fr.marks[r as usize] = m; } for (r, v) in l { fr.regs[r as usize] = v; } fr.block = b as usize; fr.line = 0; }
     fn room(&mut self, n: u64, a: u64) -> u64 { self.sp = (self.sp - n) & !(a.max(16) - 1); self.sp }
-    fn enter(&mut self, i: usize, args: Vec<(Ty, V)>, to: Option<u32>) -> R<()> {
+    fn enter(&mut self, i: usize, args: Vec<(Ty, V)>, given: &[u32], to: Option<u32>) -> R<()> {
         let f = &self.m.funs[i]; let sp = self.sp; let mut regs = vec![Val::S(0); f.regs as usize]; let n = f.params.len(); let by: Vec<Option<Ty>> = f.params.iter().map(|p| p.2.clone()).collect(); let rs: Vec<u32> = f.params.iter().map(|p| p.1).collect(); if self.frames.len() > 150_000 { return Err("too deep".into()); }
         let mut more = vec![]; for (k, (t, v)) in args.into_iter().enumerate() { if k < n { let v = if let Some(t) = &by[k] { let p = self.room(t.size(), t.align()); unsafe { std::ptr::copy_nonoverlapping(v.s() as u64 as *const u8, p as *mut u8, t.size() as usize); } Val::S(p as u128) } else { v }; regs[rs[k] as usize] = v; } else { more.push((t, v)); } }
-        self.frames.push(Frame { fun: i, block: 0, line: 0, regs, sp, more, to }); Ok(())
+        let mut marks = vec![]; if self.trace.is_some() { marks = vec![0; regs.len()]; for (k, r) in rs.iter().enumerate() { marks[*r as usize] = if by[k].is_some() { 0 } else { given.get(k).copied().unwrap_or(0) }; } let at = (self.steps, self.frames.len() as u32, i as u32); self.trace.as_mut().unwrap().entered.push(at); }
+        self.frames.push(Frame { marks, fun: i, block: 0, line: 0, regs, sp, more, to }); Ok(())
     }
+    /// Whether this is inside the data the program came with.
+    pub fn fixed(&self, a: u64) -> bool { self.m.globals.iter().zip(&self.home).any(|(g, h)| a >= *h && a < h + g.ty.size()) }
+    pub fn main(&mut self, args: &[&str]) -> R<u64> { let args: Vec<std::ffi::CString> = args.iter().map(|s| std::ffi::CString::new(*s).unwrap()).collect(); let n = args.len() as u64; let mut p: Vec<u64> = args.into_iter().map(|s| s.into_raw() as u64).collect(); p.push(0); self.call("main", vec![n, Box::leak(p.into_boxed_slice()).as_ptr() as u64]) }
     /// Starts a function and stays with it until it is done.
     pub fn call(&mut self, name: &str, args: Vec<u64>) -> R<u64> {
         let i = *self.m.of.get(name).ok_or(format!("no function {name}"))?; let a = self.m.funs[i].params.iter().map(|p| p.0.clone()).zip(args.into_iter().map(|a| Val::S(a as u128))).collect(); unsafe { ME = self; } self.within(i, a).map(|v| v.s() as u64)
     }
     fn within(&mut self, i: usize, a: Vec<(Ty, V)>) -> R<V> {
-        let base = self.frames.len(); self.enter(i, a, None)?; let mut last = Val::S(0);
+        let base = self.frames.len(); self.enter(i, a, &[], None)?; let mut last = Val::S(0);
         while self.frames.len() > base { if let Some(v) = self.step(base).map_err(|e| format!("{e}\n  in {}", self.whereabouts()))? { last = v; } } Ok(last)
     }
     pub fn whereabouts(&self) -> String { self.frames.iter().rev().take(12).map(|f| format!("{}:{}", self.m.funs[f.fun].name, self.m.funs[f.fun].blocks[f.block].name)).collect::<Vec<_>>().join(" < ") }
@@ -121,29 +160,32 @@ impl Machine {
         let fr = self.frames.last_mut().unwrap(); let (fi, bi, li) = (fr.fun, fr.block, fr.line); fr.line += 1; self.steps += 1; let m: *const Module = &self.m; let b = unsafe { &(&(*m).funs)[fi].blocks[bi] }; // the program itself never changes while it runs
         if li < b.lines.len() {
             let l = &b.lines[li]; match &l.i {
-                I::Load(t, a) => { let p = self.get(a).s() as u64; if p < 4096 { return Err(format!("reads at {p}")); } let v = unsafe { load(t, p) }; self.set(l.to, v); }
-                I::Store(t, v, a) => { let p = self.get(a).s() as u64; if p < 4096 { return Err(format!("writes at {p}")); } let v = self.get(v); unsafe { store(t, &v, p) }; }
-                I::Room(n, a, _, c) => { let c = self.get(c).s() as u64; let p = self.room(n * c, *a); self.set(l.to, Val::S(p as u128)); }
-                I::Call(t, f, args) => { let f = self.get(f).s() as u64; let a: Vec<(Ty, V, Option<Ty>)> = args.iter().map(|(t, o, b)| (t.clone(), self.get(o), b.clone())).collect(); return self.invoke(t, f, a, l.to); }
+                I::Load(t, a) => { let p = self.get(a).s() as u64; if p < 4096 { return Err(format!("reads at {p}")); } let v = unsafe { load(t, p) }; if self.trace.is_some() { let (b, d, s) = (self.mark(a), self.frames.len() as u32, self.steps); let at = (fi as u32, bi as u32, li as u32); let tr = self.trace.as_mut().unwrap(); if tr.fetch.contains(&at) { let off = p.wrapping_sub(tr.value(b)) as i64; tr.fetched.push((s, d, b, off)); } let m = tr.read(t, p, &v, b, s, d, at); self.note(l.to, m); } self.set(l.to, v); }
+                I::Store(t, v, a) => { let p = self.get(a).s() as u64; if p < 4096 { return Err(format!("writes at {p}")); } let m = if self.trace.is_some() { self.mark(v) } else { 0 }; let v = self.get(v); if let Some(tr) = &mut self.trace { tr.wrote(t, p, &v, m); } unsafe { store(t, &v, p) }; }
+                I::Room(n, a, _, c) => { let c = self.get(c).s() as u64; let p = self.room(n * c, *a); self.fresh(l.to, p); self.set(l.to, Val::S(p as u128)); }
+                I::Call(t, f, args) => { let f = self.get(f).s() as u64; let a: Vec<(Ty, V, Option<Ty>)> = args.iter().map(|(t, o, b)| (t.clone(), self.get(o), b.clone())).collect(); let ms: Vec<u32> = if self.trace.is_some() { args.iter().map(|x| self.mark(&x.1)).collect() } else { vec![] }; return self.invoke(t, f, a, &ms, l.to); }
                 I::Rmw(o, t, a, v) => { let p = self.get(a).s() as u64; let old = unsafe { load(t, p) }; let (x, y) = (old.s(), self.get(v).s()); let n = match (o.as_str(), bin(o)) { ("xchg", _) => y, ("nand", _) => !(x & y) & mask(t.bits()), ("max", _) => if sx(x, t.bits()) > sx(y, t.bits()) { x } else { y }, ("min", _) => if sx(x, t.bits()) < sx(y, t.bits()) { x } else { y }, ("umax", _) => x.max(y), ("umin", _) => x.min(y), (_, Some(b)) => Real.bin(b, t, &x, &y), _ => return Err(format!("no rule for atomicrmw {o}")) }; unsafe { store(t, &Val::S(n), p) }; self.set(l.to, old); }
                 I::Swap(t, a, c, v) => { let p = self.get(a).s() as u64; let old = unsafe { load(t, p) }; let same = old.s() == self.get(c).s(); if same { let v = self.get(v); unsafe { store(t, &v, p) }; } self.set(l.to, Val::A(Rc::new(vec![old, Val::S(same as u128)]))); }
                 I::Nothing => {} I::Unknown(s) => return Err(format!("no rule for {s}")),
-                i => { let v = { let me: &Machine = self; rules::pure(&mut Real, i, &|o| me.get(o)) }.unwrap(); self.set(l.to, v); }
+                i => { let v = { let me: &Machine = self; rules::pure(&mut Real, i, &|o| me.get(o)) }.unwrap(); if self.trace.is_some() { let mut m = self.marked(i); if m != 0 && matches!(i, I::Bin(Bin::And | Bin::Or | Bin::Xor | Bin::Shl | Bin::LShr | Bin::AShr, ..)) { m = self.trace.as_mut().unwrap().put(From::Same { of: m, value: v.s() as u64 }); } self.note(l.to, m); } self.set(l.to, v); }
             }
             return Ok(None);
         }
         match b.end.as_ref().ok_or("a block without an end")? {
-            End::Go(b) | End::Try(b, _) => self.go(*b), End::If(c, x, y) => { let c = self.get(c).s() & 1 == 1; self.go(if c { *x } else { *y }); } End::Switch(_, v, d, l) => { let v = self.get(v).s(); let b = l.iter().find(|x| x.0 == v).map(|x| x.1).unwrap_or(*d); self.go(b); }
-            End::Jump(v, _) => { let a = self.get(v).s() as u64; let first = self.code + (self.funs() + self.own.len()) as u64 * FN; let (_, b) = self.targets[(a - first) as usize]; self.go(b as u32); }
-            End::Ret(v) => { let v = v.as_ref().map(|(_, v)| self.get(v)); let f = self.frames.pop().unwrap(); self.sp = f.sp; let v = v.unwrap_or(Val::S(0)); if self.frames.len() > base { self.set(f.to, v); return Ok(None); } return Ok(Some(v)); }
+            End::Go(b) | End::Try(b, _) => self.go(*b), End::If(c, x, y) => { let c = self.get(c).s() & 1 == 1; self.go(if c { *x } else { *y }); } End::Switch(_, v, d, l) => { let v = self.get(v).s(); let b = l.iter().find(|x| x.0 == v).map(|x| x.1).unwrap_or(*d); if l.len() > 20 { self.fork(fi, bi, b); } self.go(b); }
+            End::Jump(v, _) => { let a = self.get(v).s() as u64; let first = self.code + (self.funs() + self.own.len()) as u64 * FN; let (_, b) = self.targets[(a - first) as usize]; self.fork(fi, bi, b as u32); self.go(b as u32); }
+            End::Ret(v) => { let m = match v { Some((_, o)) if self.trace.is_some() => self.mark(o), _ => 0 }; let v = v.as_ref().map(|(_, v)| self.get(v)); let f = self.frames.pop().unwrap(); self.sp = f.sp; let v = v.unwrap_or(Val::S(0)); if self.frames.len() > base { self.note(f.to, m); self.set(f.to, v); return Ok(None); } return Ok(Some(v)); }
             End::Never => return Err("reached what can never be reached".into()), End::Unknown(s) => return Err(format!("no rule for {s}")),
         } Ok(None)
     }
-    fn invoke(&mut self, t: &Ty, f: u64, a: Vec<(Ty, V, Option<Ty>)>, to: Option<u32>) -> R<Option<V>> {
-        let k = f.wrapping_sub(self.code) / FN; let n = self.funs() as u64; if f >= self.code && k < n { self.enter(k as usize, a.into_iter().map(|(t, v, _)| (t, v)).collect(), to)?; return Ok(None); }
+    fn fresh(&mut self, to: Option<u32>, value: u64) { let step = self.steps; if let Some(tr) = &mut self.trace { let m = tr.put(From::New { value, step }); self.note(to, m); } }
+    fn fork(&mut self, f: usize, b: usize, to: u32) { if let Some(tr) = &mut self.trace { *tr.forks.entry((f as u32, b as u32)).or_default().entry(to).or_default() += 1; } }
+    fn invoke(&mut self, t: &Ty, f: u64, a: Vec<(Ty, V, Option<Ty>)>, marks: &[u32], to: Option<u32>) -> R<Option<V>> {
+        let k = f.wrapping_sub(self.code) / FN; let n = self.funs() as u64; if f >= self.code && k < n { self.enter(k as usize, a.into_iter().map(|(t, v, _)| (t, v)).collect(), marks, to)?; return Ok(None); }
         if f >= self.code && k < n + self.own.len() as u64 { let name = self.own[(k - n) as usize].clone(); let s = |i: usize| a[i].1.s() as u64; let is = |x: &str| name.strip_prefix("llvm.").is_some_and(|r| r == x || r.starts_with(x) && r.as_bytes()[x.len()] == b'.');
             unsafe {
-                if is("memcpy") || is("memmove") { std::ptr::copy(s(1) as *const u8, s(0) as *mut u8, s(2) as usize); return Ok(None); } if is("memset") { std::ptr::write_bytes(s(0) as *mut u8, s(1) as u8, s(2) as usize); return Ok(None); }
+                if is("memcpy") || is("memmove") { std::ptr::copy(s(1) as *const u8, s(0) as *mut u8, s(2) as usize); if let Some(tr) = &mut self.trace { tr.mem_copy(s(1), s(0), s(2)); } return Ok(None); } if is("memset") { std::ptr::write_bytes(s(0) as *mut u8, s(1) as u8, s(2) as usize); return Ok(None); }
+                match name.as_str() { "asm:movq %fs:$1, $0" => { let v: u64; #[cfg(target_arch = "x86_64")] std::arch::asm!("mov {}, fs:[{}]", out(reg) v, in(reg) s(0)); #[cfg(not(target_arch = "x86_64"))] { v = 0; } self.set(to, Val::S(v as u128)); return Ok(None); } "asm:fnstcw $0" => { *(s(0) as *mut u16) = 0x37f; return Ok(None); } "asm:fldcw $0" => return Ok(None), _ => {} }
                 if name.contains("longjmp") { let tok = *(s(0) as *const u64) as usize; let v = (s(1) as u32).max(1); let (depth, b, l, r) = *self.jumps.get(tok).ok_or("jumps to where nothing was marked")?; if depth > self.frames.len() { return Err("jumps to a call that is over".into()); } while self.frames.len() > depth { self.sp = self.frames.pop().unwrap().sp; } let fr = self.frames.last_mut().unwrap(); fr.block = b; fr.line = l; self.set(r, Val::S(v as u128)); return Ok(None); }
                 if name.contains("setjmp") { let fr = self.frames.last().unwrap(); let j = (self.frames.len(), fr.block, fr.line, to); let i = self.jumps.iter().position(|x| x.0 >= self.frames.len()).unwrap_or(self.jumps.len()); self.jumps.truncate(i.max(self.jumps.iter().rposition(|x| x.0 < self.frames.len()).map_or(0, |x| x + 1))); self.jumps.push(j); *(s(0) as *mut u64) = self.jumps.len() as u64 - 1; self.set(to, Val::S(0)); return Ok(None); }
                 if is("va_start") { let more = std::mem::take(&mut self.frames.last_mut().unwrap().more); let mut n = 0u64; let mut at = vec![]; for (t, _) in &more { if *t == Ty::X80 { n = (n + 15) & !15; } at.push(n); n += if t.bits() > 64 { 16 } else { 8 }; } let p = self.room(n + 16, 16); for ((t, v), o) in more.iter().zip(at) { store(t, v, p + o); } self.frames.last_mut().unwrap().more = more; let l = s(0); *(l as *mut u32) = 48; *((l + 4) as *mut u32) = 176; *((l + 8) as *mut u64) = p; *((l + 16) as *mut u64) = 0; return Ok(None); }
@@ -155,7 +197,8 @@ impl Machine {
         // Something of the system: hand it over the way a compiler would.
         let (mut ints, mut fl, mut st, mut ni, mut nf) = ([0u64; 6], [0u64; 8], vec![], 0, 0);
         for (t, v, by) in &a { if let Some(b) = by { let n = (b.size() + 7) / 8; for i in 0..n { st.push(unsafe { *((v.s() as u64 + i * 8) as *const u64) }); } continue; } let v = v.s(); if matches!(t, Ty::F64 | Ty::F32) { if nf < 8 { fl[nf] = v as u64; nf += 1; continue; } } else if t.bits() <= 64 { if ni < 6 { ints[ni] = v as u64; ni += 1; continue; } } else if *t == Ty::X80 && st.len() % 2 == 1 { st.push(0); } st.push(v as u64); if t.bits() > 64 { st.push((v >> 64) as u64); } }
-        let mut out = [0u64; 4]; unsafe { midair_native(f, ints.as_ptr(), fl.as_ptr(), st.as_ptr(), st.len(), out.as_mut_ptr()); }
+        let mut out = [0u64; 4]; let size = if f == self.realloc && self.trace.is_some() && ints[0] != 0 { unsafe { *((ints[0] - 8) as *const u64) & !7 } } else { 0 }; unsafe { midair_native(f, ints.as_ptr(), fl.as_ptr(), st.as_ptr(), st.len(), out.as_mut_ptr()); }
+        if size != 0 && out[0] != 0 && out[0] != ints[0] { self.trace.as_mut().unwrap().mem_copy(ints[0], out[0], size.min(ints[1])); } if *t == Ty::Ptr { self.fresh(to, out[0]); }
         let one = |t: &Ty, i: &mut usize, k: &mut usize| -> R<V> { Ok(Val::S(if t.float() { if *t == Ty::X80 { return Err("no rule for what comes back in x87".into()); } *k += 1; out[1 + *k] as u128 } else { *i += 1; out[*i - 1] as u128 } & mask(t.bits()))) }; let (mut i, mut k2) = (0, 0);
         let v = if *t == Ty::Void { Val::S(0) } else if let Some(n) = t.parts() { Val::A(Rc::new((0..n).map(|x| one(&t.part(x), &mut i, &mut k2)).collect::<R<Vec<_>>>()?)) } else { one(t, &mut i, &mut k2)? }; self.set(to, v); Ok(None)
     }

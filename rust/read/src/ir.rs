@@ -50,6 +50,7 @@ pub struct Fun { pub name: String, pub ret: Ty, pub params: Vec<(Ty, u32, Option
 #[derive(Clone, Debug)]
 pub struct Global { pub name: String, pub ty: Ty, pub init: Option<K>, pub align: u64, pub constant: bool, pub dbg: u32 }
 #[derive(Default)]
+#[derive(Clone)]
 pub struct Module { pub types: HashMap<String, Ty>, pub globals: Vec<Global>, pub funs: Vec<Fun>, pub outside: HashMap<String, (Ty, bool)>, pub alias: Vec<(String, K)>, pub meta: HashMap<u32, String>, pub of: HashMap<String, usize>, pub gof: HashMap<String, usize> }
 
 pub struct P<'a> { pub s: &'a [u8], pub i: usize, named: &'a HashMap<String, Ty> }
@@ -130,11 +131,13 @@ fn words(p: &mut P, named: &HashMap<String, Ty>) -> R<Option<Ty>> {
         if w == "align" { p.word(); continue; }
         if p.i < p.s.len() && p.s[p.i] == b'(' { if w == "byval" || w == "byref" && false { p.i += 1; by = Some(p.ty()?); p.must(b')')?; } else { p.round(); } } let _ = named; }
 }
+/// What programs write down for the processor itself. There is no other way to say these, so they need a rule each: per processor, never per language.
+const PROCESSOR: &[&str] = &["pause", "yield", "movq %fs:$1, $0", "fnstcw $0", "fldcw $0"];
 fn call(p: &mut P, n: &mut Names, named: &HashMap<String, Ty>) -> R<I> {
     p.flags(); words(p, named)?; p.flags(); words(p, named)?; let ret = p.ty()?; // `void (ptr, ...)` gives the whole type of the function; only what it returns matters here
     let ret = if ret == T::Opaque { let e = p.i; p.i = 0; let s = std::str::from_utf8(p.s).unwrap(); let at = s.find("call ").or(s.find("invoke ")).unwrap(); p.i = at; p.word(); p.flags(); words(p, named)?; p.flags(); words(p, named)?; let r = first(p)?; p.i = e; r } else { ret };
-    if p.see("asm") { let e = p.s.len(); let w = String::from_utf8_lossy(&p.s[p.i..e.min(p.i + 200)]).to_string(); let q: Vec<&str> = w.split('"').collect(); if matches!(q.get(1), Some(&"") | Some(&"pause") | Some(&"yield")) { return Ok(I::Nothing); } return Ok(I::Unknown(format!("asm {}", w.trim()))); }
-    let f = op(p, &T::Ptr, n)?; p.must(b'(')?; let mut args = vec![]; if !p.eat(b')') { loop { if p.see("metadata") { p.ws(); let mut d = 0; while p.i < p.s.len() { match p.s[p.i] { b'(' => d += 1, b')' if d > 0 => d -= 1, b')' | b',' if d == 0 => break, _ => {} } p.i += 1; } } else { let t = p.ty()?; let by = words(p, named)?; let o = op(p, &t, n)?; args.push((t, o, by)); } if p.eat(b')') { break; } p.must(b',')?; } }
+    let f = if p.see("asm") { p.flags(); while p.peek() != b'"' { if p.word().is_empty() { return Err(format!("asm: {}", p.rest())); } } let w = p.name(); p.must(b',')?; p.ws(); p.name(); if !w.is_empty() && !PROCESSOR.contains(&w.as_str()) { return Ok(I::Unknown(format!("asm {w}"))); } Op::K(Rc::new(K::Sym(format!("asm:{w}")))) } else { op(p, &T::Ptr, n)? }; p.must(b'(')?; let mut args = vec![]; if !p.eat(b')') { loop { if p.see("metadata") { p.ws(); let mut d = 0; while p.i < p.s.len() { match p.s[p.i] { b'(' => d += 1, b')' if d > 0 => d -= 1, b')' | b',' if d == 0 => break, _ => {} } p.i += 1; } } else { let t = p.ty()?; let by = words(p, named)?; let o = op(p, &t, n)?; args.push((t, o, by)); } if p.eat(b')') { break; } p.must(b',')?; } }
+    if let Op::K(k) = &f { if let K::Sym(s) = &**k { if matches!(s.as_str(), "asm:" | "asm:pause" | "asm:yield") { return Ok(if ret == T::Void || args.is_empty() { I::Nothing } else { I::Copy(ret, args.pop().unwrap().1) }); } } }
     Ok(I::Call(ret, f, args))
 }
 fn first(p: &mut P) -> R<Ty> { match p.peek() { b'%' | b'[' | b'{' | b'<' => { let s = p.i; let t = p.ty()?; if t == T::Opaque { p.i = s; if p.s[s] == b'%' { p.i += 1; let n = p.name(); return Ok(p.named.get(&n).cloned().unwrap_or(T::Opaque)); } } Ok(t) } _ => { let w = p.word(); let s = w.to_string(); let mut q = P::new(&s, p.named); q.ty() } } }
