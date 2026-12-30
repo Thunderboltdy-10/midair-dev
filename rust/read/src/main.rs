@@ -19,6 +19,6 @@ fn main() {
 fn with<'a>(f: &'a str, l: &[&'a str]) -> Vec<&'a str> { let own: &'a str = std::env::var("MIDAIR_AS").map_or(f, |s| s.leak()); std::iter::once(own).chain(l.iter().copied()).collect() }
 fn load(f: &str) -> Result<ir::Module, String> { ir::read(&std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?) }
 fn count(m: ir::Module) {
-    let mut n = 0; let mut odd = std::collections::BTreeMap::new(); for f in &m.funs { for b in &f.blocks { n += b.lines.len() + b.phis.len() + 1; for l in &b.lines { if let ir::I::Unknown(s) = &l.i { *odd.entry(s.clone()).or_insert(0) += 1; } } match &b.end { Some(ir::End::Unknown(s)) => *odd.entry(s.clone()).or_insert(0) += 1, None => *odd.entry("no end".into()).or_insert(0) += 1, _ => {} } } }
+    let mut n = 0; let mut odd = std::collections::BTreeMap::new(); for f in &m.funs { for b in &f.blocks { n += b.lines.len() + b.phis.len() + 1; for l in &b.lines { if let ir::I::Unknown(s, _) = &l.i { *odd.entry(s.clone()).or_insert(0) += 1; } } match &b.end { Some(ir::End::Unknown(s)) => *odd.entry(s.clone()).or_insert(0) += 1, None => *odd.entry("no end".into()).or_insert(0) += 1, _ => {} } } }
     println!("{} functions, {} globals, {n} steps, {} without a rule {odd:?}", m.funs.len(), m.globals.len(), odd.values().sum::<i32>());
 }

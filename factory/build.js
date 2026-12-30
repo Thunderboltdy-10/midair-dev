@@ -22,7 +22,7 @@ for (const name of names) try {
     const got = createHash('sha256').update(readFileSync(f)).digest('hex'); if (got !== sum) { rmSync(f); throw new Error(`${url} is not what it was: ${got}`); } run(`tar xf '${f}'`, dir);
   }
   const bin = join(dir, e.program), ll = join(dir, name + '.ll'); if (!existsSync(ll)) { run(e.build, dir); run(`llvm-dis-18 '${bin}.0.0.preopt.bc' -o '${ll}'`, dir); }
-  const size = run(`'${read}' count '${ll}'`, dir).trim(); console.log(`${name}: built (${took()}), ${size}`);
+  const size = run(`'${read}' count '${ll}'`, dir).trim(); console.log(`${name}: built (${took()}), ${size}`); if (e.only === 'proof') continue; // so far only its map is proven
   const cwd = join(dir, e.in), files = e.learn.flatMap(p => globSync(p, { cwd }).sort());
   const why = [], facts = (await many(files, cpus().length, async (f, i) => { const o = join(dir, `facts.${i}.json`); rmSync(o, { force: true }); const r = await start(['learn', ll, o, ...(e.with || []), f], cwd, bin); if (!r.ok && !existsSync(o)) why.push(`${f}: ${r.why} ${r.err.slice(-400)}`); return existsSync(o) ? { from: f, ...JSON.parse(readFileSync(o, 'utf8')) } : null; })).filter(Boolean);
   if (!facts.length) throw new Error('none of its programs taught anything\n' + why.slice(0, 3).join('\n'));

@@ -37,10 +37,10 @@ pub enum I {
     Take(Ty, Op, Vec<usize>), Put(Ty, Op, Ty, Op, Vec<usize>), TakeAt(Ty, Op, Ty, Op), PutAt(Ty, Op, Op, Ty, Op), Mix(Ty, Op, Op, Vec<u32>),
     Call(Ty, Op, Vec<(Ty, Op, Option<Ty>)>), Rmw(String, Ty, Op, Op), Swap(Ty, Op, Op, Op), Nothing,
     /// Something this reader has no rule for. It is counted, never skipped over.
-    Unknown(String),
+    Unknown(String, Vec<(Ty, Op)>),
 }
 #[derive(Clone, Debug)]
-pub enum End { Go(u32), If(Op, u32, u32), Switch(Ty, Op, u32, Vec<(u128, u32)>), Jump(Op, Vec<u32>), Ret(Option<(Ty, Op)>), Never, Try(u32, u32), Unknown(String) }
+pub enum End { Go(u32), If(Op, u32, u32), Switch(Ty, Op, u32, Vec<(u128, u32)>), Jump(Op, Vec<u32>), Ret(Option<(Ty, Op)>), Never, Try(u32, u32), /** Words for the processor itself went to one of these. */ Any(Vec<u32>), Unknown(String) }
 #[derive(Clone, Debug)]
 pub struct Line { pub to: Option<u32>, pub i: I, pub dbg: u32, /** Which field of which structure it touches, as the compiler noted it. */ pub field: u32, /** The structure that an address is worked out in. */ pub of: Option<Rc<str>>, /** Which line of the text it is. */ pub row: u32, /** Others may change what is there at any time, or wait for this. */ pub loose: bool }
 #[derive(Clone, Debug, Default)]
@@ -135,9 +135,9 @@ fn words(p: &mut P, named: &HashMap<String, Ty>) -> R<Option<Ty>> {
 const PROCESSOR: &[&str] = &["pause", "yield", "movq %fs:$1, $0", "fnstcw $0", "fldcw $0"];
 fn call(p: &mut P, n: &mut Names, named: &HashMap<String, Ty>) -> R<I> {
     p.flags(); words(p, named)?; p.flags(); words(p, named)?; let ret = p.ty()?; // `void (ptr, ...)` gives the whole type of the function; only what it returns matters here
-    let ret = if ret == T::Opaque { let e = p.i; p.i = 0; let s = std::str::from_utf8(p.s).unwrap(); let at = s.find("call ").or(s.find("invoke ")).unwrap(); p.i = at; p.word(); p.flags(); words(p, named)?; p.flags(); words(p, named)?; let r = first(p)?; p.i = e; r } else { ret };
-    let f = if p.see("asm") { p.flags(); while p.peek() != b'"' { if p.word().is_empty() { return Err(format!("asm: {}", p.rest())); } } let w = p.name(); p.must(b',')?; p.ws(); p.name(); if !w.is_empty() && !PROCESSOR.contains(&w.as_str()) { return Ok(I::Unknown(format!("asm {w}"))); } Op::K(Rc::new(K::Sym(format!("asm:{w}")))) } else { op(p, &T::Ptr, n)? }; p.must(b'(')?; let mut args = vec![]; if !p.eat(b')') { loop { if p.see("metadata") { p.ws(); let mut d = 0; while p.i < p.s.len() { match p.s[p.i] { b'(' => d += 1, b')' if d > 0 => d -= 1, b')' | b',' if d == 0 => break, _ => {} } p.i += 1; } } else { let t = p.ty()?; let by = words(p, named)?; let o = op(p, &t, n)?; args.push((t, o, by)); } if p.eat(b')') { break; } p.must(b',')?; } }
-    if let Op::K(k) = &f { if let K::Sym(s) = &**k { if matches!(s.as_str(), "asm:" | "asm:pause" | "asm:yield") { return Ok(if ret == T::Void || args.is_empty() { I::Nothing } else { I::Copy(ret, args.pop().unwrap().1) }); } } }
+    let ret = if ret == T::Opaque { let e = p.i; p.i = 0; let s = std::str::from_utf8(p.s).unwrap(); let at = s.find("call ").or(s.find("invoke ")).or(s.find("callbr ")).unwrap(); p.i = at; p.word(); p.flags(); words(p, named)?; p.flags(); words(p, named)?; let r = first(p)?; p.i = e; r } else { ret };
+    let f = if p.see("asm") { p.flags(); while p.peek() != b'"' { if p.word().is_empty() { return Err(format!("asm: {}", p.rest())); } } let w = p.name(); p.must(b',')?; p.ws(); p.name(); Op::K(Rc::new(K::Sym(format!("asm:{w}")))) } else { op(p, &T::Ptr, n)? }; p.must(b'(')?; let mut args = vec![]; if !p.eat(b')') { loop { if p.see("metadata") { p.ws(); let mut d = 0; while p.i < p.s.len() { match p.s[p.i] { b'(' => d += 1, b')' if d > 0 => d -= 1, b')' | b',' if d == 0 => break, _ => {} } p.i += 1; } } else { let t = p.ty()?; let by = words(p, named)?; let o = op(p, &t, n)?; args.push((t, o, by)); } if p.eat(b')') { break; } p.must(b',')?; } }
+    if let Op::K(k) = &f { if let K::Sym(s) = &**k { if matches!(s.as_str(), "asm:" | "asm:pause" | "asm:yield") { return Ok(if ret == T::Void || args.is_empty() { I::Nothing } else { I::Copy(ret, args.pop().unwrap().1) }); } if let Some(w) = s.strip_prefix("asm:") { if !PROCESSOR.contains(&w) { return Ok(I::Unknown(format!("asm {w}"), args.into_iter().map(|a| (a.0, a.1)).collect())); } } } }
     Ok(I::Call(ret, f, args))
 }
 fn first(p: &mut P) -> R<Ty> { match p.peek() { b'%' | b'[' | b'{' | b'<' => { let s = p.i; let t = p.ty()?; if t == T::Opaque { p.i = s; if p.s[s] == b'%' { p.i += 1; let n = p.name(); return Ok(p.named.get(&n).cloned().unwrap_or(T::Opaque)); } } Ok(t) } _ => { let w = p.word(); let s = w.to_string(); let mut q = P::new(&s, p.named); q.ty() } } }
@@ -162,7 +162,7 @@ fn line(s: &str, n: &mut Names, named: &HashMap<String, Ty>, b: &mut Block) -> R
         "phi" => { p.flags(); let t = p.ty()?; let mut l = vec![]; loop { p.must(b'[')?; let o = op(&mut p, &t, n)?; p.must(b',')?; p.must(b'%')?; let bn = p.name(); l.push((o, *n.blocks.get(&bn).ok_or("phi")?)); p.must(b']')?; if !p.eat(b',') || p.peek() != b'[' { break; } } b.phis.push((to.unwrap(), t, l)); return Ok(()); }
         "load" => { p.see("atomic"); p.flags(); let t = p.ty()?; p.must(b',')?; let (_, a) = top(&mut p, n)?; I::Load(t, a) }
         "store" => { p.see("atomic"); p.flags(); let (t, v) = top(&mut p, n)?; p.must(b',')?; let (_, a) = top(&mut p, n)?; I::Store(t, v, a) }
-        "getelementptr" => { p.flags(); let t = p.ty()?; let mut l = vec![]; while p.eat(b',') { if p.peek() == b'!' { break; } p.flags(); l.push(top(&mut p, n)?); } if l[0].0.parts().is_some() { I::Unknown("getelementptr of many".into()) } else { let (o, d, v) = at(t, l); I::At(o, d, v) } }
+        "getelementptr" => { p.flags(); let t = p.ty()?; let mut l = vec![]; while p.eat(b',') { if p.peek() == b'!' { break; } p.flags(); l.push(top(&mut p, n)?); } if l[0].0.parts().is_some() { I::Unknown("getelementptr of many".into(), l) } else { let (o, d, v) = at(t, l); I::At(o, d, v) } }
         "alloca" => { p.see("inalloca"); let t = p.ty()?; let (mut al, mut c) = (t.align(), Op::K(Rc::new(K::Int(1)))); let mut ct = T::Int(32); while p.eat(b',') { if p.see("align") { al = p.word().parse().unwrap_or(16); } else if p.peek() == b'!' || p.see("addrspace") { break; } else { let (t, o) = top(&mut p, n)?; ct = t; c = o; } } I::Room(t.size(), al.max(1), ct, c) }
         "extractvalue" => { let (t, a) = top(&mut p, n)?; let mut l = vec![]; while p.eat(b',') { if p.peek() == b'!' { break; } l.push(p.word().parse().map_err(|_| "index")?); } I::Take(t, a, l) }
         "insertvalue" => { let (t, a) = top(&mut p, n)?; p.must(b',')?; let (u, c) = top(&mut p, n)?; let mut l = vec![]; while p.eat(b',') { if p.peek() == b'!' { break; } l.push(p.word().parse().map_err(|_| "index")?); } I::Put(t, a, u, c, l) }
@@ -179,8 +179,9 @@ fn line(s: &str, n: &mut Names, named: &HashMap<String, Ty>, b: &mut Block) -> R
         "indirectbr" => { let (_, v) = top(&mut p, n)?; p.must(b',')?; p.must(b'[')?; let mut l = vec![]; while !p.eat(b']') { l.push(label(&mut p, n)?); p.eat(b','); } b.end = Some(End::Jump(v, l)); return Ok(()); }
         "ret" => { b.end = Some(End::Ret(if p.see("void") { None } else { Some(top(&mut p, n)?) })); return Ok(()); }
         "unreachable" => { b.end = Some(End::Never); return Ok(()); }
-        "resume" | "catchswitch" | "catchret" | "cleanupret" | "callbr" => { b.end = Some(End::Unknown(w.into())); return Ok(()); }
-        _ => I::Unknown(w.into()),
+        "callbr" => { let c = call(&mut p, n, named)?; b.lines.push(Line { to, i: c, dbg, field: 0, of: None, row: 0, loose: false }); let r = p.rest(); let k = r.find("to label").ok_or("callbr")?; p.i += k + 3; let mut l = vec![label(&mut p, n)?]; p.must(b'[')?; while !p.eat(b']') { l.push(label(&mut p, n)?); p.eat(b','); } b.end = Some(End::Any(l)); return Ok(()); }
+        "resume" | "catchswitch" | "catchret" | "cleanupret" => { b.end = Some(End::Unknown(w.into())); return Ok(()); }
+        _ => I::Unknown(w.into(), vec![]),
     };
     let field = s.rfind(", !tbaa !").and_then(|i| s[i + 9..].split(|c: char| !c.is_ascii_digit()).next().and_then(|x| x.parse().ok())).unwrap_or(0); let of = if let I::At(..) = &i { s.find("getelementptr ").and_then(|k| s[k + 14..].trim_start_matches("inbounds ").strip_prefix('%')).and_then(|x| x.split(',').next()).map(|x| x.trim_matches('"').into()) } else { None }; let loose = w == "fence" || matches!(w, "load" | "store") && { let x = if w == "load" { s.split(" = load ").nth(1) } else { s.trim_start().strip_prefix("store ") }.unwrap_or(""); x.starts_with("atomic") || x.starts_with("volatile") }; b.lines.push(Line { to, i, dbg, field, of, row: 0, loose }); Ok(())
 }
@@ -230,7 +231,7 @@ impl I {
             I::Pick(t, c, a, b, many) => { let ct = if *many { T::Vec(t.parts().unwrap() as u32, Rc::new(T::Int(1))) } else { T::Int(1) }; f(&ct, c); f(t, a); f(t, b); }
             I::Load(_, a) => f(&T::Ptr, a), I::Store(t, v, a) => { f(t, v); f(&T::Ptr, a); } I::At(b, _, l) => { f(&T::Ptr, b); for (_, n, o) in l { f(&T::Int(*n), o); } } I::Room(_, _, t, c) => f(t, c),
             I::Put(t, a, u, b, _) | I::TakeAt(t, a, u, b) => { f(t, a); f(u, b); } I::PutAt(t, a, v, u, i) => { f(t, a); f(&t.part(0), v); f(u, i); } I::Call(_, g, l) => { f(&T::Ptr, g); for (t, a, _) in l { f(t, a); } }
-            I::Rmw(_, t, a, v) => { f(&T::Ptr, a); f(t, v); } I::Swap(t, a, c, v) => { f(&T::Ptr, a); f(t, c); f(t, v); } I::Nothing | I::Unknown(_) => {}
+            I::Rmw(_, t, a, v) => { f(&T::Ptr, a); f(t, v); } I::Swap(t, a, c, v) => { f(&T::Ptr, a); f(t, c); f(t, v); } I::Nothing => {} I::Unknown(_, l) => for (t, o) in l { f(t, o); }
         }
     }
 }

@@ -10,5 +10,15 @@
     "live": { "show": "test_closure.js", "ways": [""] } },
   "python": { "from": { "https://www.python.org/ftp/python/3.13.1/Python-3.13.1.tar.xz": "9cf9427bee9e2242e3877dd0f6b641c1853ca461f39d6503ce260a59c80bf0d9" },
     "build": "cd Python-3.13.1 && ./configure --without-ensurepip --disable-test-modules && make python sharedmods", "program": "Python-3.13.1/python", "in": "Python-3.13.1", "with": ["-I", "-S"], "learn": ["Lib/this.py", "Lib/colorsys.py", "Lib/dis.py"], "swap": [5, 4],
-    "live": { "show": "live/show/python.py", "tests with": ["-B"], "tests": ["Lib/test/test_{scope,generators,funcattrs,class,descr,dict,exceptions,functools,coroutines,gc,weakref,super,decorators,with,code,threading,contextlib,collections,types,call}.py"], "ways": [""] } }
+    "live": { "show": "live/show/python.py", "tests with": ["-B"], "tests": ["Lib/test/test_{scope,generators,funcattrs,class,descr,dict,exceptions,functools,coroutines,gc,weakref,super,decorators,with,code,threading,contextlib,collections,types,call}.py"], "ways": [""] } },
+  "ruby": { "only": "proof", "from": { "https://cache.ruby-lang.org/pub/ruby/3.4/ruby-3.4.1.tar.gz": "3d385e5d22d368b064c817a13ed8e3cc3f71a7705d7ed1bae78013c33aa7c87f" },
+    "build": "cd ruby-3.4.1 && ./configure --disable-install-doc --disable-yjit --disable-rjit && make -j4 miniruby", "program": "ruby-3.4.1/miniruby" },
+  "php": { "only": "proof", "from": { "https://www.php.net/distributions/php-8.4.2.tar.gz": "5d3cf82a7f4cafdcfc4f3d98f3e3ee81077ae57c709a5613cbff5834d78a7747" },
+    "build": "cd php-8.4.2 && ./configure --disable-all --enable-cli --disable-cgi --disable-phpdbg && make -j4 cli", "program": "php-8.4.2/sapi/cli/php" },
+  "perl": { "only": "proof", "from": { "https://www.cpan.org/src/5.0/perl-5.40.0.tar.gz": "c740348f357396327a9795d3e8323bafd0fe8a5c7835fc1cbaba0cc8dfe7161f" },
+    "build": "cd perl-5.40.0 && ./Configure -des -Dcc=cc -Dld=cc -Dar=llvm-ar-18 && make -j4 perl", "program": "perl-5.40.0/perl" },
+  "tcl": { "only": "proof", "from": { "https://prdownloads.sourceforge.net/tcl/tcl8.6.15-src.tar.gz": "861e159753f2e2fbd6ec1484103715b0be56be3357522b858d3cbb5f893ffef1" },
+    "build": "cd tcl8.6.15/unix && ./configure --disable-shared && make -j4 tclsh", "program": "tcl8.6.15/unix/tclsh" },
+  "janet": { "only": "proof", "from": { "https://codeload.github.com/janet-lang/janet/tar.gz/refs/tags/v1.37.1": "85a87115fb7b59a3fb4dab7d291627ce109eecdcf84b403ec8787ef54082519f" },
+    "build": "make -C janet-1.37.1 build/janet", "program": "janet-1.37.1/build/janet" }
 }
