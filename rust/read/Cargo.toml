@@ -1,0 +1,12 @@
+[package]
+name = "midair-read"
+version = "0.1.0"
+edition = "2021"
+description = "Takes any compiled program or interpreter apart, runs it by midair's own rules and proves what its parts mean."
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "midair-read"
+path = "src/main.rs"
