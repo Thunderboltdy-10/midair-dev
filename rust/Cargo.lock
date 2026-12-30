@@ -44,6 +44,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "midair-inside"
+version = "0.1.0"
+
+[[package]]
 name = "midair-read"
 version = "0.1.0"
 

@@ -1,0 +1,9 @@
+[package]
+name = "midair-inside"
+version = "0.1.0"
+edition = "2021"
+description = "The part of midair that lives inside an interpreter: it loads an edited file and puts the new code in place."
+
+[lib]
+crate-type = ["staticlib"]
+path = "src/lib.rs"

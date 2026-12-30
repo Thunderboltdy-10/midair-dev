@@ -42,11 +42,11 @@ pub enum I {
 #[derive(Clone, Debug)]
 pub enum End { Go(u32), If(Op, u32, u32), Switch(Ty, Op, u32, Vec<(u128, u32)>), Jump(Op, Vec<u32>), Ret(Option<(Ty, Op)>), Never, Try(u32, u32), Unknown(String) }
 #[derive(Clone, Debug)]
-pub struct Line { pub to: Option<u32>, pub i: I, pub dbg: u32, /** Which field of which structure it touches, as the compiler noted it. */ pub field: u32, /** The structure that an address is worked out in. */ pub of: Option<Rc<str>> }
+pub struct Line { pub to: Option<u32>, pub i: I, pub dbg: u32, /** Which field of which structure it touches, as the compiler noted it. */ pub field: u32, /** The structure that an address is worked out in. */ pub of: Option<Rc<str>>, /** Which line of the text it is. */ pub row: u32 }
 #[derive(Clone, Debug, Default)]
-pub struct Block { pub name: String, pub phis: Vec<(u32, Ty, Vec<(Op, u32)>)>, pub lines: Vec<Line>, pub end: Option<End>, pub marks: Vec<(u32, Op)> }
+pub struct Block { pub name: String, pub phis: Vec<(u32, Ty, Vec<(Op, u32)>)>, pub lines: Vec<Line>, pub end: Option<End>, pub marks: Vec<(u32, Op)>, pub row: u32 }
 #[derive(Clone, Debug)]
-pub struct Fun { pub name: String, pub ret: Ty, pub params: Vec<(Ty, u32, Option<Ty>)>, pub more: bool, pub blocks: Vec<Block>, pub regs: u32, pub dbg: u32, pub names: Vec<String> }
+pub struct Fun { pub name: String, pub ret: Ty, pub params: Vec<(Ty, u32, Option<Ty>)>, pub more: bool, pub blocks: Vec<Block>, pub regs: u32, pub dbg: u32, pub names: Vec<String>, pub row: u32 }
 #[derive(Clone, Debug)]
 pub struct Global { pub name: String, pub ty: Ty, pub init: Option<K>, pub align: u64, pub constant: bool, pub dbg: u32 }
 #[derive(Default)]
@@ -170,7 +170,7 @@ fn line(s: &str, n: &mut Names, named: &HashMap<String, Ty>, b: &mut Block) -> R
         "insertelement" => { let (t, a) = top(&mut p, n)?; p.must(b',')?; let (_, v) = top(&mut p, n)?; p.must(b',')?; let (u, i) = top(&mut p, n)?; I::PutAt(t, a, v, u, i) }
         "shufflevector" => { let (t, a) = top(&mut p, n)?; p.must(b',')?; let (_, c) = top(&mut p, n)?; p.must(b',')?; let m = p.ty()?; let l = match p.k(&m)? { K::Many(l) => l.iter().map(|(_, k)| if let K::Int(i) = k { *i as u32 } else { 0 }).collect(), _ => vec![0; m.parts().unwrap()] }; I::Mix(t, a, c, l) }
         "call" => { if s.contains("@llvm.dbg.") || s.contains("@llvm.lifetime.") || s.contains("@llvm.assume(") || s.contains("@llvm.experimental.noalias") { if let Some(x) = mark(s, n, named) { b.marks.push(x); } return Ok(()); } call(&mut p, n, named)? }
-        "invoke" => { let c = call(&mut p, n, named)?; b.lines.push(Line { to, i: c, dbg, field: 0, of: None }); let r = p.rest(); let k = r.find("to label").ok_or("invoke")?; p.i += k + 3; let a = label(&mut p, n)?; p.see("unwind"); let u = label(&mut p, n)?; b.end = Some(End::Try(a, u)); return Ok(()); }
+        "invoke" => { let c = call(&mut p, n, named)?; b.lines.push(Line { to, i: c, dbg, field: 0, of: None, row: 0 }); let r = p.rest(); let k = r.find("to label").ok_or("invoke")?; p.i += k + 3; let a = label(&mut p, n)?; p.see("unwind"); let u = label(&mut p, n)?; b.end = Some(End::Try(a, u)); return Ok(()); }
         "atomicrmw" => { p.flags(); let o = p.word().to_string(); let (_, a) = top(&mut p, n)?; p.must(b',')?; let (t, v) = top(&mut p, n)?; I::Rmw(o, t, a, v) }
         "cmpxchg" => { p.see("weak"); p.flags(); let (_, a) = top(&mut p, n)?; p.must(b',')?; let (t, c) = top(&mut p, n)?; p.must(b',')?; let (_, v) = top(&mut p, n)?; I::Swap(t, a, c, v) }
         "fence" => I::Nothing,
@@ -182,7 +182,7 @@ fn line(s: &str, n: &mut Names, named: &HashMap<String, Ty>, b: &mut Block) -> R
         "resume" | "catchswitch" | "catchret" | "cleanupret" | "callbr" => { b.end = Some(End::Unknown(w.into())); return Ok(()); }
         _ => I::Unknown(w.into()),
     };
-    let field = s.rfind(", !tbaa !").and_then(|i| s[i + 9..].split(|c: char| !c.is_ascii_digit()).next().and_then(|x| x.parse().ok())).unwrap_or(0); let of = if let I::At(..) = &i { s.find("getelementptr ").and_then(|k| s[k + 14..].trim_start_matches("inbounds ").strip_prefix('%')).and_then(|x| x.split(',').next()).map(|x| x.trim_matches('"').into()) } else { None }; b.lines.push(Line { to, i, dbg, field, of }); Ok(())
+    let field = s.rfind(", !tbaa !").and_then(|i| s[i + 9..].split(|c: char| !c.is_ascii_digit()).next().and_then(|x| x.parse().ok())).unwrap_or(0); let of = if let I::At(..) = &i { s.find("getelementptr ").and_then(|k| s[k + 14..].trim_start_matches("inbounds ").strip_prefix('%')).and_then(|x| x.split(',').next()).map(|x| x.trim_matches('"').into()) } else { None }; b.lines.push(Line { to, i, dbg, field, of, row: 0 }); Ok(())
 }
 /// Which variable of the source a value is, as the compiler wrote it down for debuggers.
 fn mark(s: &str, n: &mut Names, named: &HashMap<String, Ty>) -> Option<(u32, Op)> { let a = s.find("@llvm.dbg.value(metadata ").or(s.find("@llvm.dbg.declare(metadata "))?; let r = &s[a..]; let mut p = P::new(&r[r.find("metadata ")? + 9..], named); if p.peek() == b'!' { return None; } let (_, o) = top(&mut p, n).ok()?; let v = r.split("metadata !").nth(1)?; if !r.contains("!DIExpression()") { return None; } Some((v.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()?, o)) }
@@ -198,7 +198,7 @@ pub fn read(text: &str) -> R<Module> {
         else if l.starts_with("declare") { let mut p = P::new(&l[7..], &m.types); while p.eat(b'!') { p.word(); } words(&mut p, &m.types)?; let t = first(&mut p).map_err(|e| format!("{e}\n  in {l}"))?; words(&mut p, &m.types)?; p.must(b'@')?; let n = p.name(); m.outside.insert(n, (t, l.contains("..."))); }
         else if l.starts_with("define") {
             let mut e = i; while lines[e] != "}" { e += 1; }
-            let f = fun(l, &lines[i..e], &m.types).map_err(|x| format!("{x}\n  in {}", &l[..l.len().min(160)]))?; m.of.insert(f.name.clone(), m.funs.len()); m.funs.push(f); i = e + 1;
+            let f = fun(l, i as u32 - 1, &lines[i..e], &m.types).map_err(|x| format!("{x}\n  in {}", &l[..l.len().min(160)]))?; m.of.insert(f.name.clone(), m.funs.len()); m.funs.push(f); i = e + 1;
         } else if c == b'!' && l.as_bytes().get(1).is_some_and(|c| c.is_ascii_digit()) { if let Some((n, t)) = l[1..].split_once(" = ") { m.meta.insert(n.parse().unwrap(), t.trim_start_matches("distinct ").to_string()); } }
     }
     for (i, g) in m.globals.iter().enumerate() { m.gof.insert(g.name.clone(), i); } Ok(m)
@@ -208,16 +208,16 @@ fn global(l: &str, m: &mut Module) -> R<()> {
     let mut p = P::new(l, &m.types); p.i = 1; let name = p.name(); p.must(b'=')?; let mut ext = false; let constant; loop { let w = p.word(); match w { "external" | "extern_weak" => ext = true, "global" => { constant = false; break; } "constant" => { constant = true; break; } "alias" | "ifunc" => { p.ty()?; p.must(b',')?; p.see("ptr"); let k = p.k(&T::Ptr)?; m.alias.push((name, k)); return Ok(()); } "" => return Err("global".into()), _ => { if p.peek() == b'(' { p.round(); } } } }
     let ty = p.ty()?; let init = if ext { None } else { Some(p.k(&ty)?) }; let align = l.find(", align ").and_then(|i| l[i + 8..].split(|c: char| !c.is_ascii_digit()).next().and_then(|x| x.parse().ok())).unwrap_or(ty.align()); m.globals.push(Global { name, ty, init, align, constant, dbg: dbg(l) }); Ok(())
 }
-fn fun(head: &str, body: &[&str], named: &HashMap<String, Ty>) -> R<Fun> {
+fn fun(head: &str, row: u32, body: &[&str], named: &HashMap<String, Ty>) -> R<Fun> {
     let mut p = P::new(&head[6..], named); words(&mut p, named)?; let ret = first(&mut p)?; words(&mut p, named)?; p.must(b'@')?; let name = p.name(); p.must(b'(')?; let mut n = Names { regs: HashMap::new(), blocks: HashMap::new(), list: vec![] }; let (mut params, mut more) = (vec![], false);
     if !p.eat(b')') { loop { if p.peek() == b'.' { p.word(); more = true; } else { let t = p.ty()?; let by = words(&mut p, named)?; let r = if p.eat(b'%') { let x = p.name(); n.reg(x) } else { let x = format!("arg{}", params.len()); n.reg(x) }; params.push((t, r, by)); } if p.eat(b')') { break; } p.must(b',')?; } }
     // A long switch is written over many lines: they are put back together first.
-    let mut rows: Vec<String> = vec![]; let mut open = false; for l in body { if l.is_empty() || l.starts_with(';') { continue; } if open { let r = rows.last_mut().unwrap(); r.push(' '); r.push_str(l.trim()); if l.trim_start().starts_with(']') { open = false; } continue; } rows.push(l.to_string()); let t = l.trim_start(); if t.starts_with("switch ") && t.ends_with('[') { open = true; } else if (t.starts_with("to label") || t.starts_with("cleanup") || t.starts_with("catch ") || t.starts_with("filter ")) && rows.len() > 1 { let x = rows.pop().unwrap(); let r = rows.last_mut().unwrap(); r.push(' '); r.push_str(x.trim()); } }
+    let mut rows: Vec<String> = vec![]; let mut at: Vec<u32> = vec![]; let mut open = false; for (i, l) in body.iter().enumerate() { if l.is_empty() || l.starts_with(';') { continue; } if open { let r = rows.last_mut().unwrap(); r.push(' '); r.push_str(l.trim()); if l.trim_start().starts_with(']') { open = false; } continue; } rows.push(l.to_string()); at.push(row + 1 + i as u32); let t = l.trim_start(); if t.starts_with("switch ") && t.ends_with('[') { open = true; } else if (t.starts_with("to label") || t.starts_with("cleanup") || t.starts_with("catch ") || t.starts_with("filter ")) && rows.len() > 1 { let x = rows.pop().unwrap(); at.pop(); let r = rows.last_mut().unwrap(); r.push(' '); r.push_str(x.trim()); } }
     let is_label = |l: &str| !l.starts_with(' ') && (l.contains(':')); let lname = |l: &str| { if let Some(r) = l.strip_prefix('"') { r.split('"').next().unwrap().to_string() } else { l.split(':').next().unwrap().to_string() } };
     let mut blocks = vec![]; if !rows.first().is_some_and(|l| is_label(l)) { let k = params.iter().filter(|_| true).count(); let e = (0..=k).rev().find(|k| !n.regs.contains_key(&k.to_string()) && (*k == 0 || n.regs.contains_key(&(k - 1).to_string()))).unwrap_or(0).to_string(); n.blocks.insert(e.clone(), 0); blocks.push(Block { name: e, ..Default::default() }); }
     for l in &rows { if is_label(l) { let x = lname(l); n.blocks.insert(x.clone(), blocks.len() as u32); blocks.push(Block { name: x, ..Default::default() }); } }
-    let mut k = if rows.first().is_some_and(|l| is_label(l)) { usize::MAX } else { 0 }; for l in &rows { if is_label(l) { k = k.wrapping_add(1); continue; } line(l, &mut n, named, &mut blocks[k]).map_err(|e| format!("{e}\n  at {}", l.trim()))?; }
-    Ok(Fun { name, ret, params, more, blocks, regs: n.list.len() as u32, dbg: dbg(head), names: n.list })
+    let mut k = if rows.first().is_some_and(|l| is_label(l)) { usize::MAX } else { 0 }; for (l, at) in rows.iter().zip(&at) { if is_label(l) { k = k.wrapping_add(1); continue; } let b = &mut blocks[k]; let was = b.lines.len(); line(l, &mut n, named, b).map_err(|e| format!("{e}\n  at {}", l.trim()))?; if b.lines.len() > was { b.lines[was].row = *at; } if b.end.is_some() { b.row = *at; } }
+    Ok(Fun { name, ret, params, more, blocks, regs: n.list.len() as u32, dbg: dbg(head), names: n.list, row })
 }
 /// One field of what the compiler wrote down about the source: `name: "Proto"`, `size: 32`, `elements: !45`.
 pub fn tag<'a>(s: &'a str, k: &str) -> Option<&'a str> { let mut at = 0; loop { let i = s[at..].find(k)? + at; let ok = i > 0 && matches!(s.as_bytes()[i - 1], b'(' | b' ') && s[i + k.len()..].starts_with(": "); if ok { let r = &s[i + k.len() + 2..]; return Some(if let Some(q) = r.strip_prefix('"') { &q[..q.find('"')?] } else { let e = r.find([',', ')']).unwrap_or(r.len()); &r[..e] }); } at = i + 1; } }

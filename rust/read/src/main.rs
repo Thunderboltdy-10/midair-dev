@@ -5,8 +5,9 @@ fn main() {
         ["run", f, rest @ ..] => load(f).and_then(|m| { let mut x = run::Machine::new(m)?; let r = x.main(&with(f, rest)); if std::env::var("STEPS").is_ok() { eprintln!("{} steps", x.steps); } r.map(|c| std::process::exit(c as i32)) }),
         ["find", f, rest @ ..] => load(f).and_then(|m| find::show(m, &with(f, rest))),
         ["learn", f, out, rest @ ..] => load(f).and_then(|m| { let (facts, x) = find::learn(m, &with(f, rest))?; std::fs::write(out, find::write(&x.m, &facts)).map_err(|e| e.to_string()) }),
+        ["doors", f, out, rest @ ..] => std::fs::read_to_string(f).map_err(|e| e.to_string()).and_then(|t| { let m = ir::read(&t)?; let (facts, _) = find::learn(m.clone(), &with(f, rest))?; let d = doors::doors(m.clone(), &facts, &with(f, rest))?; doors::show_doors(&m, &d); std::fs::write(out, doors::build(&t, &m, &facts, &d)).map_err(|e| e.to_string()) }),
         ["swap", f, facts, pick, rest @ ..] => load(f).and_then(|m| { let (fields, fetch) = std::fs::read_to_string(facts).ok().and_then(|s| find::parse(&s)).ok_or("no facts")?; let p: Vec<usize> = pick.split(',').filter_map(|x| x.parse().ok()).collect(); let (n, ok) = find::swap(m, &fields, &fetch, &with(f, rest), (p[0], p[1]))?; eprintln!("{n} calls after the swap, {ok} of them carried out the other code"); Ok(()) }),
-        _ => Err("midair-read count|run|find|learn|swap <program.ll> …".into()),
+        _ => Err("midair-read count|run|find|learn|doors|swap <program.ll> …".into()),
     }; if let Err(e) = r { eprintln!("{e}"); std::process::exit(1); }
 }
 /// What the program is told: its own name first (`MIDAIR_AS`), since some look for their files next to themselves.
