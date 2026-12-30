@@ -1,0 +1,231 @@
+diff -ruN a/compare.rs b/compare.rs
+--- a/compare.rs	2026-12-30 11:55:43.196036600 +0100
++++ b/compare.rs	2026-12-30 11:55:43.392759000 +0100
+@@ -28,7 +28,7 @@
+ }
+ pub struct Side<'a> {
+     pub b: &'a Build, p: Places, names: Map<u32, Word>, threads: Map<u32, Word>,
+-    pub rename: &'a crate::names::Names, shapes: Vec<u64>, whole: Groups, tags: Map<u32, u64>, /** Places of functions that share their name with others. */ twins: Vec<bool>, exact: Vec<u64>, /** The type that is written out for each one that is only announced, or that is another one with something added. */ real: Vec<u32>, labels: Vec<u64>, inner: Vec<Span>, within: Vec<u32>, called: Vec<Word>, dyns: Map<u32, Vec<Word>>, gives: Map<Word, Vec<u32>>, /** Which functions are Rust's own. */ plain: Vec<bool>,
++    pub rename: &'a crate::names::Names, shapes: Vec<u64>, whole: Groups, /** For each set of packages which of several versions it means. */ tags: Vec<u64>, /** Places of functions that share their name with others. */ twins: Vec<bool>, exact: Vec<u64>, /** The type that is written out for each one that is only announced, or that is another one with something added. */ real: Vec<u32>, labels: Vec<u64>, inner: Vec<Span>, within: Vec<u32>, called: Vec<Word>, dyns: Map<u32, Vec<Word>>, gives: Map<Word, Vec<u32>>, /** Which functions are Rust's own. */ plain: Vec<bool>,
+ }
+ 
+ impl<'a> Side<'a> {
+@@ -43,7 +43,7 @@
+             let l: Vec<Word> = lang::traits(name).into_iter().map(|x| word(&rename.to_old(x))).collect(); if !l.is_empty() { o.1.push((t, l)); }
+             let mut v = vec![]; held(name, &whole, &mut v); if !v.is_empty() { o.0.push((t, v)); } } o });
+         let mut inner = vec![Span::default(); b.types.len()]; let mut within = vec![]; let mut dyns = Map::default(); for (a, d) in l { for (t, v) in a { inner[(t - b.first) as usize] = Span { at: within.len() as u32, n: v.len() as u32 }; within.extend(v); } dyns.extend(d); }
+-        Side { b, p, names, threads, rename, shapes: vec![0; b.types.len()], whole, tags: Map::default(), twins: vec![], exact: vec![0; b.types.len()], real, labels: vec![0; b.types.len()], inner, within, called: vec![], dyns, gives: Map::default(), plain: spread(b.funcs.len(), |i| lang::plain_own(text(b.funcs[i].name))) }
++        Side { b, p, names, threads, rename, shapes: vec![0; b.types.len()], whole, tags: vec![], twins: vec![], exact: vec![0; b.types.len()], real, labels: vec![0; b.types.len()], inner, within, called: vec![], dyns, gives: Map::default(), plain: spread(b.funcs.len(), |i| lang::plain_own(text(b.funcs[i].name))) }
+     }
+     /// What an address leads to, by its number.
+     #[inline] pub fn find(&self, k: usize) -> At { match self.p.to[k] { LOST => At::Lost, i => self.thing(i as usize) } }
+@@ -51,14 +51,16 @@
+     /// How far into it.
+     pub fn off(&self, k: usize) -> i64 { self.p.off(self.b, k) }
+     /// Says which version of a package something belongs to, if a program has more than one of it.
+-    fn tag(&self, at: u32) -> u64 { self.tags.get(&at).copied().unwrap_or(0) }
+-    fn set_tags(&mut self, many: &Set<String>) { let l: Vec<u64> = self.b.sets.iter().map(|l| { let l: Vec<&(String, String)> = l.iter().map(|i| &self.b.packs[*i as usize]).filter(|p| many.contains(&p.0)).collect(); if l.is_empty() { 0 } else { hash(&l) | 1 } }).collect(); self.tags = self.b.marks.iter().filter(|(_, s)| l[**s as usize] != 0).map(|(a, s)| (*a, l[*s as usize])).collect(); }
+-    fn set_twins(&mut self, many: &Set<(u32, u64)>, ids: &[u32]) { let mut l = vec![false; self.p.heads.l.len()]; let mut h = 0; for (f, i) in self.b.funcs.iter().zip(ids) { if self.p.heads.l[h] != f.at { h += 1; } if *i != NONE && many.contains(&(*i, self.tag(f.at))) { l[h] = true; } } self.twins = l; }
++    fn tag(&self, at: u32) -> u64 { self.p.marks.is(at).map_or(0, |i| self.tags[self.p.mark[i] as usize]) }
++    fn set_tags(&mut self, many: &Set<String>) -> Set<u64> { self.tags = self.b.sets.iter().map(|l| { let l: Vec<&(String, String)> = l.iter().map(|i| &self.b.packs[*i as usize]).filter(|p| many.contains(&p.0)).collect(); if l.is_empty() { 0 } else { hash(&l) | 1 } }).collect(); let mut l = vec![false; self.tags.len()]; for k in &self.p.mark { l[*k as usize] = true; } self.tags.iter().zip(l).filter(|x| x.1 && *x.0 != 0).map(|x| *x.0).collect() }
++    /// All functions with one of these names.
++    fn called_so<'g>(&'g self, g: &'g Groups, k: &'g (u32, u64)) -> impl Iterator<Item = usize> + 'g { g.get(k.0).iter().map(|i| *i as usize).filter(|i| self.tag(self.b.funcs[*i].at) == k.1) }
++    fn set_twins(&mut self, many: &Set<(u32, u64)>, g: &Groups) -> Vec<bool> { let (mut l, mut all) = (vec![false; self.p.heads.l.len()], vec![false; self.b.funcs.len()]); for i in many.iter().flat_map(|k| self.called_so(g, k)) { all[i] = true; l[self.p.heads.is(self.b.funcs[i].at).unwrap()] = true; } self.twins = l; all }
+     pub fn end(&self, at: u32) -> u32 { let i = self.p.starts.last(at).map_or(0, |i| i + 1); self.p.starts.l.get(i).copied().unwrap_or(at) }
+     pub fn name(&self, at: u32) -> Option<Word> { self.names.get(&at).copied() }
+     pub fn thread(&self, at: u32) -> Option<Word> { self.threads.get(&at).copied() }
+     /// The linker keeps functions with the same content only once, under all their names. The one both builds know stands for it.
+-    pub fn call_them(&mut self, both: &Set<Word>) { let mut called = vec![NONE; self.p.who.len()]; for (i, c) in called.iter_mut().enumerate() { let at = self.p.heads.l[i]; for f in self.b.funcs[self.p.who[i] as usize..].iter().take_while(|f| f.at == at) { if f.name == nameless() { continue; } let n = self.rename.old(f.name); if *c == NONE || (!both.contains(&n), text(n)) < (!both.contains(c), text(*c)) { *c = n; } } } self.called = called; }
++    pub fn call_them(&mut self, both: &[bool]) { let s = &*self; let l = fill(s.p.who.len(), 1 << 13, |x, y| (x..y).map(|i| { let mut c = NONE; for f in &s.b.funcs[s.p.who[i] as usize..s.p.who.get(i + 1).map_or(s.b.funcs.len(), |k| *k as usize)] { if f.name == nameless() { continue; } let n = s.rename.old(f.name); if c == NONE || n != c && (!both[n as usize], text(n)) < (!both[c as usize], text(c)) { c = n; } } c })); self.called = l; }
+     /// What each thing stands for, in words that mean the same in both builds. What has no name is only known by what is in it.
+     /// Nameless things may point to each other in circles. Such a circle gets its value as a whole, so that it does not matter where one comes in.
+     fn values(&self) -> Vec<u64> {
+@@ -182,31 +184,37 @@
+ pub enum Why { Shape(Name), More(usize), Signature, Closed, Short, Entry, NoTypes, Along, Variable(String), Thread(String), Shared }
+ impl std::fmt::Display for Why { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { match self { Why::Shape(t) => write!(f, "data that already exists has another shape or meaning: {}", plain(text(t.0))), Why::More(n) => write!(f, "and {n} more types"), Why::Signature => write!(f, "it takes or returns something else now"), Why::Closed => write!(f, "the compiler may have changed how it is called"), Why::Short => write!(f, "it is too short to redirect"), Why::Entry => write!(f, "it loops back to its own start"), Why::NoTypes => write!(f, "nothing is known about what it takes"), Why::Along => write!(f, "something it calls has to wait"), Why::Variable(v) => write!(f, "the variable {} has another shape or meaning, or cannot be found in the old version", plain(v)), Why::Thread(v) => write!(f, "the thread's own variable {} is new or has another shape", plain(v)), Why::Shared => write!(f, "the compiler merged it with another function") } } }
+ 
+-pub struct Outcome { pub pairs: Vec<(u32, u32)>, pub changed: Vec<bool>, pub jump: Vec<bool>, pub why: BTreeMap<usize, BTreeSet<Why>>, pub own: Vec<bool>, pub places: BTreeMap<u32, u32>, pub threads: BTreeMap<u32, u32>, pub shapes: Vec<String>, pub fresh: usize, pub removed: usize }
++pub struct Outcome { pub pairs: Vec<(u32, u32)>, pub changed: Vec<bool>, pub jump: Vec<bool>, pub own: Vec<bool>, pub places: BTreeMap<u32, u32>, pub threads: BTreeMap<u32, u32>, pub shapes: Vec<Word>, pub fresh: usize, pub removed: usize, why: Map<usize, BTreeSet<Why>>, blame: Vec<u32>, fixed: Vec<u32>, reasons: Vec<Why>, held: Sets, sets: Sets }
++impl Outcome {
++    /// Why a pair does not take over.
++    pub fn why(&self, p: usize) -> BTreeSet<Why> {
++        let mut w = self.why.get(&p).cloned().unwrap_or_default(); let y = self.pairs[p].1 as usize; let (b, f) = (self.blame[y], self.fixed[y]); if !self.own[p] { if b != 0 || f != 0 { w.insert(Why::Along); } return w; }
++        if b != 0 { let c = self.sets.count(b); w.extend((c > MANY).then(|| Why::More(c - MANY))); w.extend(self.sets.each(b).take(MANY).map(|t| Why::Shape(Name(self.shapes[t])))); } w.extend(self.held.each(f).map(|t| self.reasons[t].clone())); w
++    }
++}
+ 
+ /// `meaning`: names of types and variables whose content means something else now, although it lies in memory as before.
+ pub fn compare(o: &mut Side, n: &mut Side, meaning: &[String]) -> Outcome {
+     let mark = crate::mark;
+     // 1. Which function is which. The same name can stand for things from different versions of one package.
+-    { let mut many: Set<String> = Set::default(); for b in [o.b, n.b] { let mut seen: Map<&String, &String> = Map::default(); for (k, h) in &b.packs { if *seen.entry(k).or_insert(h) != h { many.insert(k.clone()); } } } o.set_tags(&many); n.set_tags(&many); }
+-    let (otags, ntags): (Set<u64>, Set<u64>) = (o.tags.values().copied().collect(), n.tags.values().copied().collect()); let free = |a: u64, b: u64| (a == 0 || !ntags.contains(&a)) && (b == 0 || !otags.contains(&b));
+-    let number = |s: &Side| -> Vec<Word> { s.b.funcs.iter().map(|f| if f.name == nameless() || f.len == 0 { NONE } else { s.rename.old(f.name) }).collect() }; let (on, nn) = (number(o), number(n)); let group = |l: &[Word]| Groups::new(l.iter().enumerate().filter(|x| *x.1 != NONE).map(|(i, w)| (*w, i as u32)).collect()); let (by, news) = (group(&on), group(&nn));
+-    { let a: Set<Word> = o.b.funcs.iter().map(|f| f.name).collect(); let both: Set<Word> = n.b.funcs.iter().map(|f| n.rename.old(f.name)).filter(|x| a.contains(x)).collect(); o.call_them(&both); n.call_them(&both); } mark("  who is called what");
++    let many = { let mut many: Set<String> = Set::default(); for b in [o.b, n.b] { let mut seen: Map<&String, &String> = Map::default(); for (k, h) in &b.packs { if *seen.entry(k).or_insert(h) != h { many.insert(k.clone()); } } } many }; let (otags, ntags) = (o.set_tags(&many), n.set_tags(&many)); let free = |a: u64, b: u64| (a == 0 || !ntags.contains(&a)) && (b == 0 || !otags.contains(&b));
++    let group = |s: &Side| Groups::new(pieces(s.b.funcs.len(), 1 << 14, |x, y| (x..y).filter_map(|i| { let f = &s.b.funcs[i]; (f.name != nameless() && f.len > 0).then(|| (s.rename.old(f.name), i as u32)) }).collect::<Vec<_>>()).concat()); let (by, news) = (group(o), group(n));
++    { let end = words_end(); let mut a = vec![false; end]; for f in &o.b.funcs { a[f.name as usize] = true; } let mut both = vec![false; end]; for f in &n.b.funcs { let w = n.rename.old(f.name) as usize; both[w] = a[w]; } o.call_them(&both); n.call_them(&both); } mark("  who is called what");
+     // A name that stands for several things is no name: such things are known by what is in them, like the ones without any.
+     let (mut oh, mut nh): (Vec<u64>, Vec<u64>) = (vec![], vec![]); let kind = |s: &mut Side| -> Vec<u64> { (0..s.b.funcs.len()).map(|i| s.exact(s.b.funcs[i].ty)).collect() }; let (ok, nk) = std::thread::scope(|t| { let a = t.spawn(|| kind(o)); let b = kind(n); (a.join().unwrap(), b) }); mark("  what they take"); let mut many: Set<(u32, u64)> = Set::default();
+     // First everything that occurs more than once is looked at that way, to see which of them really are several things and not copies of one.
+-    for (s, l) in [(&*o, &on), (&*n, &nn)] { let mut seen: Set<(u32, u64)> = Set::default(); for (f, i) in s.b.funcs.iter().zip(l) { if *i != NONE && !seen.insert((*i, s.tag(f.at))) { many.insert((*i, s.tag(f.at))); } } }
+-    for last in [false, true] { o.set_twins(&many, &on); n.set_twins(&many, &nn); let of = |s: &Side, l: &[u32]| s.func_hashes(&s.values(), |i| last || l[i] != NONE && many.contains(&(l[i], s.tag(s.b.funcs[i].at)))); (oh, nh) = (of(o, &on), of(n, &nn)); if last { break; } let all = std::mem::take(&mut many);
+-        for (s, h, k, l) in [(&*o, &oh, &ok, &on), (&*n, &nh, &nk, &nn)] { let mut first: Map<(u32, u64), (u64, u64)> = Map::default(); for (i, f) in s.b.funcs.iter().enumerate() { if l[i] == NONE { continue; } let key = (l[i], s.tag(f.at)); if all.contains(&key) && *first.entry(key).or_insert((h[i], k[i])) != (h[i], k[i]) { many.insert(key); } } } }
++    for (s, g) in [(&*o, &by), (&*n, &news)] { let mut l = vec![]; for k in &g.keys { let all = g.get(*k); if all.len() < 2 { continue; } l.clear(); l.extend(all.iter().map(|i| s.tag(s.b.funcs[*i as usize].at))); l.sort_unstable(); for w in l.windows(2) { if w[0] == w[1] { many.insert((*k, w[0])); } } } }
++    for last in [false, true] { let (a, b) = (o.set_twins(&many, &by), n.set_twins(&many, &news)); let of = |s: &Side, l: &[bool]| s.func_hashes(&s.values(), |i| last || l[i]); (oh, nh) = (of(o, &a), of(n, &b)); if last { break; }
++        many = many.into_iter().filter(|key| [(&*o, &oh, &ok, &by), (&*n, &nh, &nk, &news)].iter().any(|(s, h, k, g)| { let mut l = s.called_so(g, key).map(|i| (h[i], k[i])); let x = l.next(); l.any(|y| Some(y) != x) })).collect(); }
+     let (oh, nh) = (oh, nh); mark("  prints");
+-    let mut pairs: Vec<(u32, u32)> = vec![]; let mut fresh = 0; for name in &news.keys { let l = news.get(*name); let old = by.get(*name); if old.is_empty() { fresh += l.len(); continue; } let (ot, nt) = (|x: &u32| o.tag(o.b.funcs[*x as usize].at), |y: &u32| n.tag(n.b.funcs[*y as usize].at)); let mut left: Vec<u32> = l.to_vec(); let mut wait = vec![]; let (oh, nh, ok, nk) = (|x: u32| oh[x as usize], |y: u32| nh[y as usize], |x: u32| ok[x as usize], |y: u32| nk[y as usize]);
++    let l: Vec<(Vec<(u32, u32)>, usize)> = pieces(news.keys.len(), 1 << 12, |from, to| { let mut pairs: Vec<(u32, u32)> = vec![]; let mut fresh = 0; for name in &news.keys[from..to] { let l = news.get(*name); let old = by.get(*name); if old.is_empty() { fresh += l.len(); continue; } let (ot, nt) = (|x: &u32| o.tag(o.b.funcs[*x as usize].at), |y: &u32| n.tag(n.b.funcs[*y as usize].at)); if let ([x], [y]) = (old, l) { if oh[*x as usize] == nh[*y as usize] && ot(x) == nt(y) { pairs.push((*x, *y)); continue; } } let mut left: Vec<u32> = l.to_vec(); let mut wait = vec![]; let (oh, nh, ok, nk) = (|x: u32| oh[x as usize], |y: u32| nh[y as usize], |x: u32| ok[x as usize], |y: u32| nk[y as usize]);
+         for x in old { if let Some(k) = left.iter().position(|y| ot(x) == nt(y) && oh(*x) == nh(*y)) { pairs.push((*x, left.remove(k))); } else { wait.push(*x); } }
+         // Of several with this name, only the ones that also take and give the same can be the same.
+         if old.iter().any(|x| many.contains(&(*name, ot(x)))) || left.iter().any(|y| many.contains(&(*name, nt(y)))) { let (a, b) = (wait.clone(), left.clone()); for x in &a { let same = |x2: &&u32| ok(**x2) == ok(*x) && ot(x2) == ot(x); let l: Vec<u32> = b.iter().copied().filter(|y| nk(*y) == ok(*x) && nt(y) == ot(x)).collect(); if l.len() == 1 && a.iter().filter(same).count() == 1 && !old.iter().any(|z| z != x && ok(*z) == ok(*x) && oh(*z) != oh(*x)) { pairs.push((*x, l[0])); } } continue; }
+         wait.retain(|x| match left.iter().position(|y| ot(x) == nt(y)) { Some(k) => { pairs.push((*x, left.remove(k))); false } None => match l.iter().find(|y| ot(x) == nt(y)) { Some(y) => { pairs.push((*x, *y)); false } None => true } });
+         // What is left comes from a version of a package that only one of the builds has. It is the same thing if nothing else could be.
+-        wait.retain(|x| ot(x) == 0 || !ntags.contains(&ot(x))); left.retain(|y| nt(y) == 0 || !otags.contains(&nt(y))); let (a, b): (Set<u64>, Set<u64>) = (wait.iter().map(ot).collect(), left.iter().map(nt).collect()); if a.len() == 1 && b.len() == 1 { for x in wait { let k = left.iter().position(|y| oh(x) == nh(*y)).unwrap_or(0); let y = if left.len() > 1 { left.remove(k) } else { left[0] }; pairs.push((x, y)); } } }
+-    pairs.sort_unstable(); let removed = by.keys.iter().filter(|k| news.seat(**k).is_none()).map(|k| by.get(*k).len()).sum(); let count = pairs.len();
++        wait.retain(|x| ot(x) == 0 || !ntags.contains(&ot(x))); left.retain(|y| nt(y) == 0 || !otags.contains(&nt(y))); let (a, b): (Set<u64>, Set<u64>) = (wait.iter().map(ot).collect(), left.iter().map(nt).collect()); if a.len() == 1 && b.len() == 1 { for x in wait { let k = left.iter().position(|y| oh(x) == nh(*y)).unwrap_or(0); let y = if left.len() > 1 { left.remove(k) } else { left[0] }; pairs.push((x, y)); } } } (pairs, fresh) });
++    let fresh = l.iter().map(|x| x.1).sum(); let mut pairs = l.into_iter().map(|x| x.0).collect::<Vec<_>>().concat(); pairs.sort_unstable(); let removed = by.keys.iter().filter(|k| news.seat(**k).is_none()).map(|k| by.get(*k).len()).sum(); let count = pairs.len();
+     let partner = { let mut l: Vec<(u32, u32)> = pairs.iter().enumerate().map(|(p, (_, y))| (*y, p as u32)).collect(); l.sort_unstable(); Table::new(n.b.funcs.len(), l) }; mark("  pairs");
+     // 2. Which variable is which: by name, and by who uses it at the same spot of the same code.
+     let mut places: BTreeMap<u32, u32> = BTreeMap::new(); let mut threads: BTreeMap<u32, u32> = BTreeMap::new(); let mut lost: Set<u32> = Set::default(); let mut todo: Vec<(u32, u32)> = vec![];
+@@ -255,7 +263,7 @@
+     // Whatever a function gets hold of, it gets from what it has by following it, or from a function that takes it or gives it.
+     // First what is true for each type, then for each kind of function, then for each function. What many need is worked out once.
+     let casts = crate::casts::Casts::new(o.b, n.b); if !casts.missing.is_empty() { mark(&format!("  nothing is known about {} functions: {}", casts.missing.len(), casts.missing.iter().take(if std::env::var_os("MIDAIR_WHY").is_some() { 400 } else { 5 }).map(|w| plain(text(*w))).collect::<Vec<_>>().join(", "))); }
+-    let far_params: Vec<(u32, u32, u32)> = { let n = n1; let b = n.b; let args = |t: u32| if let Type::Call { args, .. } = b.ty(t) { b.list(args) } else { &[] }; let back = |t: u32| if let Type::Call { back, .. } = b.ty(t) { back } else { 0 }; let parts = |t: u32| args(t).iter().copied().chain(Some(back(t)).filter(|x| *x != 0)); let size = 0x1001 + b.types.len(); let seat = |t: u32| if t < 0x1000 { t as usize } else { (0x1000 + (t.wrapping_sub(b.first)) as usize).min(size - 1) };
++    let rank = callers.first(); let far_params: Vec<(u32, u32, u32)> = { let n = n1; let b = n.b; let args = |t: u32| if let Type::Call { args, .. } = b.ty(t) { b.list(args) } else { &[] }; let back = |t: u32| if let Type::Call { back, .. } = b.ty(t) { back } else { 0 }; let parts = |t: u32| args(t).iter().copied().chain(Some(back(t)).filter(|x| *x != 0)); let size = 0x1001 + b.types.len(); let seat = |t: u32| if t < 0x1000 { t as usize } else { (0x1000 + (t.wrapping_sub(b.first)) as usize).min(size - 1) };
+       // What a function was made for is only in its name: the size of these types is in its code, even if the pointer it gets says nothing about them.
+       let made = Lists::all(pieces(total, 1 << 11, |x, y| { let mut o = Lists::new(); let mut seen: Map<&str, Vec<u32>> = Map::default(); let mut l = vec![]; for f in &b.funcs[x..y] { l.clear(); if args(f.ty).iter().any(|t| *t >= 0x1000 || t & 0x700 != 0) { for g in groups(text(f.name)) { l.extend(seen.entry(g).or_insert_with(|| { let mut l = vec![]; held(g, &n.whole, &mut l); l }).iter()); } } o.put(&mut l); } o }));
+       let used: Vec<u32> = { let mut has = vec![false; size]; let mut l = vec![]; for t in b.lists.iter().copied().chain(b.types.iter().filter_map(|t| if let Type::Call { back, .. } = t { Some(*back) } else { None })).chain(globals.list.iter().copied()).chain(made.list.iter().copied()).chain(casts.dug.iter().chain(&casts.hidden).copied()) { let i = seat(t); if !has[i] { has[i] = true; l.push(t); } } l };
+@@ -285,33 +293,44 @@
+       let (a, m) = (sets.join(&Lists::all(x)), sets.join(&Lists::all(y))); 
+       // What a function has from elsewhere, those that call it can get from it, as far as what it takes or gives leads there.
+       let own: Vec<u32> = (0..total).map(|i| { let mut x = e[i]; for t in globals.get(i) { x = sets.or(x, far(*t)); } x }).collect(); let mut kinds: Map<u32, u32> = Map::default(); let mut out = |j: usize, x: u32, sets: &mut Sets| { let t = b.funcs[j].ty; let s = *kinds.entry(t).or_insert_with(|| if t == 0 || parts(t).any(|u| open[seat(u)]) { every } else { parts(t).fold(0, |x, u| sets.or(x, far(u))) }); sets.and(x, s) };
+-      let mut gives = vec![0u32; total]; let mut got = vec![0u32; total]; let mut work: Vec<usize> = vec![]; for j in 0..total { if own[j] != 0 { gives[j] = out(j, own[j], &mut sets); if gives[j] != 0 { work.push(j); } } } while let Some(j) = work.pop() { for i in callers.get(j) { let i = *i as usize; let x = sets.or(got[i], gives[j]); if x == got[i] { continue; } got[i] = x; let x = sets.or(x, own[i]); let g = out(i, x, &mut sets); if g != gives[i] { gives[i] = g; work.push(i); } } }
++      let mut gives = vec![0u32; total]; let mut got = vec![0u32; total]; let mut work = Queue::new(&rank); for j in 0..total { if own[j] != 0 { gives[j] = out(j, own[j], &mut sets); if gives[j] != 0 { work.push(j); } } } while let Some(j) = work.pop() { for i in callers.get(j) { let i = *i as usize; let x = sets.or(got[i], gives[j]); if x == got[i] { continue; } got[i] = x; let x = sets.or(x, own[i]); let g = out(i, x, &mut sets); if g != gives[i] { gives[i] = g; work.push(i); } } }
+       a.into_iter().zip(m).zip(got.into_iter().zip(own)).map(|((a, m), (g, x))| { let a = sets.or(a, g); let x = sets.or(x, g); if a == 0 { (0, 0, 0) } else { (a, m, x) } }).collect() }; mark(&format!("  what they can get hold of: {} sets of {} types in {} blocks", sets.list.len(), all.len(), sets.blocks.len()));
+     let mut blame: Vec<u32> = far_params.iter().map(|(a, m, _)| sets.and(*a, *m)).collect(); /* What it gets hold of whoever calls it, and so do those that call it */ let mut always: Vec<u32> = far_params.iter().map(|(_, m, x)| sets.and(*x, *m)).collect(); let mut reasons: Vec<Why> = vec![]; let mut held = Sets::new(); let mut fixed: Vec<u32> = { let mut at: Map<Why, u32> = Map::default(); let mut l: Vec<(u32, BTreeSet<Why>)> = fixed.into_iter().collect(); l.sort_unstable_by_key(|x| x.0); let mut v = vec![0; total]; for (i, l) in l { let mut s = 0; for w in l { let i = *at.entry(w.clone()).or_insert_with(|| { reasons.push(w); reasons.len() as u32 - 1 }); let x = held.of([i]); s = held.or(s, x); } v[i as usize] = s; } v };
+     // 5. What takes over, and who has to change along because something it calls does not.
+     let at_old = Groups::new(pairs.iter().enumerate().map(|(p, (x, _))| (o.b.funcs[*x as usize].at, p as u32)).collect());
+     let own: Vec<bool> = pairs.iter().map(|(x, y)| oh[*x as usize] != nh[*y as usize]).collect(); let mut changed = own.clone();
++    let doors: Vec<Option<Why>> = pieces(count, 1 << 10, |x, y| (x..y).map(|p| if own[p] { entry(o.b, &o.b.funcs[pairs[p].0 as usize]) } else { None }).collect::<Vec<_>>()).concat();
+     let judge = |p: usize, o: &mut Side, n: &mut Side| -> BTreeSet<Why> { let (x, y) = (pairs[p].0 as usize, pairs[p].1 as usize); let mut w = BTreeSet::new(); let (f, g) = (&o.b.funcs[x], &n.b.funcs[y]);
+-        if f.ty == 0 || g.ty == 0 { w.insert(Why::NoTypes); } else { if o.label(f.ty) != n.label(g.ty) || o.shape(f.ty) != n.shape(g.ty) { w.insert(Why::Signature); } if !f.open || !g.open { w.insert(Why::Closed); } } if let Some(e) = entry(o.b, f) { w.insert(e); }
++        if f.ty == 0 || g.ty == 0 { w.insert(Why::NoTypes); } else { if o.label(f.ty) != n.label(g.ty) || o.shape(f.ty) != n.shape(g.ty) { w.insert(Why::Signature); } if !f.open || !g.open { w.insert(Why::Closed); } } w.extend(if own[p] { doors[p].clone() } else { entry(o.b, f) });
+         let at = at_old.get(f.at); if at.len() > 1 && at.iter().any(|q| { let q = pairs[*q as usize].1 as usize; n.b.funcs[q].at != g.at && nh[q] != nh[y] }) { w.insert(Why::Shared); } w };
+     // A function hands on what it was given, so what stops one stops its callers, as far as they can hand it over. What did
+     // not change is not in the way: calls to it end up in the old version. But who calls something that has to wait
+     // changes along with it, and that can put more in the way, so this goes on until nothing moves.
+-    let mut why: BTreeMap<usize, BTreeSet<Why>> = BTreeMap::new(); let live = |j: usize, changed: &[bool]| { let l = partner.get(j); l.is_empty() || l.iter().any(|p| changed[*p as usize]) };
+-    let mut work: Vec<usize> = (0..total).filter(|j| live(*j, &changed)).collect(); let mut on = vec![false; total]; for j in &work { on[*j] = true; } let mut told = vec![false; total];
+-    while let Some(j) = work.pop() { on[j] = false;
++    let mut why: Map<usize, BTreeSet<Why>> = Map::default(); let live = |j: usize, changed: &[bool]| { let l = partner.get(j); l.is_empty() || l.iter().any(|p| changed[*p as usize]) };
++    let mut work = Queue::new(&rank); for j in 0..total { if live(j, &changed) { work.push(j); } } let mut told = vec![false; total];
++    while let Some(j) = work.pop() {
+         for p in partner.get(j) { let p = *p as usize; if changed[p] && !why.contains_key(&p) { let w = judge(p, o, n); why.insert(p, w); } }
+         let stays = partner.get(j).iter().any(|p| { let p = *p as usize; changed[p] && (blame[j] != 0 || fixed[j] != 0 || !why[&p].is_empty()) }); let tell = stays && !told[j]; if tell { told[j] = true; } if blame[j] == 0 && fixed[j] == 0 && !tell { continue; }
+         for i in callers.get(j) { let i = *i as usize; let mut more = false; let b = sets.and(blame[j], far_params[i].0); let b = sets.or(blame[i], b); let x = sets.or(always[i], always[j]); let b = sets.or(b, x); let f = held.or(fixed[i], fixed[j]); if b != blame[i] || f != fixed[i] || x != always[i] { always[i] = x; blame[i] = b; fixed[i] = f; more = true; }
+-            if tell { for p in partner.get(i) { let p = *p as usize; if !changed[p] { changed[p] = true; more = true; } } } if more && !on[i] && live(i, &changed) { on[i] = true; work.push(i); } } }
+-    mark(&format!("  what stops what: {} sets in {} blocks", sets.list.len(), sets.blocks.len())); let mut shown: Map<u32, Vec<Why>> = Map::default(); for p in 0..count { if !changed[p] { continue; } let y = pairs[p].1 as usize; let w = why.entry(p).or_default(); if own[p] { if blame[y] != 0 { w.extend(shown.entry(blame[y]).or_insert_with(|| { let c = sets.count(blame[y]); (c > MANY).then(|| Why::More(c - MANY)).into_iter().chain(sets.each(blame[y]).take(MANY).map(|t| Why::Shape(Name(all[t])))).collect::<Vec<Why>>() }).iter().cloned()); } for t in held.each(fixed[y]) { w.insert(reasons[t].clone()); } } else if blame[y] != 0 || fixed[y] != 0 { w.insert(Why::Along); } }
+-    let jump: Vec<bool> = (0..count).map(|p| changed[p] && why.get(&p).is_none_or(|w| w.is_empty())).collect();
+-    Outcome { pairs, changed, jump, why, own, places, threads, shapes: all.iter().map(|w| text(*w).to_string()).collect(), fresh, removed }
++            if tell { for p in partner.get(i) { let p = *p as usize; if !changed[p] { changed[p] = true; more = true; } } } if more && live(i, &changed) { work.push(i); } } }
++    mark(&format!("  what stops what: {} sets in {} blocks", sets.list.len(), sets.blocks.len())); let jump: Vec<bool> = (0..count).map(|p| { let y = pairs[p].1 as usize; changed[p] && blame[y] == 0 && fixed[y] == 0 && why.get(&p).is_none_or(|w| w.is_empty()) }).collect();
++    Outcome { pairs, changed, jump, own, places, threads, fresh, removed, why, blame, fixed, reasons, held, sets, shapes: all }
+ }
+ 
+ /// Rows of numbers, one for each of many things that are numbered themselves.
+ pub struct Table { from: Vec<u32>, list: Vec<u32> }
+ impl Table { fn new(n: usize, l: Vec<(u32, u32)>) -> Self { let mut from = vec![0u32; n + 1]; for x in &l { from[x.0 as usize + 1] += 1; } for i in 0..n { from[i + 1] += from[i]; } Table { from, list: l.into_iter().map(|x| x.1).collect() } } fn get(&self, i: usize) -> &[u32] { &self.list[self.from[i] as usize..self.from[i + 1] as usize] } }
++impl Table {
++    /// An order in which whatever leads to others comes before them, as far as that is possible.
++    fn first(&self) -> Vec<u32> { let n = self.from.len() - 1; let (mut rank, mut next, mut work) = (vec![NONE; n], n as u32, vec![]); let mut seen = vec![false; n]; for root in 0..n { if seen[root] { continue; } seen[root] = true; work.push((root as u32, 0u32)); while let Some((x, i)) = work.last_mut() { let l = self.get(*x as usize); if let Some(k) = l.get(*i as usize) { *i += 1; let k = *k as usize; if !seen[k] { seen[k] = true; work.push((k as u32, 0)); } } else { next -= 1; rank[*x as usize] = next; work.pop(); } } } rank }
++}
++/// What is still to be done, each once, in a given order.
++struct Queue<'r> { rank: &'r [u32], what: Vec<u32>, bits: Vec<u64>, at: usize }
++impl<'r> Queue<'r> {
++    fn new(rank: &'r [u32]) -> Self { let mut what = vec![0; rank.len()]; for (i, r) in rank.iter().enumerate() { what[*r as usize] = i as u32; } Queue { rank, what, bits: vec![0; rank.len() / 64 + 1], at: 0 } }
++    fn push(&mut self, i: usize) { let r = self.rank[i] as usize; self.bits[r / 64] |= 1 << (r % 64); self.at = self.at.min(r / 64); }
++    fn pop(&mut self) -> Option<usize> { while *self.bits.get(self.at)? == 0 { self.at += 1; } let w = &mut self.bits[self.at]; let r = self.at * 64 + w.trailing_zeros() as usize; *w &= *w - 1; Some(self.what[r] as usize) }
++}
+ /// The types a name mentions between its brackets.
+ fn held(name: &str, whole: &Groups, out: &mut Vec<u32>) {
+     let Some(from) = name.find('<') else { return }; let b = name.as_bytes(); let (mut depth, mut start) = (0, from + 1);
+diff -ruN a/fast.rs b/fast.rs
+--- a/fast.rs	2026-12-30 11:55:43.220097200 +0100
++++ b/fast.rs	2026-12-30 11:55:43.397763200 +0100
+@@ -78,8 +78,8 @@
+ pub fn word(name: &str) -> Word { look(name, true).unwrap() }
+ /// The number of a name, if anything is called that.
+ pub fn known(name: &str) -> Option<Word> { look(name, false) }
+-/// How many names there are, and how long they are together.
+-pub fn counted() -> (usize, usize) { let mut l = (0, 0); for s in 0..SHARDS { let n = words().shards[s].lock().unwrap().count; l.0 += n; l.1 += (0..n).map(|i| text((i * SHARDS + s) as u32).len()).sum::<usize>(); } l }
++/// No name has this number or a higher one yet.
++pub fn words_end() -> usize { words().shards.iter().map(|s| s.lock().unwrap().count).max().unwrap_or(0) * SHARDS }
+ 
+ #[cfg(test)] mod tests {
+     use super::*;
+diff -ruN a/main.rs b/main.rs
+--- a/main.rs	2026-12-30 11:55:43.242182400 +0100
++++ b/main.rs	2026-12-30 11:55:43.402766500 +0100
+@@ -12,24 +12,25 @@
+     mark("start"); let args: Vec<String> = std::env::args().skip(1).filter(|a| !a.starts_with("--")).collect(); let all = std::env::args().any(|a| a == "--all"); let time = std::time::Instant::now();
+     if let [one] = &args[..] { if std::env::args().any(|a| a == "--pieces") { for p in pieces_of(Path::new(one))? { println!("{p}"); } return Ok(()); } let b = Build::read(Path::new(one))?; for f in &b.funcs { println!("{:x}+{:x} {} {} {}", f.at, f.len, if f.open { "open" } else { "closed" }, text(f.name), text(f.file)); } for d in &b.data { println!("{:x} data {}", d.at, text(d.name)); } println!("tls {:x}", b.tls); for f in &b.fixes { if f.kind == SECREL { println!("secrel at {:x} to {:x} says {:x}", f.at, f.to, b.u32(f.at)); } } return Ok(()); }
+     let [old, new, out] = &args[..] else { return Err("usage: midair-release <old.exe> <new.exe> <folder for the update> [--all]".into()) };
++    let folder = Path::new(out); std::fs::create_dir_all(folder)?; let copy = { let (from, to) = (Path::new(new).to_owned(), folder.join("new.bin")); std::thread::spawn(move || std::fs::copy(from, to)) };
+     let (o, n) = (Build::read(Path::new(old))?, Build::read(Path::new(new))?); let read = time.elapsed();
+     mark("both read"); let (none, names) = (names::Names::default(), names::Names::learn(&o, &n)); mark("names"); let (mut a, mut b) = std::thread::scope(|s| { let a = s.spawn(|| Side::new(&o, &none)); let b = Side::new(&n, &names); (a.join().unwrap(), b) }); mark("  sides"); let meaning: Vec<String> = std::env::args().filter_map(|a| a.strip_prefix("--meaning=").map(|m| m.split(',').map(String::from).collect::<Vec<_>>())).flatten().collect(); let r = compare(&mut a, &mut b, &meaning);
+     mark("compared"); let mut steps: Vec<u8> = vec![]; let mut put = |what: u8, a: u32, b: u32, c: u32| { steps.push(what); for x in [a, b, c] { steps.extend(x.to_le_bytes()); } };
+-    let mut live: Vec<&str> = vec![]; let mut back = std::collections::HashSet::new(); let mut done = std::collections::HashSet::new(); for (p, (x, y)) in r.pairs.iter().enumerate() { let (f, g) = (&o.funcs[*x as usize], &n.funcs[*y as usize]); if r.jump[p] { if done.insert(f.at) { put(JUMP, f.at, g.at, f.len); live.push(lang::plain(text(f.name))); } } else if !r.changed[p] && g.len >= 5 && back.insert(g.at) { put(BACK, g.at, f.at, 0); } }
++    let mut live: Vec<&str> = vec![]; let mut away: Vec<(u32, u32)> = vec![]; let (mut back, mut done): (Set<u32>, Set<u32>) = Default::default(); for (p, (x, y)) in r.pairs.iter().enumerate() { let (f, g) = (&o.funcs[*x as usize], &n.funcs[*y as usize]); if r.jump[p] { if done.insert(f.at) { put(JUMP, f.at, g.at, f.len); live.push(lang::plain(text(f.name))); } } else if !r.changed[p] && g.len >= 5 && back.insert(g.at) { put(BACK, g.at, f.at, 0); away.push((g.at, g.at + g.len)); } }
+     // A function that goes back to its old version is never run, and its first bytes are the way there.
+-    let mut away: Vec<(u32, u32)> = back.iter().filter_map(|a| n.funcs.binary_search_by_key(a, |f| f.at).ok().map(|i| (*a, *a + n.funcs[i].len))).collect(); away.sort_unstable();
++    away.sort_unstable();
+     let mut more = pieces(n.fixes.len(), 1 << 16, |from, to| { let mut out: Vec<(u8, u32, u32, u32)> = vec![]; for k in from..to { let f = &n.fixes[k]; if n.runs(f.to) { continue; } let i = away.partition_point(|a| a.0 <= f.at); if i > 0 && f.at < away[i - 1].1 { continue; } match b.find(k) {
+         At::Data(d) if n.writable(d) => if let Some(q) = r.places.get(&d) { let off = b.off(k); match f.kind { ADDR64 => out.push((ABS, f.at, (*q as i64 + off.max(0)) as u32, off.min(0) as i32 as u32)), k if is_rel(k) => out.push((REL, f.at, *q, (f.at as i64 + 4 + (k as i64 - 4) - off) as u32)), _ => {} } },
+         At::Thread(d) => if let Some(q) = r.threads.get(&d) { out.push((TLS, f.at, q - o.tls, b.off(k) as i32 as u32)); }, _ => {} } } out });
+     for (w, x, y, z) in more.drain(..).flatten() { put(w, x, y, z); }
+     for (q, p) in &r.places { put(PLACE, *q, *p, b.end(*q) - q); } for (q, p) in &r.threads { let next = r.threads.range(q + 1..).next().map_or(4096, |x| x.0 - q); put(THREAD, q - n.tls, p - o.tls, next); }
+     for (at, was) in ids(&o, &n, &names) { put(ID, at, was as u32, (was >> 32) as u32); }
+-    mark("steps and ids");  let folder = Path::new(out); std::fs::create_dir_all(folder)?; std::fs::write(folder.join("new.bin"), n.file)?; let mut head = b"MID1".to_vec(); head.extend(o.stamp.to_le_bytes()); head.extend(n.stamp.to_le_bytes()); head.extend((steps.len() as u32 / 13).to_le_bytes()); head.extend(&steps); head.extend(live.join("\n").as_bytes()); std::fs::write(folder.join("update.part"), head)?; std::fs::rename(folder.join("update.part"), folder.join("update.bin"))?;
++    mark("steps and ids");  copy.join().map_err(|_| "the new program could not be copied")??; let mut head = b"MID1".to_vec(); head.extend(o.stamp.to_le_bytes()); head.extend(n.stamp.to_le_bytes()); head.extend((steps.len() as u32 / 13).to_le_bytes()); head.extend(&steps); head.extend(live.join("\n").as_bytes()); std::fs::write(folder.join("update.part"), head)?; std::fs::rename(folder.join("update.part"), folder.join("update.bin"))?;
+ 
+     mark("written"); let count = r.jump.iter().filter(|j| **j).count(); println!("{count} functions take over at once, {} are new, {} are gone. Read in {:.1?}, compared in {:.1?}.", r.fresh, r.removed, read, time.elapsed() - read);
+     if !r.shapes.is_empty() { println!("{} types lie in memory differently: what already exists keeps its old code, everything new gets the new code.", r.shapes.len()); }
+     let mut late: Vec<(&str, usize)> = r.pairs.iter().enumerate().filter(|(p, _)| r.own[*p] && !r.jump[*p]).map(|(p, (x, _))| (lang::plain(text(o.funcs[*x as usize].name)), p)).collect(); late.sort();
+-    if !late.is_empty() { println!("{} changed functions wait for something new to work on:", late.len()); for (f, p) in late.iter().take(if all { usize::MAX } else { 15 }) { let w = r.why[p].iter().map(|w| w.to_string()).collect::<Vec<_>>().join("; "); println!("  {f}: {}", if all { w.clone() } else { w.chars().take(160).collect() }); } if late.len() > 15 && !all { println!("  … --all shows the rest"); } }
++    if !late.is_empty() { println!("{} changed functions wait for something new to work on:", late.len()); for (f, p) in late.iter().take(if all { usize::MAX } else { 15 }) { let w = r.why(*p).iter().map(|w| w.to_string()).collect::<Vec<_>>().join("; "); println!("  {f}: {}", if all { w.clone() } else { w.chars().take(160).collect() }); } if late.len() > 15 && !all { println!("  … --all shows the rest"); } }
+     if !names.unsure.is_empty() { println!("{} things without a name cannot be told apart, so the old ones stay as they are: {}", names.unsure.len(), names.unsure.iter().take(8).cloned().collect::<Vec<_>>().join(", ")); }
+     if all { for (p, (x, _)) in r.pairs.iter().enumerate() { if r.jump[p] { println!("  live {}", lang::plain(text(o.funcs[*x as usize].name))); } } }
+     Ok(())
+@@ -40,7 +41,7 @@
+ /// type both know, it gets the one the old version uses. This also goes for types with another shape: what may touch them is
+ /// decided in `compare`, and half of the code going by one number and half by the other would find nothing at all.
+ fn ids(o: &Build, n: &Build, names: &names::Names) -> Vec<(u32, u64)> {
+-    let all = |b: &Build, names: &names::Names| { let mut m: Map<Word, std::collections::BTreeSet<(u64, u64)>> = Map::default(); for f in b.funcs.iter().filter(|f| f.len > 0 && lang::numbers(text(f.name))) { if let Some(i) = id(b, f) { m.entry(names.old(f.name)).or_default().insert(i); } } m };
++    let all = |b: &Build, names: &names::Names| { let mut m: Map<Word, std::collections::BTreeSet<(u64, u64)>> = Map::default(); for f in pieces(b.funcs.len(), 1 << 14, |x, y| b.funcs[x..y].iter().filter(|f| f.len > 0 && lang::numbers(text(f.name))).collect::<Vec<_>>()).concat() { if let Some(i) = id(b, f) { m.entry(names.old(f.name)).or_default().insert(i); } } m };
+     let (a, b) = (all(o, &names::Names::default()), all(n, names)); let mut to: Map<u64, u64> = Map::default();
+     let mut l: Vec<_> = b.iter().collect(); l.sort_by_key(|x| text(*x.0)); for (name, x) in l { let Some(y) = a.get(name) else { continue }; if x.len() != 1 || y.len() != 1 { continue; } let (x, y) = (x.first().unwrap(), y.first().unwrap()); to.insert(x.0, y.0); to.insert(x.1, y.1); }
+     if to.is_empty() { return vec![]; } let mut first = vec![false; 1 << 16]; for k in to.keys() { first[(*k & 0xffff) as usize] = true; } let step = 1 << 20; let mut out = vec![];
+diff -ruN a/places.rs b/places.rs
+--- a/places.rs	2026-12-30 11:55:43.260699100 +0100
++++ b/places.rs	2026-12-30 11:55:43.406278300 +0100
+@@ -13,7 +13,7 @@
+ }
+ 
+ /// Everything has a number: first the places where functions start, then where data starts, then the threads' own variables.
+-pub struct Places { pub heads: Quick, /** The first function at each such place. */ pub who: Vec<u32>, pub starts: Quick, pub own: Quick, /** What each address of the build leads to. */ pub to: Vec<u32>, /** A print of each function, and of all data that stays as it is. */ pub funcs: Vec<u64>, pub data: Vec<u64> }
++pub struct Places { pub heads: Quick, /** The first function at each such place. */ pub who: Vec<u32>, pub starts: Quick, pub own: Quick, /** What each address of the build leads to. */ pub to: Vec<u32>, /** A print of each function, and of all data that stays as it is. */ pub funcs: Vec<u64>, pub data: Vec<u64>, /** Which packages a place belongs to, as a number of `Build::sets`. */ pub marks: Quick, pub mark: Vec<u32> }
+ /// An address that leads to nothing anybody knows.
+ pub const LOST: u32 = u32::MAX;
+ 
+@@ -25,7 +25,7 @@
+         let more = pieces(b.fixes.len(), 1 << 18, |x, y| { let (mut far, mut own) = (vec![], vec![]); for f in &b.fixes[x..y] { if f.kind == SECREL { own.push(f.to); } else if f.to > end { far.push(f.to); } else if !b.runs(f.to) { set(f.to); } } own.sort_unstable(); own.dedup(); (far, own) }); let (far, own): (Vec<Vec<u32>>, Vec<Vec<u32>>) = more.into_iter().unzip();
+         for d in &b.data { set(d.at); } for s in &b.sections { set(s.at); set(s.at + s.size); } for c in b.chunks.iter().filter(|c| c.1 > 0 && !b.runs(c.0)) { set(c.0); set(c.0 + c.1); }
+         let mut starts: Vec<u32> = pieces(bits.len(), 1 << 16, |x, y| { let mut l = vec![]; for i in x..y { let mut w = bits[i].load(Relaxed); while w != 0 { l.push(i as u32 * 64 + w.trailing_zeros()); w &= w - 1; } } l }).concat(); drop(bits); let mut far = far.concat(); far.sort_unstable(); far.dedup(); starts.extend(far);
+-        let mut own = own.concat(); own.sort_unstable(); own.dedup(); let mut p = Places { heads, who, starts: Quick::new(starts, end), own: Quick::new(own, end), to: vec![], funcs: vec![], data: vec![] };
++        let mut own = own.concat(); own.sort_unstable(); own.dedup(); let mut p = Places { heads, who, starts: Quick::new(starts, end), own: Quick::new(own, end), to: vec![], funcs: vec![], data: vec![], marks: Quick::default(), mark: vec![] }; let l = sort(b.marks.iter().map(|(a, s)| (*a, *s)).collect::<Vec<_>>(), |x| x.0); p.marks = Quick::new(l.iter().map(|x| x.0).collect(), end); p.mark = l.into_iter().map(|x| x.1).collect();
+         p.to = fill(b.fixes.len(), 1 << 16, |x, y| b.fixes[x..y].iter().map(|f| p.leads(b, f)));
+         p.funcs = pieces(b.funcs.len(), 1 << 13, |x, y| { let mut room = Room::default(); let l = &b.funcs[x..y]; let mut v: Vec<u64> = Vec::with_capacity(l.len()); for (i, f) in l.iter().enumerate() { let same = i > 0 && l[i - 1].at == f.at && l[i - 1].len == f.len; v.push(if same { v[i - 1] } else { p.print(b, f.at, f.at + f.len, &mut room) }); } b.forget(l[0].at, l[l.len() - 1].at); v }).concat();
+         p.data = pieces(p.starts.l.len(), 1 << 14, |x, y| { let mut room = Room::default(); let v: Vec<u64> = (x..y).map(|i| if b.writable(p.starts.l[i]) { 0 } else { p.print(b, p.starts.l[i], p.end(b, i), &mut room) }).collect(); b.forget(p.starts.l[x], p.starts.l[y - 1]); v }).concat(); p

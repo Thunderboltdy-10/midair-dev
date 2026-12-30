@@ -1,0 +1,3 @@
+# small.sh <exe>: small pairs, both ways, against what the unchanged tool made of them
+cd "$PERF"; one() { mkdir -p out/s/$3; $4 $1 $2 out/s/$3 --all > out/s/$3/said.txt 2> out/s/$3/err.txt; rm -f out/s/$3/new.bin; [ -n "$5" ] && return; cmp -s out/s/$3/update.bin out/sref/$3/update.bin && diff -q <(sed 1d out/s/$3/said.txt) <(sed 1d out/sref/$3/said.txt) > /dev/null && echo -n "ok " || echo "DIFFERENT $3"; }
+[ "$2" = ref ] && rm -rf out/sref; i=0; while read -r a b; do i=$((i+1)); one "$a" "$b" $i "$1" "$2" < /dev/null & [ $((i % 4)) = 0 ] && wait; done < pairs.txt; wait; [ "$2" = ref ] && mv out/s out/sref; echo "$i pairs"

@@ -1,0 +1,12 @@
+[package]
+name = "midair-c"
+version = "0.1.0"
+edition = "2021"
+description = "Updates a running C or C++ program without a restart: midair.h and one library"
+
+[lib]
+name = "midair_c"
+crate-type = ["cdylib"]
+
+[dependencies]
+midair = { path = "../midair" }

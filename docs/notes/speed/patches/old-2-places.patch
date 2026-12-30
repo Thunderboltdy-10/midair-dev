@@ -1,0 +1,311 @@
+diff -ruN a/compare.rs b/compare.rs
+--- a/compare.rs	2026-12-30 11:55:41.407795300 +0100
++++ b/compare.rs	2026-12-30 11:55:41.605552800 +0100
+@@ -5,6 +5,7 @@
+ //! for what already exists, and whoever calls it is treated as changed too, up to the first place where new things are made.
+ use crate::fast::*;
+ use crate::lang::{self, plain, raw as raw_name, Holds};
++use crate::places::*;
+ use crate::read::*;
+ use std::collections::{BTreeMap, BTreeSet};
+ use std::hash::{Hash, Hasher};
+@@ -21,28 +22,16 @@
+     fn new(mut l: Vec<(u32, u32)>) -> Self { l.sort_unstable(); l.dedup(); let mut at: Map<u32, Span> = Map::default(); for (i, x) in l.iter().enumerate() { at.entry(x.0).or_insert(Span { at: i as u32, n: 0 }).n += 1; } Groups { at, list: l.into_iter().map(|x| x.1).collect() } }
+     pub fn get(&self, k: u32) -> &[u32] { self.at.get(&k).map_or(&[], |s| &self.list[s.at as usize..(s.at + s.n) as usize]) }
+ }
+-/// Finds the last of many sorted addresses that is not after a given one, without a search through all of them.
+-#[derive(Default)] struct Quick { l: Vec<u32>, near: Vec<u32> }
+-impl Quick {
+-    fn new(l: Vec<u32>, end: u32) -> Self { let mut near = vec![0u32; (end >> 8) as usize + 2]; let mut i = 0; for (k, n) in near.iter_mut().enumerate() { while i < l.len() && (l[i] as u64) < (k as u64) << 8 { i += 1; } *n = i as u32; } Quick { l, near } }
+-    #[inline] fn last(&self, at: u32) -> Option<usize> { let k = (at >> 8) as usize; let (a, b) = if k + 1 < self.near.len() { (self.near[k] as usize, self.near[k + 1] as usize) } else { (0, self.l.len()) }; let i = a + self.l[a..b].partition_point(|s| *s <= at); i.checked_sub(1) }
+-    #[inline] fn is(&self, at: u32) -> Option<usize> { self.last(at).filter(|i| self.l[*i] == at) }
+-}
+ 
+ pub struct Side<'a> {
+-    pub b: &'a Build, starts: Quick, names: Map<u32, Word>, threads: Map<u32, Word>, heads: Quick, who: Vec<u32>, data: Vec<u64>, code: Map<u32, u64>,
+-    pub rename: &'a crate::names::Names, shapes: Vec<u64>, whole: Groups, tags: Map<u32, u64>, twins: Set<u32>, exact: Map<u32, u64>, bare: Bare, labels: Vec<u64>, inner: Vec<Span>, within: Vec<u32>, called: Vec<Word>, dyns: Map<u32, Vec<Word>>, gives: Map<Word, Vec<u32>>, /** Which functions are Rust's own. */ plain: Vec<bool>,
++    pub b: &'a Build, p: Places, names: Map<u32, Word>, threads: Map<u32, Word>,
++    pub rename: &'a crate::names::Names, shapes: Vec<u64>, whole: Groups, tags: Map<u32, u64>, /** Places of functions that share their name with others. */ twins: Vec<bool>, exact: Map<u32, u64>, labels: Vec<u64>, inner: Vec<Span>, within: Vec<u32>, called: Vec<Word>, dyns: Map<u32, Vec<Word>>, gives: Map<Word, Vec<u32>>, /** Which functions are Rust's own. */ plain: Vec<bool>,
+ }
+ 
+-/// The nameless things of a build: where they are, a print of each, and which others each points to.
+-#[derive(Default)] struct Bare { l: Vec<(u32, u32)>, id: Quick, own: Vec<u64>, from: Vec<u32>, kids: Vec<u32>, twin: Vec<bool> }
+-type Kids = (u64, Vec<u32>);
+-
+ impl<'a> Side<'a> {
+     pub fn new(b: &'a Build, rename: &'a crate::names::Names) -> Self {
+-        let mut starts: Vec<u32> = b.fixes.iter().filter(|f| f.kind != SECREL && !b.runs(f.to)).map(|f| f.to).collect(); starts.sort_unstable(); starts.dedup(); starts.extend(b.data.iter().map(|d| d.at)); starts.extend(b.sections.iter().flat_map(|s| [s.at, s.at + s.size])); starts.extend(b.chunks.iter().filter(|c| c.1 > 0 && !b.runs(c.0)).flat_map(|c| [c.0, c.0 + c.1])); starts.sort_unstable(); starts.dedup();
+         let mut names = Map::default(); for d in &b.data { names.entry(d.at).or_insert_with(|| rename.old(d.name)); }
+-        let threads = b.threads.iter().chain(b.data.iter()).map(|d| (d.at, rename.old(d.name))).collect(); let mut heads: Vec<(u32, u32)> = b.funcs.iter().enumerate().map(|(i, f)| (f.at, i as u32)).collect(); heads.dedup_by_key(|h| h.0); let end = b.end();
++        let threads = b.threads.iter().chain(b.data.iter()).map(|d| (d.at, rename.old(d.name))).collect(); let p = Places::new(b); crate::mark("    places");
+         let whole = Groups::new(b.all_types().filter_map(|(i, t)| if let Type::Parts { name, whole: true, .. } = t { Some((*name, i)) } else { None }).collect());
+         // What a list holds is not in its layout, where it is only bytes somewhere, but in its name: `Vec<app::Item>`.
+         type Found = (Vec<(u32, Vec<u32>)>, Vec<(u32, Vec<Word>)>);
+@@ -50,56 +39,41 @@
+             let l: Vec<Word> = lang::traits(name).into_iter().map(|x| word(&rename.to_old(x))).collect(); if !l.is_empty() { o.1.push((t, l)); }
+             let mut v = vec![]; held(name, &whole, &mut v); if !v.is_empty() { o.0.push((t, v)); } } o });
+         let mut inner = vec![Span::default(); b.types.len()]; let mut within = vec![]; let mut dyns = Map::default(); for (a, d) in l { for (t, v) in a { inner[(t - b.first) as usize] = Span { at: within.len() as u32, n: v.len() as u32 }; within.extend(v); } dyns.extend(d); }
+-        Side { b, starts: Quick::new(starts, end), names, threads, who: heads.iter().map(|h| h.1).collect(), heads: Quick::new(heads.iter().map(|h| h.0).collect(), end), data: vec![], code: Map::default(), rename, shapes: vec![0; b.types.len()], whole, tags: Map::default(), twins: Set::default(), exact: Map::default(), bare: Bare::default(), labels: vec![0; b.types.len()], inner, within, called: vec![], dyns, gives: Map::default(), plain: spread(b.funcs.len(), |i| lang::plain_own(text(b.funcs[i].name))) }
+-    }
+-    pub fn find(&self, f: &Fix) -> (At, i64) {
+-        let add = self.b.add(f); if f.kind == SECREL { return (At::Thread(f.to), add); }
+-        if self.b.runs(f.to) { let Some(i) = self.heads.last(f.to) else { return (At::Lost, 0) }; let (at, n) = (self.heads.l[i], self.who[i] as usize); let len = self.b.funcs[n].len; if len > 0 && f.to >= at + len { return (At::Lost, 0); } return (At::Func(n), (f.to - at) as i64 + add); }
+-        let Some(i) = self.starts.last(f.to) else { return (At::Lost, 0) }; let at = self.starts.l[i]; (At::Data(at), (f.to - at) as i64 + add)
++        Side { b, p, names, threads, rename, shapes: vec![0; b.types.len()], whole, tags: Map::default(), twins: vec![], exact: Map::default(), labels: vec![0; b.types.len()], inner, within, called: vec![], dyns, gives: Map::default(), plain: spread(b.funcs.len(), |i| lang::plain_own(text(b.funcs[i].name))) }
+     }
++    /// What an address leads to, by its number.
++    #[inline] pub fn find(&self, k: usize) -> At { match self.p.to[k] { LOST => At::Lost, i => self.thing(i as usize) } }
++    fn thing(&self, i: usize) -> At { let h = self.p.heads.l.len(); if i < h { At::Func(self.p.who[i] as usize) } else if i < h + self.p.starts.l.len() { At::Data(self.p.starts.l[i - h]) } else { At::Thread(self.p.at(i)) } }
++    /// How far into it.
++    pub fn off(&self, k: usize) -> i64 { self.p.off(self.b, k) }
+     /// Says which version of a package something belongs to, if a program has more than one of it.
+     fn tag(&self, at: u32) -> u64 { self.tags.get(&at).copied().unwrap_or(0) }
+     fn set_tags(&mut self, many: &Set<String>) { let l: Vec<u64> = self.b.sets.iter().map(|l| { let l: Vec<&(String, String)> = l.iter().map(|i| &self.b.packs[*i as usize]).filter(|p| many.contains(&p.0)).collect(); if l.is_empty() { 0 } else { hash(&l) | 1 } }).collect(); self.tags = self.b.marks.iter().filter(|(_, s)| l[**s as usize] != 0).map(|(a, s)| (*a, l[*s as usize])).collect(); }
+-    fn set_twins(&mut self, many: &Set<(u32, u64)>, ids: &[u32]) { self.twins = self.b.funcs.iter().zip(ids).filter(|(f, i)| **i != NONE && many.contains(&(**i, self.tag(f.at)))).map(|(f, _)| f.at).collect(); }
+-    pub fn end(&self, at: u32) -> u32 { let i = self.starts.last(at).map_or(0, |i| i + 1); self.starts.l.get(i).copied().unwrap_or(at) }
++    fn set_twins(&mut self, many: &Set<(u32, u64)>, ids: &[u32]) { let mut l = vec![false; self.p.heads.l.len()]; let mut h = 0; for (f, i) in self.b.funcs.iter().zip(ids) { if self.p.heads.l[h] != f.at { h += 1; } if *i != NONE && many.contains(&(*i, self.tag(f.at))) { l[h] = true; } } self.twins = l; }
++    pub fn end(&self, at: u32) -> u32 { let i = self.p.starts.last(at).map_or(0, |i| i + 1); self.p.starts.l.get(i).copied().unwrap_or(at) }
+     pub fn name(&self, at: u32) -> Option<Word> { self.names.get(&at).copied() }
+     pub fn thread(&self, at: u32) -> Option<Word> { self.threads.get(&at).copied() }
+-    /// What a function is called, by its place.
+-    fn call(&self, at: u32) -> Word { self.heads.is(at).map_or(NONE, |i| self.called[i]) }
+-    fn bytes(&self, at: u32, end: u32, h: &mut Print) { let all = self.b.bytes(at, end); let cut = |a: u32, b: u32| &all[((a - at) as usize).min(all.len())..((b.max(a) - at) as usize).min(all.len())]; let mut p = at; for f in self.b.fixes_in(at, end) { let size = if f.kind == ADDR64 { 8 } else { 4 }; h.write(cut(p, f.at.max(p))); p = (f.at + size).min(end); ((f.at - at) as u64 | (f.kind as u64) << 32).hash(h); } h.write(cut(p, end)); }
+-    /// What a place stands for, in words that mean the same in both builds. What has no name is only known by what is in it.
+-    fn says(&self, f: &Fix, h: &mut Print) -> Option<u32> { let (t, off) = self.find(f); (off as u64).hash(h); match t {
+-        At::Func(n) if self.b.funcs[n].name == nameless() => return Some(self.b.funcs[n].at),
+-        At::Func(n) if self.twins.contains(&self.b.funcs[n].at) => { 1u8.hash(h); self.call(self.b.funcs[n].at).hash(h); return Some(self.b.funcs[n].at); }
+-        At::Func(n) => { 1u8.hash(h); self.tag(self.b.funcs[n].at).hash(h); self.call(self.b.funcs[n].at).hash(h); }
+-        At::Thread(a) => { 2u8.hash(h); self.tag(a).hash(h); self.thread(a).unwrap_or(NONE).hash(h); }
+-        At::Data(a) if self.b.writable(a) || self.name(a).is_some_and(|n| text(n).starts_with("__imp_")) => { 3u8.hash(h); self.tag(a).hash(h); self.name(a).unwrap_or(NONE).hash(h); }
+-        At::Data(a) => return Some(a),
+-        At::Lost => (4u8, f.to, self.b.stamp, self.b.funcs.len()).hash(h) } None }
+-    /// Everything between two addresses, and the nameless things it points to.
+-    fn part(&self, at: u32, end: u32, kids: &mut Vec<u32>) -> u64 { let mut h = Print::default(); self.bytes(at, end, &mut h); for f in self.b.fixes_in(at, end) { kids.extend(self.says(f, &mut h)); } h.finish() }
+-    /// What is in a nameless thing, which others it points to, and whether any of what it points to is a twin.
+-    fn kids(&self, x: (u32, u32), id: &Quick) -> (Kids, bool) { let mut some = vec![]; let h = self.part(x.0, x.1, &mut some); let twin = some.iter().any(|a| self.twins.contains(a)); ((h, some.into_iter().filter_map(|a| id.is(a).map(|i| i as u32)).collect()), twin) }
+     /// The linker keeps functions with the same content only once, under all their names. The one both builds know stands for it.
+-    pub fn call_them(&mut self, both: &Set<Word>) { let mut called = vec![NONE; self.who.len()]; for (i, c) in called.iter_mut().enumerate() { let at = self.heads.l[i]; for f in self.b.funcs[self.who[i] as usize..].iter().take_while(|f| f.at == at) { if f.name == nameless() { continue; } let n = self.rename.old(f.name); if *c == NONE || (!both.contains(&n), text(n)) < (!both.contains(c), text(*c)) { *c = n; } } } self.called = called; }
++    pub fn call_them(&mut self, both: &Set<Word>) { let mut called = vec![NONE; self.p.who.len()]; for (i, c) in called.iter_mut().enumerate() { let at = self.p.heads.l[i]; for f in self.b.funcs[self.p.who[i] as usize..].iter().take_while(|f| f.at == at) { if f.name == nameless() { continue; } let n = self.rename.old(f.name); if *c == NONE || (!both.contains(&n), text(n)) < (!both.contains(c), text(*c)) { *c = n; } } } self.called = called; }
++    /// What each thing stands for, in words that mean the same in both builds. What has no name is only known by what is in it.
+     /// Nameless things may point to each other in circles. Such a circle gets its value as a whole, so that it does not matter where one comes in.
+-    /// It is asked twice, the second time with fewer twins, and then only what has to do with those is looked at again.
+-    fn nameless(&mut self, again: bool) {
+-        let s = &*self; let bare = if again { let old = &s.bare; let l: Vec<Vec<(Kids, bool)>> = pieces(old.l.len(), 1 << 13, |a, e| (a..e).map(|i| if old.twin[i] { s.kids(old.l[i], &old.id) } else { (Kids::default(), false) }).collect()); let mut n = Bare { from: vec![0], ..Default::default() }; n.own.reserve(old.own.len()); n.kids.reserve(old.kids.len()); for (i, (k, _)) in l.into_iter().flatten().enumerate() { if old.twin[i] { n.own.push(k.0); n.kids.extend(k.1); } else { n.own.push(old.own[i]); n.kids.extend_from_slice(&old.kids[old.from[i] as usize..old.from[i + 1] as usize]); } n.from.push(n.kids.len() as u32); } n } else {
+-            let mut l: Vec<(u32, u32)> = pieces(s.starts.l.len(), 1 << 16, |a, e| s.starts.l[a..e].iter().enumerate().filter_map(|(i, at)| s.b.section(*at).filter(|x| x.flags & 0xa000_0000 == 0).map(|x| (*at, s.starts.l.get(a + i + 1).copied().unwrap_or(*at).min(x.at + x.size)))).collect::<Vec<_>>()).into_iter().flatten().collect(); l.extend(s.b.funcs.iter().filter(|f| f.name == nameless() || s.twins.contains(&f.at)).map(|f| (f.at, f.at + f.len))); l.sort(); l.dedup_by_key(|x| x.0);
+-            let id = Quick::new(l.iter().map(|x| x.0).collect(), s.b.end()); let mut n = Bare { from: vec![0], ..Default::default() }; for (h, c, k, t) in pieces(l.len(), 1 << 12, |a, e| { let (mut h, mut c, mut k, mut t) = (vec![], vec![], vec![], vec![]); for x in &l[a..e] { let (x, twin) = s.kids(*x, &id); h.push(x.0); c.push(x.1.len() as u32); k.extend(x.1); t.push(twin); } (h, c, k, t) }) { n.own.extend(h); for c in c { n.from.push(n.from.last().unwrap() + c); } n.kids.extend(k); n.twin.extend(t); } n.l = l; n.id = id; n };
+-        let n = bare.own.len(); let (own, from, kids) = (&bare.own, &bare.from, &bare.kids); let of = |x: usize| &kids[from[x] as usize..from[x + 1] as usize]; let mut value = own.clone(); let (mut num, mut low, mut on, mut stack, mut count) = (vec![0u32; n], vec![0u32; n], vec![false; n], vec![], 0);
+-        for root in 0..n { if num[root] > 0 { continue; } count += 1; num[root] = count; low[root] = count; on[root] = true; stack.push(root); let mut work = vec![(root, 0usize)];
+-            while let Some((x, i)) = work.last_mut() { let x = *x; if *i < of(x).len() { let k = of(x)[*i] as usize; *i += 1; if num[k] == 0 { count += 1; num[k] = count; low[k] = count; on[k] = true; stack.push(k); work.push((k, 0)); } else if on[k] { low[x] = low[x].min(num[k]); } continue; }
+-                work.pop(); if let Some((p, _)) = work.last() { low[*p] = low[*p].min(low[x]); } if low[x] != num[x] { continue; }
+-                let round = |value: &Vec<u64>, y: usize| { let mut h = Print::default(); own[y].hash(&mut h); for k in of(y) { value[*k as usize].hash(&mut h); } h.finish() };
+-                if stack.last() == Some(&x) { stack.pop(); on[x] = false; if !of(x).contains(&(x as u32)) { value[x] = round(&value, x); continue; } stack.push(x); }
+-                let mut group = vec![]; loop { let y = stack.pop().unwrap(); on[y] = false; group.push(y); if y == x { break; } }
+-                for _ in 0..4 { let new: Vec<u64> = group.iter().map(|y| round(&value, *y)).collect(); for (y, v) in group.iter().zip(new) { value[*y] = v; } } let mut all: Vec<u64> = group.iter().map(|y| value[*y]).collect(); all.sort_unstable(); for y in &group { value[*y] = hash(&(value[*y], &all)); } } }
+-        let l = if again { &self.bare.l } else { &bare.l }; let mut data = vec![0u64; self.starts.l.len()]; let mut code = Map::default(); let mut i = 0; for (x, v) in l.iter().zip(value) { while i < self.starts.l.len() && self.starts.l[i] < x.0 { i += 1; } if self.starts.l.get(i) == Some(&x.0) { data[i] = v; } else { code.insert(x.0, v); } } self.data = data; self.code = code; self.bare = if again { Bare::default() } else { bare };
++    fn values(&self) -> Vec<u64> {
++        let (b, p) = (self.b, &self.p); let h = p.heads.l.len(); let mut v: Vec<u64> = fill(p.count(), 1 << 14, |x, y| (x..y).map(|i| match self.thing(i) {
++            At::Func(n) => if b.funcs[n].name == nameless() || self.twins[i] { 0 } else { hash(&(1u8, self.tag(b.funcs[n].at), self.called[i])).max(1) },
++            At::Data(a) => if b.writable(a) || self.name(a).is_some_and(|n| text(n).starts_with("__imp_")) { hash(&(3u8, self.tag(a), self.name(a).unwrap_or(NONE))).max(1) } else { 0 }, At::Thread(a) => hash(&(2u8, self.tag(a), self.thread(a).unwrap_or(NONE))).max(1), At::Lost => 0 }));
++        let of = |i: usize| -> (u64, &[u32]) { let (h, x, y) = if i < h { let n = p.short(b, i); let f = &b.funcs[n]; (p.funcs[n], f.at, f.at + f.len) } else { (p.data[i - h], p.starts.l[i - h], p.end(b, i - h)) }; (h, &p.to[b.which(x, y)]) };
++        let round = |v: &[u64], i: usize| { let (x, l) = of(i); let x = fold(x, l, v); if i < h && self.twins[i] { hash(&(1u8, self.called[i], x)).max(1) } else { x } };
++        // Most of them only point to things that already have a value.
++        let mut left: Vec<u32> = (0..v.len()).filter(|i| v[*i] == 0).map(|i| i as u32).collect(); loop { let l = { let v = &v; pieces(left.len(), 1 << 12, |x, y| left[x..y].iter().map(|i| if of(*i as usize).1.iter().all(|k| *k == LOST || v[*k as usize] != 0) { round(v, *i as usize) } else { 0 }).collect::<Vec<u64>>()).concat() }; let had = left.len(); for (i, x) in left.iter().zip(&l) { v[*i as usize] = *x; } left.retain(|i| v[*i as usize] == 0); if left.len() > had / 2 || left.is_empty() { break; } }
++        let n = if left.is_empty() { 0 } else { v.len() }; let (mut num, mut low, mut stack, mut count) = (vec![0u32; n], vec![0u32; n], vec![], 0);
++        for root in left { let root = root as usize; if num[root] > 0 { continue; } count += 1; num[root] = count; low[root] = count; stack.push(root); let mut work = vec![(root, of(root).1, 0usize)];
++            while let Some((x, l, i)) = work.last_mut() { let x = *x; if *i < l.len() { let k = l[*i] as usize; *i += 1; if k == LOST as usize || v[k] != 0 { continue; } if num[k] == 0 { count += 1; num[k] = count; low[k] = count; stack.push(k); work.push((k, of(k).1, 0)); } else { low[x] = low[x].min(num[k]); } continue; }
++                let l = *l; work.pop(); if let Some((p, _, _)) = work.last() { low[*p] = low[*p].min(low[x]); } if low[x] != num[x] { continue; }
++                if stack.last() == Some(&x) && !l.contains(&(x as u32)) { stack.pop(); v[x] = round(&v, x); continue; } let group = stack.split_off(stack.iter().rposition(|y| *y == x).unwrap());
++                for _ in 0..5 { let new: Vec<u64> = group.iter().map(|y| round(&v, *y)).collect(); for (y, x) in group.iter().zip(new) { v[*y] = x; } } let mut all: Vec<u64> = group.iter().map(|y| v[*y]).collect(); all.sort_unstable(); for y in &group { v[*y] = hash(&(v[*y], &all)).max(1); } } } v
+     }
+-    pub fn func_hash(&self, n: usize, kids: &mut Vec<u32>) -> u64 { let f = &self.b.funcs[n]; kids.clear(); let h = self.part(f.at, f.at + f.len, kids); let mut p = Print::default(); h.hash(&mut p); for a in kids.iter() { match self.code.get(a) { Some(v) => v.hash(&mut p), None => self.starts.is(*a).map_or(0, |i| self.data[i]).hash(&mut p) } } p.finish() }
+-    fn func_hashes(&self) -> Vec<u64> { pieces(self.b.funcs.len(), 1 << 11, |a, e| { let mut k = vec![]; (a..e).map(|i| self.func_hash(i, &mut k)).collect::<Vec<u64>>() }).into_iter().flatten().collect() }
++    /// A print of everything in the functions that are asked for.
++    fn func_hashes(&self, v: &[u64], want: impl Fn(usize) -> bool + Sync) -> Vec<u64> { let (b, p) = (self.b, &self.p); fill(b.funcs.len(), 1 << 11, |x, y| { let want = &want; (x..y).map(move |i| { let f = &b.funcs[i]; if want(i) { fold(p.funcs[i], &p.to[b.which(f.at, f.at + f.len)], v) } else { 0 } }) }) }
+ 
+     fn inner_of(&self, i: u32) -> &[u32] { let s = self.inner[i as usize]; &self.within[s.at as usize..(s.at + s.n) as usize] }
+     fn seat(&self, t: u32) -> Option<usize> { if t < 0x1000 { return None; } let i = (t.wrapping_sub(self.b.first)) as usize; (i < self.b.types.len()).then_some(i) }
+@@ -118,6 +92,8 @@
+     pub fn all_shapes(&mut self) -> Vec<(Word, Vec<u64>)> { let mut l: Vec<(Word, u64)> = vec![]; for i in 0..self.b.types.len() { if let Type::Parts { name, whole: true, .. } = self.b.types[i] { l.push((self.rename.old(name), self.shape(self.b.first + i as u32))); } } l.sort_unstable(); l.dedup(); let mut out: Vec<(Word, Vec<u64>)> = vec![]; for (n, s) in l { match out.last_mut() { Some(x) if x.0 == n => x.1.push(s), _ => out.push((n, vec![s])) } } out }
+ }
+ const NONE: u32 = u32::MAX;
++/// What is in a thing, with what everything it points to stands for.
++fn fold(what: u64, l: &[u32], v: &[u64]) -> u64 { let mut h = Print::default(); h.write_u64(what); for k in l { if *k != LOST { h.write_u64(v[*k as usize]); } } h.finish().max(1) }
+ 
+ /// Sets of numbers, each kept once, however many use it. They are cut into blocks that are kept once too, because most sets
+ /// are nearly the same as another one.
+@@ -216,7 +192,7 @@
+     let (mut oh, mut nh): (Vec<u64>, Vec<u64>) = (vec![], vec![]); let kind = |s: &mut Side| -> Vec<u64> { (0..s.b.funcs.len()).map(|i| s.exact(s.b.funcs[i].ty)).collect() }; let (ok, nk) = std::thread::scope(|t| { let a = t.spawn(|| kind(o)); let b = kind(n); (a.join().unwrap(), b) }); mark("  what they take"); let mut many: Set<(u32, u64)> = Set::default();
+     // First everything that occurs more than once is looked at that way, to see which of them really are several things and not copies of one.
+     for (s, l) in [(&*o, &on), (&*n, &nn)] { let mut seen: Set<(u32, u64)> = Set::default(); for (f, i) in s.b.funcs.iter().zip(l) { if *i != NONE && !seen.insert((*i, s.tag(f.at))) { many.insert((*i, s.tag(f.at))); } } }
+-    for last in [false, true] { o.set_twins(&many, &on); n.set_twins(&many, &nn); std::thread::scope(|t| { let a = t.spawn(|| o.nameless(last)); n.nameless(last); a.join().unwrap(); }); oh = o.func_hashes(); nh = n.func_hashes(); if last { break; } let all = std::mem::take(&mut many);
++    for last in [false, true] { o.set_twins(&many, &on); n.set_twins(&many, &nn); let of = |s: &Side, l: &[u32]| s.func_hashes(&s.values(), |i| last || l[i] != NONE && many.contains(&(l[i], s.tag(s.b.funcs[i].at)))); (oh, nh) = (of(o, &on), of(n, &nn)); if last { break; } let all = std::mem::take(&mut many);
+         for (s, h, k, l) in [(&*o, &oh, &ok, &on), (&*n, &nh, &nk, &nn)] { let mut first: Map<(u32, u64), (u64, u64)> = Map::default(); for (i, f) in s.b.funcs.iter().enumerate() { if l[i] == NONE { continue; } let key = (l[i], s.tag(f.at)); if all.contains(&key) && *first.entry(key).or_insert((h[i], k[i])) != (h[i], k[i]) { many.insert(key); } } } }
+     let (oh, nh) = (oh, nh); mark("  prints");
+     let mut pairs: Vec<(u32, u32)> = vec![]; let mut fresh = 0; for name in news.at.keys() { let l = news.get(*name); let old = by.get(*name); if old.is_empty() { fresh += l.len(); continue; } let (ot, nt) = (|x: &u32| o.tag(o.b.funcs[*x as usize].at), |y: &u32| n.tag(n.b.funcs[*y as usize].at)); let mut left: Vec<u32> = l.to_vec(); let mut wait = vec![]; let (oh, nh, ok, nk) = (|x: u32| oh[x as usize], |y: u32| nh[y as usize], |x: u32| ok[x as usize], |y: u32| nk[y as usize]);
+@@ -237,20 +213,20 @@
+     let sure: Set<u32> = threads.keys().copied().collect(); let mut unsure: Set<u32> = Set::default();
+     let mut seen: Set<(u32, u32)> = Set::default(); let empty = |s: &Side, i: usize| s.b.funcs[i].name == nameless();
+     // What two pieces of code or data point to at the same spot. Most of it is nothing to remember, and that is found out first, side by side.
+-    let pick = |a: &[Fix], b: &[Fix], out: &mut Vec<(u8, u32, u32)>| { if a.len() != b.len() { return; } for (x, y) in a.iter().zip(b) { match (o.find(x), n.find(y)) { ((At::Data(p), i), (At::Data(q), j)) if i == j => out.push((0, p, q)), ((At::Thread(p), _), (At::Thread(q), _)) => out.push((1, p, q)), ((At::Func(p), 0), (At::Func(q), 0)) if empty(o, p) && empty(n, q) => out.push((2, o.b.funcs[p].at, n.b.funcs[q].at)), _ => {} } } };
++    type Some = std::ops::Range<usize>; let pick = |a: Some, b: Some, same: bool, out: &mut Vec<(u8, u32, u32)>| { if a.len() != b.len() { return; } for (x, y) in a.zip(b) { match (o.find(x), n.find(y)) { (At::Data(p), At::Data(q)) if same || o.off(x) == n.off(y) => out.push((0, p, q)), (At::Thread(p), At::Thread(q)) => out.push((1, p, q)), (At::Func(p), At::Func(q)) if empty(o, p) && empty(n, q) && o.off(x) == 0 && n.off(y) == 0 => out.push((2, o.b.funcs[p].at, n.b.funcs[q].at)), _ => {} } } };
+     let mut meet = |l: &[(u8, u32, u32)], places: &mut BTreeMap<u32, u32>, threads: &mut BTreeMap<u32, u32>, lost: &mut Set<u32>, todo: &mut Vec<(u32, u32)>| for (k, p, q) in l { let (p, q) = (*p, *q); match k {
+         0 => if seen.insert((p, q)) { if n.b.writable(q) && o.b.writable(p) { match places.get(&q) { None => { places.insert(q, p); } Some(k) if *k != p && n.name(q).is_none() => { lost.insert(q); } _ => {} } } todo.push((p, q)); },
+         1 => if !sure.contains(&q) && *threads.entry(q).or_insert(p) != p { unsure.insert(q); }, _ => if seen.insert((p, q)) { todo.push((p, q)); } } };
+-    for l in pieces(count, 1 << 12, |a, e| { let mut out = vec![]; for (x, y) in &pairs[a..e] { if oh[*x as usize] == nh[*y as usize] { let (f, g) = (&o.b.funcs[*x as usize], &n.b.funcs[*y as usize]); pick(o.b.fixes_in(f.at, f.at + f.len), n.b.fixes_in(g.at, g.at + g.len), &mut out); } } let mut had: Set<(u8, u32, u32)> = Set::default(); out.retain(|x| had.insert(*x)); out }) { meet(&l, &mut places, &mut threads, &mut lost, &mut todo); }
++    for l in pieces(count, 1 << 12, |a, e| { let mut out = vec![]; for (x, y) in &pairs[a..e] { if oh[*x as usize] == nh[*y as usize] { let (f, g) = (&o.b.funcs[*x as usize], &n.b.funcs[*y as usize]); pick(o.b.which(f.at, f.at + f.len), n.b.which(g.at, g.at + g.len), true, &mut out); } } let mut had: Set<(u8, u32, u32)> = Set::default(); out.retain(|x| had.insert(*x)); out }) { meet(&l, &mut places, &mut threads, &mut lost, &mut todo); }
+     let span = |s: &Side, a: u32| if s.b.runs(a) { s.b.funcs.binary_search_by_key(&a, |f| f.at).map_or(a, |i| a + s.b.funcs[i].len) } else { s.end(a) }; let mut some = vec![];
+-    while let Some((p, q)) = todo.pop() { let (a, b) = (span(o, p), span(n, q)); if a - p != b - q { continue; } some.clear(); pick(o.b.fixes_in(p, a), n.b.fixes_in(q, b), &mut some); meet(&some, &mut places, &mut threads, &mut lost, &mut todo); }
++    while let Some((p, q)) = todo.pop() { let (a, b) = (span(o, p), span(n, q)); if a - p != b - q { continue; } some.clear(); pick(o.b.which(p, a), n.b.which(q, b), false, &mut some); meet(&some, &mut places, &mut threads, &mut lost, &mut todo); }
+     for l in &lost { places.remove(l); } for l in &unsure { threads.remove(l); } mark("  variables");
+     // 3. Which types lie in memory differently.
+     let (os, ns) = std::thread::scope(|t| { let a = t.spawn(|| o.all_shapes()); let b = n.all_shapes(); (a.join().unwrap(), b) }); let mut shapes: Vec<Word> = { let mut k = 0; ns.iter().filter(|(w, v)| { while k < os.len() && os[k].0 < *w { k += 1; } k < os.len() && os[k].0 == *w && os[k].1 != *v && !lang::only_said(text(*w)) }).map(|x| x.0).collect() };
+     if !meaning.is_empty() { let had: Set<Word> = shapes.iter().copied().collect(); shapes.extend(ns.iter().map(|x| x.0).filter(|k| !had.contains(k) && !text(*k).contains('<') && meaning.contains(&last_part(text(*k))))); } shapes.sort_by_key(|w| text(*w)); drop((os, ns)); mark("  shapes");
+     // What is behind `dyn` is changed too if its functions are other ones, or take something that changed.
+     type Tables = Map<Word, (Word, Vec<Vec<(u64, u32)>>)>; let tables = |s: &Side| -> Tables { let mut m: Tables = Map::default(); for l in pieces(s.b.data.len(), 1 << 10, |a, e| s.b.data[a..e].iter().filter_map(|d| { let name = s.rename.old(d.name); let tr = word(lang::table(text(name))?);
+-        let (a, e) = (d.at, s.end(d.at)); let l: Vec<(u64, u32)> = s.b.fixes_in(a, e).iter().filter(|f| f.at != a /* how it is dropped is its own business */).filter_map(|f| match s.find(f) { (At::Func(i), 0) => { let g = &s.b.funcs[i]; Some((hash(&(last_part(text(s.rename.old(g.name))), f.at - a)), g.ty)) } _ => None }).collect(); Some((name, tr, l)) }).collect::<Vec<_>>()) { for (name, tr, l) in l { m.entry(name).or_insert_with(|| (tr, vec![])).1.push(l); } } m };
++        let (a, e) = (d.at, s.end(d.at)); let l: Vec<(u64, u32)> = s.b.which(a, e).filter(|k| s.b.fixes[*k].at != a /* how it is dropped is its own business */).filter_map(|k| match s.find(k) { At::Func(i) if s.off(k) == 0 => { let g = &s.b.funcs[i]; Some((hash(&(last_part(text(s.rename.old(g.name))), s.b.fixes[k].at - a)), g.ty)) } _ => None }).collect(); Some((name, tr, l)) }).collect::<Vec<_>>()) { for (name, tr, l) in l { m.entry(name).or_insert_with(|| (tr, vec![])).1.push(l); } } m };
+     let (ot, nt) = (tables(o), tables(n)); let mut traits: Set<Word> = Set::default(); for (k, (tr, l)) in &nt { if let Some((_, m)) = ot.get(k) { let words = |l: &Vec<Vec<(u64, u32)>>| -> BTreeSet<Vec<u64>> { l.iter().map(|l| l.iter().map(|x| x.0).collect()).collect() }; if words(l) != words(m) { traits.insert(*tr); } } }
+     for (tr, l) in nt.values() { let e = n.gives.entry(*tr).or_default(); for (_, ty) in l.iter().flatten() { if let Type::Call { args, back } = n.b.ty(*ty) { e.extend(n.b.list(args).iter().skip(1)); if back != 0 { e.push(back); } } } } for l in n.gives.values_mut() { l.sort_unstable(); l.dedup(); }
+     let wholes: Vec<(u32, Word)> = n.b.all_types().filter_map(|(i, t)| if let Type::Parts { name, whole: true, .. } = t { Some((i, n.rename.old(*name))) } else { None }).collect(); let mut rounds = 0;
+@@ -262,11 +238,11 @@
+     /* One file may say something else about a variable than another. */ let types_of = |l: &[Data]| Groups::new(l.iter().filter(|d| d.ty != 0).map(|d| (d.at, d.ty)).collect()); let (kinds, okinds, tk, otk) = (types_of(&n.b.data), types_of(&o.b.data), types_of(&n.b.threads), types_of(&o.b.threads)); for t in kinds.list.iter().chain(&tk.list) { n.shape(*t); } for t in okinds.list.iter().chain(&otk.list) { o.shape(*t); }
+     let differ = |n: &Side, o: &Side, x: &[u32], y: &[u32]| -> bool { if let ([a], [b]) = (x, y) { return n.shape_of(*a) != o.shape_of(*b); } let all = |s: &Side, l: &[u32]| -> BTreeSet<u64> { l.iter().map(|t| s.shape_of(*t)).collect() }; all(n, x) != all(o, y) };
+     let total = n.b.funcs.len(); let onames: Set<Word> = o.b.data.iter().map(|d| d.name).collect(); let means = |w: Word| !meaning.is_empty() && meaning.contains(&last_part(text(w)));
+-    type Needs = (Vec<(u32, u32)>, Vec<(u32, u32)>, Vec<(u32, Why)>); let (o1, n1) = (&*o, &*n); let l: Vec<Needs> = pieces(total, 1 << 11, |from, to| { let mut out: Needs = Default::default(); let mut todo: Vec<Fix> = vec![]; let mut been: Set<u32> = Set::default(); let (mut globals, mut calls): (Vec<u32>, Vec<u32>) = Default::default(); let n = n1; let o = o1;
+-        for i in from..to { let f = &n.b.funcs[i]; been.clear(); globals.clear(); calls.clear(); todo.extend_from_slice(n.b.fixes_in(f.at, f.at + f.len)); let mut fixed = |w: Why| out.2.push((i as u32, w)); while let Some(x) = todo.pop() { match n.find(&x).0 {
++    type Needs = (Vec<(u32, u32)>, Vec<(u32, u32)>, Vec<(u32, Why)>); let (o1, n1) = (&*o, &*n); let l: Vec<Needs> = pieces(total, 1 << 11, |from, to| { let mut out: Needs = Default::default(); let mut todo: Vec<usize> = vec![]; let mut been: Set<u32> = Set::default(); let (mut globals, mut calls): (Vec<u32>, Vec<u32>) = Default::default(); let n = n1; let o = o1;
++        for i in from..to { let f = &n.b.funcs[i]; been.clear(); globals.clear(); calls.clear(); todo.extend(n.b.which(f.at, f.at + f.len)); let mut fixed = |w: Why| out.2.push((i as u32, w)); while let Some(x) = todo.pop() { match n.find(x) {
+             At::Func(j) => if j != i { calls.push(j as u32); },
+             At::Thread(a) => { globals.extend(tk.get(a)); let name = || n.thread(a).map_or("without a name".to_string(), |w| text(w).to_string()); match threads.get(&a) { None => fixed(Why::Thread(name())), Some(p) => { let (x, y) = (tk.get(a), otk.get(*p)); if !x.is_empty() && !y.is_empty() && differ(n, o, x, y) { fixed(Why::Thread(name())); } } } }
+-            At::Data(a) => if n.b.writable(a) { globals.extend(kinds.get(a)); let name = n.name(a); let say = |w: Option<Word>| w.map_or(String::new(), |w| text(w).to_string()); match places.get(&a) { None => if !name.is_some_and(|x| !onames.contains(&x)) { fixed(Why::Variable(if name.is_some() { say(name) } else { format!("without a name at {a:x}") })); }, Some(_) if name.is_some_and(means) => fixed(Why::Variable(say(name))), Some(p) => { let (x, y) = (kinds.get(a), okinds.get(*p)); let other = if x.is_empty() || y.is_empty() { n.end(a) - a != o.end(*p) - p } else { differ(n, o, x, y) }; if other { fixed(Why::Variable(say(name))); } } } } else if been.insert(a) { let e = n.end(a); todo.extend_from_slice(n.b.fixes_in(a, e)); },
++            At::Data(a) => if n.b.writable(a) { globals.extend(kinds.get(a)); let name = n.name(a); let say = |w: Option<Word>| w.map_or(String::new(), |w| text(w).to_string()); match places.get(&a) { None => if !name.is_some_and(|x| !onames.contains(&x)) { fixed(Why::Variable(if name.is_some() { say(name) } else { format!("without a name at {a:x}") })); }, Some(_) if name.is_some_and(means) => fixed(Why::Variable(say(name))), Some(p) => { let (x, y) = (kinds.get(a), okinds.get(*p)); let other = if x.is_empty() || y.is_empty() { n.end(a) - a != o.end(*p) - p } else { differ(n, o, x, y) }; if other { fixed(Why::Variable(say(name))); } } } } else if been.insert(a) { let e = n.end(a); todo.extend(n.b.which(a, e)); },
+             At::Lost => {} } } for (l, to) in [(&mut globals, &mut out.0), (&mut calls, &mut out.1)] { l.sort_unstable(); l.dedup(); to.extend(l.iter().map(|x| (i as u32, *x))); } } out });
+     let mut fixed: Map<u32, BTreeSet<Why>> = Map::default(); let (mut g, mut c) = (vec![], vec![]); for (a, b, w) in l { g.extend(a); c.extend(b); for (i, w) in w { fixed.entry(i).or_default().insert(w); } } let globals = Table::new(total, g); let mut callers: Vec<(u32, u32)> = c.iter().map(|(i, j)| (*j, *i)).collect(); drop(c); callers.sort_unstable(); let callers = Table::new(total, callers); mark("  what they use");
+     // Of some functions nothing is said, not even what they take. If such a one is new or other than before, nobody can tell what it does with
+@@ -289,7 +265,7 @@
+       let (mut taken, mut asked) = (vec![0u32; size], vec![0u32; size]); for (t, x) in calls.iter().zip(sets.join(&Lists::all(x))) { taken[seat(*t)] = x; } for (t, x) in calls.iter().zip(sets.join(&Lists::all(y))) { asked[seat(*t)] = x; }
+       let l: Vec<(Lists, Lists)> = pieces(total, 1 << 11, |x, y| { let mut o = (Lists::new(), Lists::new()); let (mut a, mut m, mut sigs, mut own, mut raw, mut types): (Vec<u32>, Vec<u32>, Vec<u32>, Vec<u32>, Vec<u32>, Vec<u32>) = Default::default(); let mut asks: Map<(u32, u32), bool> = Map::default(); for i in x..y { let f = &b.funcs[i]; a.clear(); m.clear(); raw.clear(); let locals = b.list(f.locals);
+           for t in parts(f.ty).chain(globals.get(i).iter().copied()) { a.push(far(t)); raw.push(hidden[seat(t)]); } m.extend(locals.iter().map(|t| near(*t))); let mut wide = args(f.ty).iter().any(|t| open[seat(*t)]); own.clear(); own.extend(b.list(f.own));
+-          sigs.clear(); sigs.extend(b.list(f.inside)); for x in b.fixes_in(f.at, f.at + f.len) { if !b.runs(x.to) { continue; } if let (At::Func(j), _) = n.find(x) { let g = &b.funcs[j]; sigs.push(g.ty); if !n.plain[j] { own.push(g.ty); wide |= any[seat(back(g.ty))]; } } } sigs.push(f.ty); for l in [&mut sigs, &mut own] { l.sort_unstable(); l.dedup(); }
++          sigs.clear(); sigs.extend(b.list(f.inside)); for x in b.which(f.at, f.at + f.len) { if let At::Func(j) = n.find(x) { let g = &b.funcs[j]; sigs.push(g.ty); if !n.plain[j] { own.push(g.ty); wide |= any[seat(back(g.ty))]; } } } sigs.push(f.ty); for l in [&mut sigs, &mut own] { l.sort_unstable(); l.dedup(); }
+           m.extend(sigs.iter().map(|t| taken[seat(*t)]));
+           if args(f.ty).iter().any(|t| leads[seat(*t)]) { for t in &made.list[made.from[i] as usize..made.from[i + 1] as usize] { let x = near(*t); a.push(x); m.push(x); } }
+           // What it can get out of pointers that do not say what they lead to.
+diff -ruN a/debug.rs b/debug.rs
+--- a/debug.rs	2026-12-30 11:55:41.410794700 +0100
++++ b/debug.rs	2026-12-30 11:55:41.610552800 +0100
+@@ -9,6 +9,11 @@
+ pub fn u32at(b: &[u8], o: usize) -> u32 { u32::from_le_bytes(b[o..o + 4].try_into().unwrap()) }
+ /// A file as memory: the system brings in what is looked at, and may drop it again.
+ pub fn map(path: &Path) -> Res<memmap2::Mmap> { let f = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?; Ok(unsafe { memmap2::Mmap::map(&f)? }) }
++/// Lets the system take back the memory of a part of a mapped file.
++pub fn forget(b: &[u8]) {
++    #[cfg(windows)] unsafe { #[link(name = "kernel32")] extern "system" { fn VirtualUnlock(at: *const u8, n: usize) -> i32; } VirtualUnlock(b.as_ptr(), b.len()); }
++    #[cfg(unix)] unsafe { extern "C" { fn madvise(at: *mut u8, n: usize, how: i32) -> i32; } let (a, e) = ((b.as_ptr() as usize).next_multiple_of(1 << 14), (b.as_ptr() as usize + b.len()) & !((1 << 14) - 1)); if e > a { madvise(a as *mut u8, e - a, 4); } }
++}
+ /// The text up to the next zero.
+ pub fn line(b: &[u8]) -> Cow<'_, str> { let e = std::ffi::CStr::from_bytes_until_nul(b).map_or(b.len(), |c| c.to_bytes().len()); String::from_utf8_lossy(&b[..e]) }
+ /// The text, and what comes after it.
+diff -ruN a/main.rs b/main.rs
+--- a/main.rs	2026-12-30 11:55:41.418316400 +0100
++++ b/main.rs	2026-12-30 11:55:41.620559700 +0100
+@@ -1,5 +1,5 @@
+ //! `midair-release <old.exe> <new.exe> <folder>`: writes the update that turns one running build into the other.
+-mod compare; mod debug; mod fast; mod lang; mod names; mod read;
++mod compare; mod debug; mod fast; mod lang; mod names; mod places; mod read;
+ use compare::*; use fast::*; use read::*;
+ use std::path::Path;
+ 
+@@ -18,9 +18,9 @@
+     let mut live: Vec<&str> = vec![]; let mut back = std::collections::HashSet::new(); let mut done = std::collections::HashSet::new(); for (p, (x, y)) in r.pairs.iter().enumerate() { let (f, g) = (&o.funcs[*x as usize], &n.funcs[*y as usize]); if r.jump[p] { if done.insert(f.at) { put(JUMP, f.at, g.at, f.len); live.push(lang::plain(text(f.name))); } } else if !r.changed[p] && g.len >= 5 && back.insert(g.at) { put(BACK, g.at, f.at, 0); } }
+     // A function that goes back to its old version is never run, and its first bytes are the way there.
+     let mut away: Vec<(u32, u32)> = back.iter().filter_map(|a| n.funcs.binary_search_by_key(a, |f| f.at).ok().map(|i| (*a, *a + n.funcs[i].len))).collect(); away.sort_unstable();
+-    let mut more = pieces(n.fixes.len(), 1 << 16, |from, to| { let mut out: Vec<(u8, u32, u32, u32)> = vec![]; for f in &n.fixes[from..to] { if n.runs(f.to) { continue; } let i = away.partition_point(|a| a.0 <= f.at); if i > 0 && f.at < away[i - 1].1 { continue; } match b.find(f) {
+-        (At::Data(d), off) if n.writable(d) => if let Some(q) = r.places.get(&d) { match f.kind { ADDR64 => out.push((ABS, f.at, (*q as i64 + off.max(0)) as u32, off.min(0) as i32 as u32)), k if is_rel(k) => out.push((REL, f.at, *q, (f.at as i64 + 4 + (k as i64 - 4) - off) as u32)), _ => {} } },
+-        (At::Thread(d), off) => if let Some(q) = r.threads.get(&d) { out.push((TLS, f.at, q - o.tls, off as i32 as u32)); }, _ => {} } } out });
++    let mut more = pieces(n.fixes.len(), 1 << 16, |from, to| { let mut out: Vec<(u8, u32, u32, u32)> = vec![]; for k in from..to { let f = &n.fixes[k]; if n.runs(f.to) { continue; } let i = away.partition_point(|a| a.0 <= f.at); if i > 0 && f.at < away[i - 1].1 { continue; } match b.find(k) {
++        At::Data(d) if n.writable(d) => if let Some(q) = r.places.get(&d) { let off = b.off(k); match f.kind { ADDR64 => out.push((ABS, f.at, (*q as i64 + off.max(0)) as u32, off.min(0) as i32 as u32)), k if is_rel(k) => out.push((REL, f.at, *q, (f.at as i64 + 4 + (k as i64 - 4) - off) as u32)), _ => {} } },
++        At::Thread(d) => if let Some(q) = r.threads.get(&d) { out.push((TLS, f.at, q - o.tls, b.off(k) as i32 as u32)); }, _ => {} } } out });
+     for (w, x, y, z) in more.drain(..).flatten() { put(w, x, y, z); }
+     for (q, p) in &r.places { put(PLACE, *q, *p, b.end(*q) - q); } for (q, p) in &r.threads { let next = r.threads.range(q + 1..).next().map_or(4096, |x| x.0 - q); put(THREAD, q - n.tls, p - o.tls, next); }
+     for (at, was) in ids(&o, &n, &names) { put(ID, at, was as u32, (was >> 32) as u32); }
+diff -ruN a/places.rs b/places.rs
+--- a/places.rs	1970-01-01 01:00:00.000000000 +0100
++++ b/places.rs	2026-12-30 11:55:41.624558700 +0100
+@@ -0,0 +1,54 @@
++//! Where everything in a build lies, what every address in it leads to, and a print of each thing that leaves out where
++//! it is and what it points to. All of this is true for a build alone, whatever it is compared with.
++use crate::fast::*;
++use crate::read::*;
++use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
++
++/// Finds the last of many sorted addresses that is not after a given one, without a search through all of them.
++#[derive(Default)] pub struct Quick { pub l: Vec<u32>, near: Vec<u32> }
++impl Quick {
++    pub fn new(l: Vec<u32>, end: u32) -> Self { let mut near = vec![0u32; (end >> 8) as usize + 2]; let mut i = 0; for (k, n) in near.iter_mut().enumerate() { while i < l.len() && (l[i] as u64) < (k as u64) << 8 { i += 1; } *n = i as u32; } Quick { l, near } }
++    #[inline] pub fn last(&self, at: u32) -> Option<usize> { let k = (at >> 8) as usize; let (a, b) = if k + 1 < self.near.len() { (self.near[k] as usize, self.near[k + 1] as usize) } else { (0, self.l.len()) }; let i = a + self.l[a..b].partition_point(|s| *s <= at); i.checked_sub(1) }
++    #[inline] pub fn is(&self, at: u32) -> Option<usize> { self.last(at).filter(|i| self.l[*i] == at) }
++}
++
++/// Everything has a number: first the places where functions start, then where data starts, then the threads' own variables.
++pub struct Places { pub heads: Quick, /** The first function at each such place. */ pub who: Vec<u32>, pub starts: Quick, pub own: Quick, /** What each address of the build leads to. */ pub to: Vec<u32>, /** A print of each function, and of all data that stays as it is. */ pub funcs: Vec<u64>, pub data: Vec<u64> }
++/// An address that leads to nothing anybody knows.
++pub const LOST: u32 = u32::MAX;
++
++impl Places {
++    pub fn new(b: &Build) -> Self {
++        let end = b.end(); let mut heads: Vec<(u32, u32)> = b.funcs.iter().enumerate().map(|(i, f)| (f.at, i as u32)).collect(); heads.dedup_by_key(|h| h.0); let who: Vec<u32> = heads.iter().map(|h| h.1).collect(); let heads = Quick::new(heads.into_iter().map(|h| h.0).collect(), end);
++        // Data starts wherever anybody points to, and where the linker put a new piece.
++        let bits: Vec<AtomicU64> = vec![0u64; end as usize / 64 + 1].into_iter().map(AtomicU64::new).collect(); let set = |at: u32| { let w = &bits[at as usize / 64]; let k = 1 << (at % 64); if w.load(Relaxed) & k == 0 { w.fetch_or(k, Relaxed); } };
++        let more = pieces(b.fixes.len(), 1 << 18, |x, y| { let (mut far, mut own) = (vec![], vec![]); for f in &b.fixes[x..y] { if f.kind == SECREL { own.push(f.to); } else if f.to > end { far.push(f.to); } else if !b.runs(f.to) { set(f.to); } } own.sort_unstable(); own.dedup(); (far, own) }); let (far, own): (Vec<Vec<u32>>, Vec<Vec<u32>>) = more.into_iter().unzip();
++        for d in &b.data { set(d.at); } for s in &b.sections { set(s.at); set(s.at + s.size); } for c in b.chunks.iter().filter(|c| c.1 > 0 && !b.runs(c.0)) { set(c.0); set(c.0 + c.1); }
++        let mut starts: Vec<u32> = pieces(bits.len(), 1 << 16, |x, y| { let mut l = vec![]; for i in x..y { let mut w = bits[i].load(Relaxed); while w != 0 { l.push(i as u32 * 64 + w.trailing_zeros()); w &= w - 1; } } l }).concat(); drop(bits); let mut far = far.concat(); far.sort_unstable(); far.dedup(); starts.extend(far);
++        let mut own = own.concat(); own.sort_unstable(); own.dedup(); let mut p = Places { heads, who, starts: Quick::new(starts, end), own: Quick::new(own, end), to: vec![], funcs: vec![], data: vec![] };
++        p.to = fill(b.fixes.len(), 1 << 16, |x, y| b.fixes[x..y].iter().map(|f| p.leads(b, f)));
++        p.funcs = pieces(b.funcs.len(), 1 << 13, |x, y| { let mut room = Room::default(); let l = &b.funcs[x..y]; let mut v: Vec<u64> = Vec::with_capacity(l.len()); for (i, f) in l.iter().enumerate() { let same = i > 0 && l[i - 1].at == f.at && l[i - 1].len == f.len; v.push(if same { v[i - 1] } else { p.print(b, f.at, f.at + f.len, &mut room) }); } b.forget(l[0].at, l[l.len() - 1].at); v }).concat();
++        p.data = pieces(p.starts.l.len(), 1 << 14, |x, y| { let mut room = Room::default(); let v: Vec<u64> = (x..y).map(|i| if b.writable(p.starts.l[i]) { 0 } else { p.print(b, p.starts.l[i], p.end(b, i), &mut room) }).collect(); b.forget(p.starts.l[x], p.starts.l[y - 1]); v }).concat(); p
++    }
++    fn leads(&self, b: &Build, f: &Fix) -> u32 {
++        let (h, s) = (self.heads.l.len(), self.starts.l.len()); if f.kind == SECREL { return self.own.is(f.to).map_or(LOST, |i| (h + s + i) as u32); }
++        if b.runs(f.to) { return self.heads.last(f.to).filter(|i| { let len = b.funcs[self.who[*i] as usize].len; len == 0 || f.to < self.heads.l[*i] + len }).map_or(LOST, |i| i as u32); } self.starts.last(f.to).map_or(LOST, |i| (h + i) as u32)
++    }
++    /// How many things there are.
++    pub fn count(&self) -> usize { self.heads.l.len() + self.starts.l.len() + self.own.l.len() }
++    /// Where one of them is.
++    pub fn at(&self, i: usize) -> u32 { let (h, s) = (self.heads.l.len(), self.starts.l.len()); if i < h { self.heads.l[i] } else if i < h + s { self.starts.l[i - h] } else { self.own.l[i - h - s] } }
++    /// Where the n-th piece of data ends.
++    pub fn end(&self, b: &Build, i: usize) -> u32 { let at = self.starts.l[i]; b.section(at).map_or(at, |s| self.starts.l.get(i + 1).copied().unwrap_or(at).min(s.at + s.size)) }
++    /// The shortest function at a place.
++    pub fn short(&self, b: &Build, i: usize) -> usize { let (from, to) = (self.who[i] as usize, self.who.get(i + 1).map_or(b.funcs.len(), |x| *x as usize)); (from..to).min_by_key(|k| b.funcs[*k].len).unwrap() }
++    /// How far from its start an address leads into what it leads to.
++    pub fn off(&self, b: &Build, k: usize) -> i64 { let f = &b.fixes[k]; b.add(f) + match self.to[k] { LOST => 0, i => f.to as i64 - self.at(i as usize) as i64 } }
++    fn print(&self, b: &Build, at: u32, end: u32, room: &mut Room) -> u64 {
++        let Room { bytes, list } = room; bytes.clear(); list.clear(); bytes.extend_from_slice(b.bytes(at, end)); for k in b.which(at, end) { let f = &b.fixes[k]; let from = (f.at - at) as usize; let n = if f.kind == ADDR64 { 8 } else { 4 };
++            let v = match bytes.get(from..from + n) { Some(x) if n == 8 => i64::from_le_bytes(x.try_into().unwrap()), Some(x) => i32::from_le_bytes(x.try_into().unwrap()) as i64, None => b.said(f) }; let to = bytes.len().min(from + n); bytes[from.min(to)..to].fill(0);
++            list.push(from as u64 | (f.kind as u64) << 32); list.push(match self.to[k] { LOST => print(&f.to.to_le_bytes(), (b.stamp as u64) << 32 | b.funcs.len() as u64), i => (b.off(f, v) + f.to as i64 - self.at(i as usize) as i64) as u64 }); }
++        let list = unsafe { std::slice::from_raw_parts(list.as_ptr() as *const u8, list.len() * 8) }; print(list, print(bytes, 0))
++    }
++}
++#[derive(Default)] struct Room { bytes: Vec<u8>, list: Vec<u64> }
+diff -ruN a/read.rs b/read.rs
+--- a/read.rs	2026-12-30 11:55:41.422316000 +0100
++++ b/read.rs	2026-12-30 11:55:41.628559400 +0100
+@@ -49,9 +49,16 @@
+     pub fn u32(&self, at: u32) -> u32 { self.bytes(at, at + 4).try_into().map_or(0, u32::from_le_bytes) }
+     pub fn u64(&self, at: u32) -> u64 { self.bytes(at, at + 8).try_into().map_or(0, u64::from_le_bytes) }
+     fn fix(&self, at: u32) -> usize { let k = (at >> NEAR) as usize; let Some(i) = self.near.get(k) else { return self.fixes.len() }; let mut i = *i as usize; while i < self.fixes.len() && self.fixes[i].at < at { i += 1; } i }
+-    pub fn fixes_in(&self, at: u32, end: u32) -> &[Fix] { let a = self.fix(at); let b = self.fix(end); &self.fixes[a..b.max(a)] }
++    pub fn fixes_in(&self, at: u32, end: u32) -> &[Fix] { &self.fixes[self.which(at, end)] }
++    /// The numbers of the addresses between two places.
++    pub fn which(&self, at: u32, end: u32) -> std::ops::Range<usize> { let a = self.fix(at); a..self.fix(end).max(a) }
+     /// The distance from what the compiler meant to what the linker wrote.
+-    pub fn add(&self, f: &Fix) -> i64 { let v = || self.u32(f.at) as i32 as i64; match f.kind { ADDR64 => self.u64(f.at) as i64 - self.base() as i64 - f.to as i64, RVA32 => v() - f.to as i64, k if is_rel(k) => f.at as i64 + 4 + (k - 4) as i64 + v() - f.to as i64, SECREL => v() - (f.to as i64 - self.tls as i64), _ => 0 } }
++    pub fn add(&self, f: &Fix) -> i64 { self.off(f, self.said(f)) }
++    /// What the linker wrote.
++    pub fn said(&self, f: &Fix) -> i64 { if f.kind == ADDR64 { self.u64(f.at) as i64 } else { self.u32(f.at) as i32 as i64 } }
++    pub fn off(&self, f: &Fix, said: i64) -> i64 { match f.kind { ADDR64 => said - self.base() as i64 - f.to as i64, RVA32 => said - f.to as i64, k if is_rel(k) => f.at as i64 + 4 + (k - 4) as i64 + said - f.to as i64, SECREL => said - (f.to as i64 - self.tls as i64), _ => 0 } }
++    /// The program's file need not stay in memory there. It comes back if somebody looks again.
++    pub fn forget(&self, at: u32, end: u32) { let b = self.bytes(at, end); if self.file.as_ptr_range().contains(&b.as_ptr()) { forget(b); } }
+     pub fn base(&self) -> u64 { let pe = u32at(self.file, 0x3c) as usize; u64::from_le_bytes(self.file[pe + 48..pe + 56].try_into().unwrap()) }
+     /// Where the last section ends.
+     pub fn end(&self) -> u32 { self.sections.iter().map(|s| s.at + s.size).max().unwrap_or(0) }

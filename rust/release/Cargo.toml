@@ -1,0 +1,10 @@
+[package]
+default-run = "midair-release"
+name = "midair-release"
+version = "0.1.0"
+edition = "2021"
+description = "Compares two builds of a program and makes the update that turns one into the other while it runs"
+
+[dependencies]
+memmap2 = "0.9"
+iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "instr_info"] }

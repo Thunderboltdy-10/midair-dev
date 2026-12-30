@@ -1,0 +1,1 @@
+{ "private": true, "type": "module", "dependencies": { "@sinonjs/fake-timers": "*", "expect": "*", "jest-mock": "*", "pretty-format": "*" } }

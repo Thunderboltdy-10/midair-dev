@@ -1,0 +1,211 @@
+diff -ruN a/debug.rs b/debug.rs
+--- a/debug.rs	2026-12-30 11:55:40.336617100 +0100
++++ b/debug.rs	2026-12-30 11:55:40.485066900 +0100
+@@ -3,6 +3,7 @@
+ use crate::read::Res;
+ use std::borrow::Cow;
+ use std::path::Path;
++use std::sync::Mutex;
+ 
+ pub fn u16at(b: &[u8], o: usize) -> u16 { u16::from_le_bytes(b[o..o + 2].try_into().unwrap()) }
+ pub fn u32at(b: &[u8], o: usize) -> u32 { u32::from_le_bytes(b[o..o + 4].try_into().unwrap()) }
+@@ -18,20 +19,27 @@
+     Some(match k { 0x8000 => n!(i8, 1), 0x8001 => n!(i16, 2), 0x8002 => n!(u16, 2), 0x8003 => n!(i32, 4), 0x8004 => n!(u32, 4), 0x8009 => n!(i64, 8), 0x800a => n!(u64, 8), 0x8017 | 0x8018 => n!(i128, 16), _ => return None })
+ }
+ 
+-pub struct Pdb { file: memmap2::Mmap, page: usize, sizes: Vec<u32>, pages: Vec<u32>, from: Vec<usize> }
++/// Some bytes of a file. They are brought in when they are looked at, and gone when nobody needs them any more.
++pub enum Bytes { Here(memmap2::Mmap), Copy(Vec<u8>) }
++impl std::ops::Deref for Bytes { type Target = [u8]; #[inline] fn deref(&self) -> &[u8] { match self { Bytes::Here(m) => m, Bytes::Copy(v) => v } } }
++
++pub struct Pdb { file: std::fs::File, page: usize, sizes: Vec<u32>, pages: Vec<u32>, from: Vec<usize> }
+ impl Pdb {
+     pub fn open(path: &Path) -> Res<Pdb> {
+         let file = map(path)?; let bad = || format!("{} is not debug information midair can read", path.display()); if !file.starts_with(b"Microsoft C/C++ MSF 7.00\r\n\x1aDS\0\0\0") { return Err(bad().into()); }
+         let (page, size, at) = (u32at(&file, 32) as usize, u32at(&file, 44) as usize, u32at(&file, 52) as usize); let list = |at: usize, n: usize| -> Vec<u32> { (0..n).map(|i| u32at(&file, at + 4 * i)).collect() };
+         let mut dir = Vec::with_capacity(size + page); for p in list(at * page, size.div_ceil(page)) { dir.extend_from_slice(file.get(p as usize * page..(p as usize + 1) * page).ok_or_else(bad)?); }
+         let n = u32at(&dir, 0) as usize; let sizes: Vec<u32> = (0..n).map(|i| match u32at(&dir, 4 + 4 * i) { u32::MAX => 0, s => s }).collect(); let mut from = vec![0]; for s in &sizes { from.push(from.last().unwrap() + (*s as usize).div_ceil(page)); }
+-        let start = 4 + 4 * n; let pages = (0..from[n]).map(|i| u32at(&dir, start + 4 * i)).collect(); Ok(Pdb { file, page, sizes, pages, from })
++        let start = 4 + 4 * n; let pages: Vec<u32> = (0..from[n]).map(|i| u32at(&dir, start + 4 * i)).collect(); if pages.iter().any(|p| (*p as usize + 1) * page > file.len()) { return Err(bad().into()); } Ok(Pdb { file: std::fs::File::open(path)?, page, sizes, pages, from })
+     }
+-    /// One stream in full. If its pages follow each other nothing is copied.
+-    pub fn stream(&self, i: usize) -> Cow<'_, [u8]> {
+-        if i >= self.sizes.len() { return Cow::Borrowed(&[]); } let (l, size) = (&self.pages[self.from[i]..self.from[i + 1]], self.sizes[i] as usize); if l.windows(2).all(|w| w[1] == w[0] + 1) { let at = l.first().map_or(0, |p| *p as usize * self.page); return Cow::Borrowed(&self.file[at..at + size]); }
+-        let one = |p: u32, to: &mut [u8]| { let at = p as usize * self.page; to.copy_from_slice(&self.file[at..at + to.len()]) }; let mut out = vec![0u8; size]; if size < 1 << 24 { for (to, p) in out.chunks_mut(self.page).zip(l) { one(*p, to); } return Cow::Owned(out); }
+-        let many = 1 << 10; { let work = std::sync::Mutex::new(out.chunks_mut(self.page * many).zip(l.chunks(many))); let (work, one) = (&work, &one); std::thread::scope(|s| for _ in 0..crate::fast::hands() { s.spawn(move || loop { let Some((to, l)) = work.lock().unwrap().next() else { return }; for (to, p) in to.chunks_mut(self.page).zip(l) { one(*p, to); } }); }); } Cow::Owned(out)
++    pub fn size(&self, i: usize) -> usize { self.sizes.get(i).map_or(0, |s| *s as usize) }
++    /// One stream in full.
++    pub fn stream(&self, i: usize) -> Bytes { self.part(i, 0, self.size(i)) }
++    /// Up to so many bytes of a stream. If its pages follow each other nothing is copied.
++    pub fn part(&self, i: usize, at: usize, n: usize) -> Bytes {
++        let n = n.min(self.size(i).saturating_sub(at)); if n == 0 { return Bytes::Copy(vec![]); } let l = &self.pages[self.from[i] + at / self.page..self.from[i] + (at + n).div_ceil(self.page)]; let from = at % self.page;
++        let view = |p: u32, off: usize, n: usize| unsafe { memmap2::MmapOptions::new().offset((p as usize * self.page + off) as u64).len(n).map(&self.file).expect("the debug information can be read") };
++        if l.windows(2).all(|w| w[1] == w[0] + 1) { return Bytes::Here(view(l[0], from, n)); } let mut out = Vec::with_capacity(l.len() * self.page); for r in l.chunk_by(|a, b| *b == a + 1) { let last = r.as_ptr_range().end == l.as_ptr_range().end; let n = if last { from + n - out.len() } else { r.len() * self.page }; out.extend_from_slice(&view(r[0], 0, n)); } out.drain(..from); Bytes::Copy(out)
+     }
+     /// The number of a stream that has a name.
+     pub fn named(&self, name: &str) -> Option<usize> {
+@@ -42,5 +50,25 @@
+ /// The records of a stream, one after the other: what kind it is, and what it says.
+ pub struct Records<'a> { pub b: &'a [u8], pub at: usize }
+ impl<'a> Iterator for Records<'a> { type Item = (u16, &'a [u8]); #[inline] fn next(&mut self) -> Option<Self::Item> { if self.at + 4 > self.b.len() { return None; } let n = u16at(self.b, self.at) as usize; let e = self.at + 2 + n; if n < 2 || e > self.b.len() { self.at = self.b.len(); return None; } let r = (u16at(self.b, self.at + 2), &self.b[self.at + 4..e]); self.at = e; Some(r) } }
+-/// Where to cut a long stream of records so that no record is cut.
+-pub fn cuts(b: &[u8], from: usize, step: usize) -> Vec<usize> { let mut l = vec![from]; let mut at = from; while at + 4 <= b.len() { let n = u16at(b, at) as usize; if n < 2 { break; } if at - l[l.len() - 1] >= step { l.push(at); } at += 2 + n; } l.push(at.min(b.len())); l }
++
++/// A long stream of records, handed out piece by piece. No record is cut, and only what is being worked on is in memory.
++pub struct Long<'a> { pdb: &'a Pdb, stream: usize, next: Mutex<(usize, usize)>, /** Which record each piece starts with, and where. */ cuts: Mutex<Vec<(usize, usize)>> }
++const PIECE: usize = 1 << 22;
++impl<'a> Long<'a> {
++    pub fn new(pdb: &'a Pdb, stream: usize, at: usize) -> Self { Long { pdb, stream, next: Mutex::new((0, at)), cuts: Mutex::new(vec![]) } }
++    /// A piece from there on, where its records are, and where the last one ends.
++    fn cut(&self, at: usize) -> (Bytes, Vec<u32>, usize) { let b = self.pdb.part(self.stream, at, PIECE + (1 << 17)); let (mut l, mut p) = (vec![], 0); while p < PIECE && p + 4 <= b.len() { let e = p + 2 + u16at(&b, p) as usize; if e < p + 4 || e > b.len() { break; } l.push(p as u32); p = e; } (b, l, p) }
++    fn piece(&self) -> Option<(usize, usize, Bytes, Vec<u32>)> { let mut g = self.next.lock().unwrap(); let (first, at) = *g; let (b, l, n) = self.cut(at); if l.is_empty() { return None; } *g = (first + l.len(), at + n); let mut c = self.cuts.lock().unwrap(); c.push((first, at)); Some((c.len() - 1, first, b, l)) }
++    /// What `f` makes of each piece, in order. It is given the number of the first record, and all of them.
++    pub fn each<T: Send>(&self, f: impl Fn(usize, &Piece) -> T + Sync) -> Vec<T> {
++        let mut l: Vec<(usize, T)> = std::thread::scope(|s| { let l: Vec<_> = (0..crate::fast::hands()).map(|_| s.spawn(|| { let mut out = vec![]; while let Some((i, first, b, l)) = self.piece() { out.push((i, f(first, &Piece { b, l }))); } out })).collect(); l.into_iter().flat_map(|t| t.join().unwrap()).collect() }); l.sort_unstable_by_key(|x| x.0); l.into_iter().map(|x| x.1).collect()
++    }
++    /// The piece an earlier record is in, and which record that starts with.
++    pub fn back(&self, i: usize) -> (usize, Piece) { let (first, at) = { let c = self.cuts.lock().unwrap(); c[c.partition_point(|c| c.0 <= i) - 1] }; let (b, l, _) = self.cut(at); (first, Piece { b, l }) }
++}
++pub struct Piece { b: Bytes, l: Vec<u32> }
++impl Piece {
++    pub fn len(&self) -> usize { self.l.len() }
++    pub fn get(&self, i: usize) -> (u16, &[u8]) { let p = self.l[i] as usize; (u16at(&self.b, p + 2), &self.b[p + 4..p + 2 + u16at(&self.b, p) as usize]) }
++    pub fn all(&self) -> impl Iterator<Item = (u16, &[u8])> { (0..self.len()).map(|i| self.get(i)) }
++}
+diff -ruN a/fast.rs b/fast.rs
+--- a/fast.rs	2026-12-30 11:55:40.340132600 +0100
++++ b/fast.rs	2026-12-30 11:55:40.489074500 +0100
+@@ -40,6 +40,14 @@
+     l.sort_unstable_by_key(|x| x.0); l.into_iter().map(|x| x.1).collect()
+ }
+ 
++/// A long list, written where it stays by many at once: `f` says what comes from one place on up to another.
++pub fn fill<T: Copy + Send, I: Iterator<Item = T>>(count: usize, step: usize, f: impl Fn(usize, usize) -> I + Sync) -> Vec<T> {
++    let mut l: Vec<T> = Vec::with_capacity(count); { let work = Mutex::new(l.spare_capacity_mut()[..count].chunks_mut(step).enumerate()); std::thread::scope(|s| for _ in 0..hands().min(count.div_ceil(step)) { s.spawn(|| loop { let Some((i, to)) = work.lock().unwrap().next() else { return }; let mut all = f(i * step, i * step + to.len()); for x in to { x.write(all.next().expect("as many as asked for")); } }); }); }
++    unsafe { l.set_len(count) }; l
++}
++/// Changes a long list in place, many pieces at once.
++pub fn change<T: Send>(l: &mut [T], step: usize, f: impl Fn(usize, &mut T) + Sync) { let n = hands().min(l.len().div_ceil(step)); let work = Mutex::new(l.chunks_mut(step).enumerate()); std::thread::scope(|s| for _ in 0..n { s.spawn(|| loop { let Some((i, l)) = work.lock().unwrap().next() else { return }; for (k, x) in l.iter_mut().enumerate() { f(i * step + k, x); } }); }); }
++
+ /// A name, as a number. The same name has the same number in both builds.
+ pub type Word = u32;
+ const SHARDS: usize = 256; const FIRST: usize = 10;
+@@ -69,5 +77,5 @@
+     use super::*;
+     #[test] fn names_keep_their_numbers() { let l: Vec<String> = (0..300_000).map(|i| format!("name {}", i % 100_000)).collect(); let a = spread(l.len(), |i| word(&l[i])); for (i, w) in a.iter().enumerate() { assert_eq!(text(*w), l[i]); assert_eq!(*w, a[i % 100_000]); } assert_eq!(known("name 7"), Some(a[7])); assert_eq!(known("no such name"), None); assert_eq!(word(""), word("")); }
+     #[test] fn every_byte_counts() { for n in [1usize, 3, 4, 8, 15, 16, 17, 33, 48, 49, 97, 300] { let a = vec![7u8; n]; let h = print(&a, 1); assert_ne!(h, print(&a, 2)); for i in 0..n { let mut b = a.clone(); b[i] ^= 64; assert_ne!(h, print(&b, 1), "{n} {i}"); } } }
+-    #[test] fn pieces_come_in_order() { assert_eq!(spread(100_000, |i| i), (0..100_000).collect::<Vec<_>>()); assert_eq!(pieces(10, 3, |a, e| (a, e)), vec![(0, 3), (3, 6), (6, 9), (9, 10)]); }
++    #[test] fn pieces_come_in_order() { assert_eq!(spread(100_000, |i| i), (0..100_000).collect::<Vec<_>>()); assert_eq!(pieces(10, 3, |a, e| (a, e)), vec![(0, 3), (3, 6), (6, 9), (9, 10)]); let mut l = fill(100_000, 7, |a, e| a..e); assert!(l.iter().enumerate().all(|(i, x)| i == *x)); change(&mut l, 9, |i, x| *x += i); assert!(l.iter().enumerate().all(|(i, x)| 2 * i == *x)); }
+ }
+diff -ruN a/main.rs b/main.rs
+--- a/main.rs	2026-12-30 11:55:40.344430500 +0100
++++ b/main.rs	2026-12-30 11:55:40.495591700 +0100
+@@ -6,7 +6,7 @@
+ const JUMP: u8 = 1; const BACK: u8 = 2; const REL: u8 = 3; const ABS: u8 = 4; const TLS: u8 = 5; const PLACE: u8 = 6; const THREAD: u8 = 7; const ID: u8 = 8;
+ 
+ /// Says how long everything took so far and how much memory is in use, if MIDAIR_TIMES is set.
+-pub fn mark(what: &str) { static ON: std::sync::OnceLock<Option<std::time::Instant>> = std::sync::OnceLock::new(); if let Some(t) = ON.get_or_init(|| std::env::var_os("MIDAIR_TIMES").map(|_| std::time::Instant::now())) { #[repr(C)] #[derive(Default)] struct C { cb: u32, faults: u32, peak: usize, now: usize, a: [usize; 4], file: usize, peakfile: usize } #[link(name = "kernel32")] extern "system" { fn GetCurrentProcess() -> isize; fn K32GetProcessMemoryInfo(h: isize, c: *mut C, n: u32) -> i32; } let mut c = C { cb: 72, ..Default::default() }; unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, 72) }; eprintln!("{:7.2}s now {:5.2} GB peak {:5.2} GB own {:5.2} GB  {what}", t.elapsed().as_secs_f64(), c.now as f64 / 1e9, c.peak as f64 / 1e9, c.file as f64 / 1e9); } }
++pub fn mark(what: &str) { static ON: std::sync::OnceLock<Option<std::time::Instant>> = std::sync::OnceLock::new(); if let Some(t) = ON.get_or_init(|| std::env::var_os("MIDAIR_TIMES").map(|_| std::time::Instant::now())) { #[repr(C)] #[derive(Default)] struct C { cb: u32, faults: u32, peak: usize, now: usize, a: [usize; 4], file: usize, peakfile: usize } #[link(name = "kernel32")] extern "system" { fn GetCurrentProcess() -> isize; fn GetProcessTimes(h: isize, a: *mut u64, b: *mut u64, c: *mut u64, d: *mut u64) -> i32; fn K32GetProcessMemoryInfo(h: isize, c: *mut C, n: u32) -> i32; } let mut c = C { cb: 72, ..Default::default() }; let mut w = [0u64; 4]; unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, 72); let p = w.as_mut_ptr(); GetProcessTimes(GetCurrentProcess(), p, p.add(1), p.add(2), p.add(3)); } eprintln!("{:7.2}s work {:6.2}s now {:5.2} GB peak {:5.2} GB own {:5.2} GB  {what}", t.elapsed().as_secs_f64(), (w[2] + w[3]) as f64 / 1e7, c.now as f64 / 1e9, c.peak as f64 / 1e9, c.file as f64 / 1e9); } }
+ fn main() { if let Err(e) = run() { eprintln!("midair: {e}"); std::process::exit(1); } }
+ fn run() -> Res<()> {
+     mark("start"); let args: Vec<String> = std::env::args().skip(1).filter(|a| !a.starts_with("--")).collect(); let all = std::env::args().any(|a| a == "--all"); let time = std::time::Instant::now();
+diff -ruN a/read.rs b/read.rs
+--- a/read.rs	2026-12-30 11:55:40.348945400 +0100
++++ b/read.rs	2026-12-30 11:55:40.499591800 +0100
+@@ -3,6 +3,7 @@
+ use crate::fast::*;
+ use std::borrow::Cow;
+ use std::path::Path;
++use std::sync::Mutex;
+ pub use crate::lang::{packages, standard};
+ 
+ pub type Res<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+@@ -76,12 +77,11 @@
+         { let from = 64 + h(0); let step = if u32at(d, from) == 0xeffe0000 + 20140516 { 32 } else { 28 }; for c in d[from + 4..from + h(1)].chunks_exact(step) { let (i, at, n) = (u16at(c, 0) as usize, u32at(c, 4), u32at(c, 8)); if let Some(s) = b.sections.get(i.wrapping_sub(1)) { b.chunks.push((s.at + at, n)); } } }
+         let modules: Vec<(usize, usize, usize, String, String)> = { let mut l = vec![]; let m = &d[64..64 + h(0)]; let mut at = 0; while at + 64 < m.len() { let (stream, syms, c11, c13) = (u16at(m, at + 34) as usize, u32at(m, at + 36) as usize, u32at(m, at + 40) as usize, u32at(m, at + 44) as usize); let (own, rest) = text_then(&m[at + 64..]); let (obj, rest) = text_then(rest); l.push((stream, syms, c11 + syms, { let _ = c13; obj.into_owned() }, own.into_owned())); at = (m.len() - rest.len() + 3) & !3; } l };
+ 
+-        let raw = |b: &Build| -> (Vec<Fix>, Vec<u32>) { let raw = pdb.stream(stream as usize); let mut l: Vec<Fix> = raw.chunks_exact(12).map(|c| Fix { at: u32at(c, 4), to: u32at(c, 8), kind: u16at(c, 0) }).collect(); drop(raw); if !l.windows(2).all(|w| w[0].at <= w[1].at) { l.sort_by_key(|f| f.at); } l.dedup_by_key(|f| f.at);
+-            let mut near = vec![0u32; (b.end() >> NEAR) as usize + 2]; let mut i = 0; for (k, n) in near.iter_mut().enumerate() { while i < l.len() && (l[i].at as u64) < (k as u64) << NEAR { i += 1; } *n = i as u32; } (l, near) };
++        let raw = |b: &Build| -> (Vec<Fix>, Vec<u32>) { let stream = stream as usize; by_place(fill(pdb.size(stream) / 12, 1 << 17, |a, e| { let raw = pdb.part(stream, a * 12, (e - a) * 12); (0..e - a).map(move |i| { let c = &raw[i * 12..]; Fix { at: u32at(c, 4), to: u32at(c, 8), kind: u16at(c, 0) } }) }), b.end()) };
+         // What a function that was built into another one takes and gives, and what it belongs to.
+         let ids = || -> (u32, Vec<(u32, u32, bool)>) { let s = pdb.stream(4); if s.len() < 56 { return (0x1000, vec![]); } let first = u32at(&s, 8); let mut l: Vec<(u32, u32, bool)> = vec![]; let mut ours = vec![]; for (kind, r) in (Records { b: &s, at: u32at(&s, 4) as usize }) { let mut own = false; l.push(match kind { 0x1605 => { own = standard(&line(&r[4..])); (0, 0, false) } 0x1601 => (u32at(r, 4), 0, ours.get(u32at(r, 0).wrapping_sub(first) as usize).copied().unwrap_or(false)), 0x1602 => (u32at(r, 4), u32at(r, 0), false), _ => (0, 0, false) }); ours.push(own); } (first, l) };
+         let ((fixes, near), (types, parts, args, first_type, exact, secret), (id0, ids)) = std::thread::scope(|s| { let x = s.spawn(|| raw(&b)); let y = s.spawn(|| read_types(&pdb)); let z = ids(); (x.join().unwrap(), y.join().unwrap(), z) }); b.fixes = fixes; b.near = near; b.types = types; b.parts = parts; b.lists = args; b.first = first_type; b.exact = exact; let mut own = crate::lang::Own { secret, ..Default::default() }; crate::mark("  fixes and types");
+-        let words = pdb.named("/names").map(|i| pdb.stream(i)).unwrap_or(Cow::Borrowed(&[]));
++        let words = pdb.named("/names").map(|i| pdb.stream(i)).unwrap_or(Bytes::Copy(vec![]));
+ 
+         type Module = (Vec<Func>, Vec<Data>, Vec<Data>, Vec<u32>, Vec<(u32, u32)>, u8); let b1 = &b; let order: Vec<usize> = { let mut l: Vec<usize> = (0..modules.len()).collect(); l.sort_by_key(|i| std::cmp::Reverse(modules[*i].1)); l };
+         let done: Vec<(usize, Option<Module>)> = pieces(order.len(), 1, |i, _| { let i = order[i]; let (stream, syms, lines, from, file) = &modules[i]; if *stream == 0xffff { return (i, None); } let s = pdb.stream(*stream); let (mut f, mut g, mut t, mut pool, mut within, mut c): Module = Default::default(); let mut end = 0; let (mut locals, mut inside, mut own): (Vec<u32>, Vec<u32>, Vec<(u32, u32)>) = Default::default();
+@@ -106,8 +106,8 @@
+ 
+          // What the linker itself has names for.
+         let known: Set<u32> = b.funcs.iter().map(|f| f.at).collect(); let named: Set<u32> = b.data.iter().map(|f| f.at).collect(); let mut bare: Vec<Func> = vec![]; let bare_one = |name: Word, at: u32, len: u32, open: bool| Func { name, at, len, ty: 0, open, file: nameless(), locals: Span::default(), inside: Span::default(), own: Span::default() };
+-        let mut numbers: Map<Word, Vec<Word>> = Map::default(); { let s = pdb.stream(u16at(d, 20) as usize); let cut = cuts(&s, 0, 1 << 22); type Found = (Vec<Func>, Vec<Data>, Vec<Data>, (Vec<Vec<Word>>, Vec<(u32, u32)>), Vec<(Word, Word)>, Vec<(u32, Word)>); let loose = &own.loose;
+-            let l: Vec<Found> = spread(cut.len() - 1, |i| { let mut o: Found = Default::default(); let mut lists: Map<Vec<Word>, u32> = Map::default(); let mut some: Vec<Word> = vec![]; for (kind, r) in (Records { b: &s[..cut[i + 1]], at: cut[i] }) { match kind {
++        let mut numbers: Map<Word, Vec<Word>> = Map::default(); { type Found = (Vec<Func>, Vec<Data>, Vec<Data>, (Vec<Vec<Word>>, Vec<(u32, u32)>), Vec<(Word, Word)>, Vec<(u32, Word)>); let loose = &own.loose;
++            let l: Vec<Found> = Long::new(&pdb, u16at(d, 20) as usize, 0).each(|_, s| { let mut o: Found = Default::default(); let mut lists: Map<Vec<Word>, u32> = Map::default(); let mut some: Vec<Word> = vec![]; for (kind, r) in s.all() { match kind {
+                 0x110e => if let Some(at) = rva(u16at(r, 8), u32at(r, 4)) { if at == 0 { continue; } let name = line(&r[10..]); if loose.contains(&at) { o.5.push((at, word(&name))); } packages(&name, &mut some); if !some.is_empty() { let k = match lists.get(&some) { Some(k) => *k, None => { let k = o.3.0.len() as u32; o.3.0.push(some.clone()); lists.insert(some.clone(), k); k } }; o.3.1.push((at, k)); } if u32at(r, 0) & 3 != 0 { if !known.contains(&at) { o.0.push(bare_one(word(&name), at, 0, true)); } } else if !named.contains(&at) { o.1.push(Data { name: word(&name), at, ty: 0 }); } },
+                 0x1107 | 0x112d => if let Some((v, rest)) = number(&r[4..]) { let n = line(rest); if let Some((t, w)) = crate::lang::case(&n) { o.4.push((word(t), word(&format!("{w}={v}")))); } },
+                 0x110c | 0x110d | 0x111c | 0x111d => if let Some(at) = rva(u16at(r, 8), u32at(r, 4)) { if !named.contains(&at) { o.1.push(Data { name: word(&line(&r[10..])), at, ty: u32at(r, 0) }); } },
+@@ -139,32 +139,37 @@
+ 
+ /// The types of a program: each by its number, the parts of all of them, and the lists of what functions take.
+ fn read_types(pdb: &Pdb) -> (Vec<Type>, Vec<Part>, Vec<u32>, u32, Map<u32, u32>, Vec<(u32, Word)>) {
+-    let s = pdb.stream(2); if s.len() < 56 { return (vec![], vec![], vec![], 0x1000, Map::default(), vec![]); } let first = u32at(&s, 8); let mut at = vec![]; { let mut p = u32at(&s, 4) as usize; at.reserve((u32at(&s, 12) - first) as usize); while p + 4 <= s.len() { let n = u16at(&s, p) as usize; if n < 2 || p + 2 + n > s.len() { break; } at.push(p as u32); p += 2 + n; } } let s = &s[..];
+-    let rec = |i: usize| { let p = at[i] as usize; (u16at(s, p + 2), &s[p + 4..p + 2 + u16at(s, p) as usize]) }; let step = 1 << 14;
+-    // First the lists that others refer to.
++    let s = pdb.part(2, 0, 56); if s.len() < 56 { return (vec![], vec![], vec![], 0x1000, Map::default(), vec![]); } let first = u32at(&s, 8); let long = Long::new(pdb, 2, u32at(&s, 4) as usize);
++    // Everything is read once. What a type says about its parts is the number of another record, and that is looked up afterwards.
+     #[derive(Clone, Copy, Default)] struct List { at: Span, more: u32 }
+-    type Lists = (Vec<(u32, List)>, Vec<Part>, Vec<u32>); let l: Vec<Lists> = pieces(at.len(), step, |a, e| { let mut o: Lists = Default::default(); for i in a..e { let (k, r) = rec(i); match k {
+-        0x1201 => { let n = u32at(r, 0); let from = o.2.len() as u32; o.2.extend((0..n as usize).map(|j| u32at(r, 4 + 4 * j))); o.0.push((i as u32, List { at: Span { at: from, n }, more: 0 })); }
+-        0x1203 => { let from = o.1.len(); if let Some(more) = fields(r, &mut o.1, &|i| at.get(i.wrapping_sub(first) as usize).map(|_| rec((i - first) as usize).1)) { o.0.push((i as u32, List { at: Span { at: from as u32, n: (o.1.len() - from) as u32 }, more })); } else { o.1.truncate(from); } } _ => {} } } o });
+-    let mut lists = vec![List::default(); at.len()]; let (mut parts, mut args) = (Vec::with_capacity(l.iter().map(|x| x.1.len()).sum()), Vec::with_capacity(l.iter().map(|x| x.2.len()).sum())); for (a, p, q) in l { let (x, y) = (parts.len() as u32, args.len() as u32); for (i, mut l) in a { l.at.at += if rec(i as usize).0 == 0x1201 { y } else { x }; lists[i as usize] = l; } parts.extend(p); args.extend(q); }
+-    let get = |i: u32| lists.get(i.wrapping_sub(first) as usize).copied().unwrap_or_default();
+-    // Then everything else. A method also takes what it belongs to, and a list that did not fit into one record goes on in another.
+-    enum Late { Method(usize, u32, Span), Long(usize, Vec<Span>) } type Only = (Vec<(u64, u32, bool)>, Vec<(u32, Word)>);
+-    let l: Vec<(Vec<Type>, Vec<Late>, Only)> = pieces(at.len(), step, |a, e| { let mut late = vec![]; let mut only: Only = Default::default(); let l = (a..e).map(|i| { let (k, r) = rec(i); let mut made = |rest: &[u8], size: u64, fields: u32, prop: u16| { let whole = prop & 0x80 == 0; let (name, rest) = text_then(rest); let name = word(&crate::lang::spelled(name)); /* a name no other type has */ if prop & 0x200 != 0 { let u = line(rest); only.0.push((print(u.as_bytes(), 1), first + i as u32, whole)); if let Some(n) = crate::lang::number_of(&u) { only.1.push((first + i as u32, n)); } } let l = get(fields); if l.more != 0 { let mut v = vec![l.at]; let mut m = l.more; while m != 0 { let l = get(m); v.push(l.at); m = l.more; } late.push(Late::Long(i, v)); } Type::Parts { name, size, parts: if fields == 0 { Span::default() } else { l.at }, whole } };
+-        match k { 0x1001 => Type::Same(u32at(r, 0)), /* some bits: how many of what, from where */ 0x1205 => Type::Plain(1 << 31 | (r[4] as u32) << 20 | (r[5] as u32) << 12 | u32at(r, 0).min(0xfff)), 0x1002 => Type::Pointer(u32at(r, 0)), 0x1503 => number(&r[8..]).map_or(Type::Unknown, |n| Type::Array(u32at(r, 0), n.0 as u32)),
+-            0x1008 => Type::Call { args: get(u32at(r, 8)).at, back: u32at(r, 0) }, 0x1009 => { let t = u32at(r, 8); let args = get(u32at(r, 16)).at; if t != 0 { late.push(Late::Method(i, t, args)); } Type::Call { args, back: u32at(r, 0) } }
++    #[derive(Default)] struct Found { types: Vec<Type>, lists: Vec<(u32, List, bool)>, parts: Vec<Part>, args: Vec<u32>, methods: Vec<(u32, u32)>, only: Vec<(u64, u32, bool)>, secret: Vec<(u32, Word)> }
++    let l: Vec<Found> = long.each(|from, p| { let mut o = Found::default(); let far = std::cell::RefCell::new(None); o.types.reserve(p.len()); for (i, (k, r)) in p.all().enumerate() { let i = (from + i) as u32; let (only, secret) = (&mut o.only, &mut o.secret); let mut made = |rest: &[u8], size: u64, fields: u32, prop: u16| { let whole = prop & 0x80 == 0; let (name, rest) = text_then(rest); let name = word(&crate::lang::spelled(name)); /* a name no other type has */ if prop & 0x200 != 0 { let u = line(rest); only.push((print(u.as_bytes(), 1), first + i, whole)); if let Some(n) = crate::lang::number_of(&u) { secret.push((first + i, n)); } } Type::Parts { name, size, parts: Span { at: fields, n: 0 }, whole } };
++        o.types.push(match k { 0x1001 => Type::Same(u32at(r, 0)), /* some bits: how many of what, from where */ 0x1205 => Type::Plain(1 << 31 | (r[4] as u32) << 20 | (r[5] as u32) << 12 | u32at(r, 0).min(0xfff)), 0x1002 => Type::Pointer(u32at(r, 0)), 0x1503 => number(&r[8..]).map_or(Type::Unknown, |n| Type::Array(u32at(r, 0), n.0 as u32)),
++            0x1008 => Type::Call { args: Span { at: u32at(r, 8), n: 0 }, back: u32at(r, 0) }, 0x1009 => { let t = u32at(r, 8); if t != 0 { o.methods.push((i, t)); } Type::Call { args: Span { at: u32at(r, 16), n: 0 }, back: u32at(r, 0) } }
+             0x1504 | 0x1505 | 0x1519 => number(&r[16..]).map_or(Type::Unknown, |(n, rest)| made(rest, n as u64, u32at(r, 4), u16at(r, 2))),
+             0x1608 | 0x1609 => number(&r[18..]).map_or(Type::Unknown, |(n, rest)| made(rest, n as u64, u32at(r, 4), u16at(r, 0))),
+             0x1506 => number(&r[8..]).map_or(Type::Unknown, |(n, rest)| made(rest, n as u64, u32at(r, 4), u16at(r, 2))), /* what an enum is made of is its size */ 0x1507 => made(&r[12..], u32at(r, 4) as u64, u32at(r, 8), u16at(r, 2)),
+-            _ => Type::Unknown } }).collect(); (l, late, only) });
+-    let mut types = Vec::with_capacity(at.len()); let mut later = vec![]; let (mut only, mut secret) = (vec![], vec![]); for (a, b, c) in l { types.extend(a); later.extend(b); only.push(c.0); secret.extend(c.1); }
++            0x1201 => { let n = u32at(r, 0); let from = o.args.len() as u32; o.args.extend((0..n as usize).map(|j| u32at(r, 4 + 4 * j))); o.lists.push((i, List { at: Span { at: from, n }, more: 0 }, false)); Type::Unknown }
++            0x1203 => { let at = o.parts.len(); let list = |i: u32, f: &mut dyn FnMut(&[u8])| { let i = i.wrapping_sub(first) as usize; if i >= from + p.len() { return; } if i >= from { return f(p.get(i - from).1); } let mut far = far.borrow_mut(); if !matches!(&*far, Some((a, p)) if i >= *a && i < *a + Piece::len(p)) { *far = Some(long.back(i)); } let (a, p) = far.as_ref().unwrap(); f(p.get(i - a).1) }; if let Some(more) = fields(r, &mut o.parts, &list) { o.lists.push((i, List { at: Span { at: at as u32, n: (o.parts.len() - at) as u32 }, more }, true)); } else { o.parts.truncate(at); } Type::Unknown }
++            _ => Type::Unknown }); } o });
++    let sum = |f: fn(&Found) -> usize| l.iter().map(f).sum::<usize>(); let mut lists = vec![List::default(); sum(|x| x.types.len())]; let (mut types, mut parts, mut args) = (Vec::with_capacity(lists.len()), Vec::with_capacity(sum(|x| x.parts.len())), Vec::with_capacity(sum(|x| x.args.len()))); let (mut methods, mut only, mut secret) = (vec![], vec![], vec![]);
++    for x in l { for (i, mut l, part) in x.lists { l.at.at += if part { parts.len() } else { args.len() } as u32; lists[i as usize] = l; } types.extend(x.types); parts.extend(x.parts); args.extend(x.args); methods.extend(x.methods); only.push(x.only); secret.extend(x.secret); }
++    let get = |i: u32| lists.get(i.wrapping_sub(first) as usize).copied().unwrap_or_default(); let long = Mutex::new(vec![]);
++    change(&mut types, 1 << 14, |i, t| match t { Type::Parts { parts, .. } => { let l = get(parts.at); if l.more != 0 { long.lock().unwrap().push((i, parts.at)); } *parts = l.at; } Type::Call { args, .. } => *args = get(args.at).at, _ => {} });
+     // Types that are only announced somewhere, each with the one that is written out under the same name no other type has.
+     let mut full: Map<u64, u32> = Map::default(); for (h, i, _) in only.iter().flatten().filter(|x| x.2) { full.entry(*h).or_insert(*i); } let exact = pieces(only.len(), 1, |a, _| only[a].iter().filter(|x| !x.2).filter_map(|(h, i, _)| full.get(h).map(|f| (*i, *f))).collect::<Vec<_>>()).into_iter().flatten().collect();
+-    for l in later { match l { Late::Method(i, t, a) => { let from = args.len() as u32; args.push(t); args.extend_from_within(a.at as usize..(a.at + a.n) as usize); if let Type::Call { args, .. } = &mut types[i] { *args = Span { at: from, n: a.n + 1 }; } } Late::Long(i, v) => { let from = parts.len() as u32; for a in v { parts.extend_from_within(a.at as usize..(a.at + a.n) as usize); } if let Type::Parts { parts: p, .. } = &mut types[i] { *p = Span { at: from, n: parts.len() as u32 - from }; } } } }
++    // A method also takes what it belongs to, and a list that did not fit into one record goes on in another.
++    for (i, t) in methods { if let Type::Call { args: a, .. } = &mut types[i as usize] { let from = args.len() as u32; args.push(t); args.extend_from_within(a.at as usize..(a.at + a.n) as usize); *a = Span { at: from, n: a.n + 1 }; } }
++    let mut long = long.into_inner().unwrap(); long.sort_unstable(); for (i, mut m) in long { let from = parts.len() as u32; while m != 0 { let l = get(m); parts.extend_from_within(l.at.at as usize..(l.at.at + l.at.n) as usize); m = l.more; } if let Type::Parts { parts: p, .. } = &mut types[i] { *p = Span { at: from, n: parts.len() as u32 - from }; } }
+     (types, parts, args, first, exact, secret)
+ }
++/// Addresses in the order they are in, each once, and for every small piece of the program which is the first after its start.
++fn by_place(mut l: Vec<Fix>, end: u32) -> (Vec<Fix>, Vec<u32>) {
++    if !pieces(l.len(), 1 << 18, |a, e| l[a.max(1) - 1..e].windows(2).all(|w| w[0].at < w[1].at)).into_iter().all(|x| x) { l.sort_by_key(|f| f.at); l.dedup_by_key(|f| f.at); }
++    let near = fill((end >> NEAR) as usize + 2, 1 << 16, |a, e| { let l = &l; let to = |k: usize| (k as u64) << NEAR; let mut i = l.partition_point(|f| (f.at as u64) < to(a)); (a..e).map(move |k| { while i < l.len() && (l[i].at as u64) < to(k) { i += 1; } i as u32 }) }); (l, near)
++}
+ /// The parts in one list, and the number of the list it goes on in.
+-fn fields<'a>(mut r: &'a [u8], out: &mut Vec<Part>, list: &dyn Fn(u32) -> Option<&'a [u8]>) -> Option<u32> {
++fn fields(mut r: &[u8], out: &mut Vec<Part>, list: &dyn Fn(u32, &mut dyn FnMut(&[u8]))) -> Option<u32> {
+     // What can be called through a table is part of how a thing looks: whoever has one may call it.
+     let first = |attr: u16| matches!(attr >> 2 & 7, 4 | 6);
+     while r.len() >= 2 { if r[0] >= 0xf0 { r = r.get((r[0] & 15).max(1) as usize..)?; continue; } let k = u16at(r, 0); let b = &r[2..]; match k {
+@@ -173,6 +178,6 @@
+         0x1400 | 0x151a => { let (n, x) = number(b.get(6..)?)?; out.push(Part { at: n as u32, name: nameless(), ty: u32at(b, 2) }); r = x; }
+         0x1401 | 0x1402 => { let (n, x) = number(b.get(10..)?)?; let (at, x) = number(x)?; out.push(Part { at: n as u32, name: word(&format!("virtual {at}")), ty: u32at(b, 2) }); r = x; }
+         0x1404 => return Some(u32at(b, 2)), 0x1409 => r = b.get(6..)?, 0x150e | 0x1510 => r = text_then(b.get(6..)?).1,
+-        0x150f => { let (t, x) = text_then(b.get(6..)?); r = x; if let Some(mut l) = list(u32at(b, 2)) { while l.len() >= 8 { let v = first(u16at(l, 0)); if v && l.len() >= 12 { out.push(Part { at: u32at(l, 8), name: word(&format!("{t}()")), ty: u32at(l, 4) }); } l = l.get(if v { 12 } else { 8 }..).unwrap_or(&[]); } } }
++        0x150f => { let (t, x) = text_then(b.get(6..)?); r = x; list(u32at(b, 2), &mut |mut l| while l.len() >= 8 { let v = first(u16at(l, 0)); if v && l.len() >= 12 { out.push(Part { at: u32at(l, 8), name: word(&format!("{t}()")), ty: u32at(l, 4) }); } l = l.get(if v { 12 } else { 8 }..).unwrap_or(&[]); }); }
+         0x1511 => { let v = first(u16at(b, 0)); let (t, x) = text_then(b.get(if v { 10 } else { 6 }..)?); r = x; if v { out.push(Part { at: u32at(b, 6), name: word(&format!("{t}()")), ty: u32at(b, 2) }); } } _ => return None } } Some(0)
+ }

@@ -1,0 +1,3 @@
+# prof.sh: builds the measured variant of release/src, runs it on the big trial and says where the time goes
+cd "$PERF"; python work/prof.py release/src prof-src && rm -rf prof-build/src && mv prof-src prof-build/src && CARGO_TARGET_DIR=$PERF/target cargo build --release --offline -p midair-prof -p look 2>&1 | grep -E "^error" -A7; cp target/release/midair-prof.exe out/prof.exe; cp target/release/midair_prof.pdb out/prof.pdb
+MIDAIR_PROF=$PERF/out/hits.txt bash codex.sh out/prof.exe > out/log.txt 2>&1; ./target/release/where.exe out/prof.exe out/hits.txt 2>&1 | cut -c1-190 > out/prof.txt; echo finished >> out/log.txt

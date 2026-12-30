@@ -1,0 +1,14 @@
+[package]
+name = "midair-native"
+version = "0.1.0"
+edition = "2021"
+description = "Replaces functions in a running native program (Windows x64)."
+publish = false
+
+[lib]
+name = "midair_native"
+
+[profile.dev]
+opt-level = 1
+
+[workspace]

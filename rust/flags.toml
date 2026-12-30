@@ -1,0 +1,5 @@
+# All a program needs to be built for midair: put this into its `.cargo/config.toml`.
+[build]
+rustc-workspace-wrapper = "midair-rustc"
+# For the packages it uses: what their types look like, and names that tell their versions apart.
+rustflags = ["-Cdebuginfo=2", "-Csymbol-mangling-version=v0"]
