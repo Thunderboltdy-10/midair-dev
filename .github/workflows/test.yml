@@ -35,3 +35,13 @@ jobs:
         working-directory: rust
       - run: node factory/build.js ${{ matrix.language }}
       - run: git diff --stat; cat factory/packs/${{ matrix.language }}.json | head -20
+  proofs:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          curl -sSfL --retry 3 https://github.com/leanprover/lean4/releases/download/v4.24.0/lean-4.24.0-linux.tar.zst -o /tmp/lean.tar.zst
+          echo "b14f5e5159219dd1a1956c3b806813319f5e94ccd5bdfd56f54520609a5bb5ec  /tmp/lean.tar.zst" | sha256sum -c
+          mkdir /tmp/lean && tar -I zstd -xf /tmp/lean.tar.zst -C /tmp/lean --strip-components 1
+      - run: /tmp/lean/bin/lean proofs/Promise.lean | tee /tmp/said && ! grep -q sorryAx /tmp/said
+        shell: bash

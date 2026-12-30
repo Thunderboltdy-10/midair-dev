@@ -169,6 +169,20 @@ The layout of a database is not covered: add new columns before the release, rem
 - **Python** (3.11 and 3.14 tested): `"language": "python"` in `midair.json`, then `midair release`. In the program, `midair.live('1.0.0')` and `midair.watch('releases')`. Unchanged programs pay nothing. Put answers in `midair/<version>.py` as `shapes`, `state`, `effects` and `meaning`. Pass `verify=midair.verifier(public_key)` to check signatures (needs `cryptography`); **without it, updates are not verified**.
 - **Native code** (`native/`, Rust, Windows x64): rewrites the machine code of running functions. This is the engine only: you say which functions to replace. It is not connected to the planner.
 
+## The factory: languages without hand-written parts
+
+Being built. `factory/languages.json` says where a language's own source is and how it is built, never how it works. `node factory/build.js lua` then
+
+1. builds the language with its own build files, with `factory/bin/cc` in place of the compiler, which keeps the whole program in LLVM form as well;
+2. reads that (`rust/read/src/ir.rs`). One set of rules (`rules.rs`) says what each step does. To check the rules, the language runs on them (`run.rs`) and has to pass its own tests;
+3. watches it run its own tests while every value carries where it was read from (`find.rs`). That shows how a held function leads to its code, and so which field to replace;
+4. lists every step in the interpreter that could ever read that field, and which ones do so while a call is running;
+5. writes a pack (`factory/packs`) and tries it: a function held by a running program is replaced, and has to go on with the state it had.
+
+Nothing in `rust/read` knows any language. This part needs x86-64 Linux with clang, lld and llvm 18; it runs when midair is built, never on the computer of someone who uses it.
+
+`proofs/Promise.lean` states the promise (every piece of work sees one version of the program, never a mix) and proves that the rules for swap and keep hold it, for any program and any order of events. The packs are not used by the rest of midair yet, and nothing ties the code to the proof yet.
+
 ## What it cannot do
 
 - Update Node, Python, native modules, or code inside npm packages. An upgraded package makes the release "restart required".
