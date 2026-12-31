@@ -74,6 +74,15 @@ pub fn reset(s: &TcpStream) { let l = linger { l_onoff: 1, l_linger: 0 }; unsafe
 pub fn tree(root: u32) -> Vec<u32> { let mut l = vec![root]; let mut i = 0; while i < l.len() { kids(l[i], &mut l); i += 1; } l }
 #[cfg(target_os = "linux")] fn kids(p: u32, l: &mut Vec<u32>) { let Ok(d) = std::fs::read_dir(format!("/proc/{p}/task")) else { return }; for t in d.flatten() { if let Ok(s) = std::fs::read_to_string(t.path().join("children")) { l.extend(s.split_whitespace().filter_map(|x| x.parse::<u32>().ok())); } } }
 #[cfg(target_os = "macos")] fn kids(p: u32, l: &mut Vec<u32>) { extern "C" { fn proc_listchildpids(p: i32, b: *mut i32, n: i32) -> i32; } let mut b = [0i32; 256]; let n = unsafe { proc_listchildpids(p as i32, b.as_mut_ptr(), 1024) }; l.extend(b[..n.clamp(0, 256) as usize].iter().map(|x| *x as u32)); }
+/// Someone who stays when midair itself is taken away without a word, and then ends what it had started. It hears of every program that begins or is over.
+static GUARD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+pub fn guard(dir: &Path) { unsafe {
+    let mut p = [0; 2]; if pipe(p.as_mut_ptr()) != 0 { return; } for f in p { fcntl(f, F_SETFD, FD_CLOEXEC); } let k = fork(); if k != 0 { close(p[0]); GUARD.store(p[1], SeqCst); return; }
+    setpgid(0, 0); for f in [0, 1, 2, p[1]] { close(f); } for s in [SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGPIPE] { signal(s, SIG_IGN); } let mut l: Vec<i32> = vec![]; let mut b = [0u8; 4];
+    loop { let n = read(p[0], b.as_mut_ptr() as _, 4); if n < 0 && io::Error::last_os_error().raw_os_error() == Some(EINTR) { continue; } if n != 4 { break; } let i = i32::from_ne_bytes(b); if i > 0 { l.push(i); } else { l.retain(|x| *x != -i); } }
+    for i in &l { kill_all(*i as u32); } if !l.is_empty() { let _ = std::fs::remove_dir_all(dir); } _exit(0);
+} }
+pub fn guarded(pid: u32, on: bool) { let f = GUARD.load(SeqCst); if f >= 0 { let i = if on { pid as i32 } else { -(pid as i32) }; unsafe { write(f, i.to_ne_bytes().as_ptr() as _, 4); } } }
 pub fn kill_all(root: u32) { let l = tree(root); unsafe { kill(-(root as i32), SIGKILL); for p in l { kill(p as i32, SIGKILL); } } }
 pub fn signal_to(root: u32, s: i32) { unsafe { kill(-(root as i32), s); } }
 /// Whether everything in this program waits for the world at one and the same moment. Its threads can only be looked at one after another, and
@@ -94,6 +103,18 @@ pub fn nobody_asks(root: u32, w: &World) -> bool { still(root, w).is_some_and(|n
 /// How many times a thread got a processor.
 #[cfg(target_os = "linux")] fn runs(t: &Path) -> Option<u64> { if let Ok(s) = std::fs::read_to_string(t.join("schedstat")) { return s.split_whitespace().nth(2)?.parse().ok(); } let s = std::fs::read_to_string(t.join("status")).ok()?; Some(s.lines().filter(|l| l.contains("ctxt_switches")).filter_map(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok()).sum()) }
 #[cfg(target_os = "macos")] fn still(root: u32, w: &World) -> Option<u32> { extern "C" { fn proc_pidinfo(p: i32, f: i32, a: u64, b: *mut u8, n: i32) -> i32; } let asked = w.asking.load(SeqCst); tree(root).iter().all(|p| { let mut b = [0u8; 96]; let n = unsafe { proc_pidinfo(*p as i32, 4, 0, b.as_mut_ptr(), 96) }; n < 96 || i32::from_ne_bytes(b[88..92].try_into().unwrap()) == 0 }).then_some(asked) }
+
+/// Tells when something happens in a directory: which one it is, what the thing in it is called, and whether the directory itself is gone. Without an
+/// answer anything may have happened.
+#[cfg(target_os = "linux")] pub struct Eyes { f: c_int, dirs: std::collections::HashMap<c_int, std::path::PathBuf> }
+#[cfg(target_os = "linux")] impl Default for Eyes { fn default() -> Eyes { Eyes { f: unsafe { inotify_init1(IN_NONBLOCK | IN_CLOEXEC) }, dirs: Default::default() } } }
+#[cfg(target_os = "linux")] impl Eyes {
+    pub fn open(&mut self, d: &Path) -> bool { let Ok(c) = std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(d.as_os_str())) else { return false }; let w = unsafe { inotify_add_watch(self.f, c.as_ptr(), IN_CREATE | IN_MODIFY | IN_ATTRIB | IN_MOVED_TO | IN_MOVED_FROM | IN_DELETE | IN_DELETE_SELF | IN_MOVE_SELF | IN_ONLYDIR) }; if w >= 0 { self.dirs.insert(w, d.to_path_buf()); } w >= 0 }
+    pub fn news(&mut self) -> Option<Vec<(std::path::PathBuf, std::ffi::OsString, bool)>> { let mut o = vec![]; let mut last = None; let mut all = true; loop { let mut b = [0u64; 2048]; let n = unsafe { read(self.f, b.as_mut_ptr() as _, 16384) }; if n <= 0 { break; } let b = unsafe { std::slice::from_raw_parts(b.as_ptr() as *const u8, n as usize) }; let mut i = 0; while i + 16 <= b.len() { let num = |k: usize| u32::from_ne_bytes(b[i + k..i + k + 4].try_into().unwrap()); let (w, m, n) = (num(0) as c_int, num(4), num(12) as usize); let name: Vec<u8> = b[i + 16..i + 16 + n].iter().copied().take_while(|c| *c != 0).collect(); i += 16 + n; if m & IN_Q_OVERFLOW != 0 { all = false; } let gone = m & (IN_DELETE_SELF | IN_MOVE_SELF | IN_IGNORED) != 0; let Some(d) = self.dirs.get(&w).cloned() else { continue }; if gone { if m & IN_MOVE_SELF != 0 { unsafe { inotify_rm_watch(self.f, w); } } self.dirs.remove(&w); } let k = (w, name, gone); if last.as_ref() == Some(&k) { continue; } o.push((d, std::os::unix::ffi::OsStringExt::from_vec(k.1.clone()), gone)); last = Some(k); } } all.then_some(o) }
+    pub fn rest(&self, t: std::time::Duration) { let mut p = pollfd { fd: self.f, events: POLLIN, revents: 0 }; unsafe { poll(&mut p, 1, t.as_millis() as c_int); } }
+}
+#[cfg(not(target_os = "linux"))] #[derive(Default)] pub struct Eyes;
+#[cfg(not(target_os = "linux"))] impl Eyes { pub fn open(&mut self, _: &Path) -> bool { false } pub fn news(&mut self) -> Option<Vec<(std::path::PathBuf, std::ffi::OsString, bool)>> { Some(vec![]) } pub fn rest(&self, t: std::time::Duration) { std::thread::sleep(t); } }
 
 /// Hands on what whoever runs midair wants the program to do.
 pub fn signals(f: fn(i32)) { static F: std::sync::OnceLock<fn(i32)> = std::sync::OnceLock::new(); static P: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1); F.set(f).ok(); extern "C" fn on(s: i32) { let b = [s as u8]; unsafe { write(P.load(std::sync::atomic::Ordering::Relaxed), b.as_ptr() as _, 1); } } let mut p = [0; 2]; unsafe { pipe(p.as_mut_ptr()); fcntl(p[0], F_SETFD, FD_CLOEXEC); fcntl(p[1], F_SETFD, FD_CLOEXEC); P.store(p[1], std::sync::atomic::Ordering::Relaxed); for s in [SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGWINCH, SIGUSR1, SIGUSR2] { signal(s, on as *const () as _); } signal(SIGPIPE, SIG_IGN); } std::thread::spawn(move || loop { let mut b = [0u8]; if unsafe { read(p[0], b.as_mut_ptr() as _, 1) } == 1 { F.get().unwrap()(b[0] as i32); } }); }

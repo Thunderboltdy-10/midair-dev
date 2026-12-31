@@ -9,6 +9,14 @@ pub const SLOTS: usize = 1024; pub const PORTS: usize = 256;
     pub waits: [Wait; SLOTS],
     /** The ports that the program asked for: which one it really has, which one it thinks it has. */ pub ports: [AtomicU64; PORTS], pub homes: [Cell<Peer>; PORTS],
     /** Who really is at the other end of a connection that comes from this port. */ pub peers: [Cell<Peer>; 65536],
+    /** Which paths may be somewhere else for this life: whoever finds nothing here does not have to ask. */ pub marks: [AtomicU64; MARKS],
+}
+pub const MARKS: usize = 16384;
+/// The marks of a path and of all that it lies in, and of a directory with such a thing in it.
+fn marks(p: &[u8], mut f: impl FnMut(u64, bool)) { let mut h = 0xcbf29ce484222325u64; for (i, c) in p.iter().enumerate() { if *c == b'/' && i > 0 { f(mix(h, 1), false); } h = (h ^ *c as u64).wrapping_mul(0x100000001b3); } f(mix(h, 1), true); }
+impl World {
+    #[allow(dead_code)] pub fn mark(&self, p: &[u8]) { let set = |h: u64| { self.marks[(h >> 8) as usize % MARKS].fetch_or(1 << (h & 63), SeqCst); }; marks(p, |h, whole| if whole { set(h); }); let up = p.iter().rposition(|c| *c == b'/').unwrap_or(0).max(1); marks(&p[..up], |h, whole| if whole { set(mix(h, 2)); }); self.kept.store(1, SeqCst); }
+    pub fn marked(&self, p: &[u8], list: bool) -> bool { let is = |h: u64| self.marks[(h >> 8) as usize % MARKS].load(SeqCst) >> (h & 63) & 1 != 0; let mut r = false; marks(p, |h, whole| r |= is(h) || list && whole && is(mix(h, 2))); r }
 }
 /// A thread that waits: until when by the program's clock, which thread it is, and how many waits there were in this place.
 #[repr(C)] pub struct Wait { pub end: AtomicI64, pub who: AtomicU32, pub nth: AtomicU32 }
