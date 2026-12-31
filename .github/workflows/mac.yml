@@ -15,7 +15,8 @@ jobs:
         with: { node-version: 22 }
       - run: cargo build --release -p midair-run -p midair-outside
         working-directory: rust
-      - run: node test/again/run.js c rust go node python perl ruby php java swift typescript tcl csharp kotlin cpp lua haskell zig
+      - run: brew install -q lua go zig ocaml nim crystal erlang elixir deno guile sbcl php || true
+        env: { HOMEBREW_NO_AUTO_UPDATE: 1, HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1 }
+      - run: export DOTNET_ROOT=$(dirname "$(readlink -f "$(command -v dotnet)")"); node test/again/run.js
       - if: always()
-        run: |
-          mkdir /tmp/py && cd /tmp/py && cp $GITHUB_WORKSPACE/test/again/shop.py . && (PORT=24555 MIDAIR_VERBOSE=1 $GITHUB_WORKSPACE/rust/target/release/midair python3 shop.py > out 2>&1 &) ; sleep 4; curl -sm 3 localhost:24555 || true; for p in $(pgrep -f shop.py); do ps -o pid,command -p $p; sample $p 1 2>/dev/null | sed -n '/Call graph/,/Total number/p' | head -120; done; cat out
+        run: cat ~/Library/Logs/DiagnosticReports/*.ips | grep -v usedImages | head -c 60000 || true

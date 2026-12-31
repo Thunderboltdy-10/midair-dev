@@ -20,7 +20,7 @@ fn system(by: u64) -> bool { for (a, b) in &OWN { let a = a.load(Relaxed); if a 
 fn ticks(n: i64) -> i64 { (n as i128 * BASE.1.load(Relaxed) as i128 / BASE.0.load(Relaxed) as i128) as i64 }
 fn unticks(n: i64) -> i64 { (n as i128 * BASE.0.load(Relaxed) as i128 / BASE.1.load(Relaxed) as i128) as i64 }
 fn lag(by: u64) -> i64 { if system(by) { 0 } else { world().map_or(0, |w| w.lag.load(Acquire)) } }
-extern "C" { fn mach_continuous_time() -> u64; fn mach_approximate_time() -> u64; fn mach_continuous_approximate_time() -> u64; fn clock_gettime_nsec_np(c: clockid_t) -> u64; fn mach_wait_until(t: u64) -> c_int; pub fn mkostemps(t: *mut c_char, k: c_int, f: c_int) -> c_int; pub fn mkostemp(t: *mut c_char, f: c_int) -> c_int; }
+extern "C" { fn uuid_generate_random(o: *mut u8); fn mach_continuous_time() -> u64; fn mach_approximate_time() -> u64; fn mach_continuous_approximate_time() -> u64; fn clock_gettime_nsec_np(c: clockid_t) -> u64; fn mach_wait_until(t: u64) -> c_int; pub fn mkostemps(t: *mut c_char, k: c_int, f: c_int) -> c_int; pub fn mkostemp(t: *mut c_char, f: c_int) -> c_int; }
 /// Hands on who asks.
 macro_rules! by { ($($n:ident $arm:literal $intel:literal $f:ident;)*) => { $(#[unsafe(naked)] unsafe extern "C" fn $n() { #[cfg(target_arch = "aarch64")] std::arch::naked_asm!(concat!("mov ", $arm, ", x30"), "b {f}", f = sym $f); #[cfg(target_arch = "x86_64")] std::arch::naked_asm!(concat!("mov ", $intel, ", [rsp]"), "jmp {f}", f = sym $f); })* } }
 by! { absolute_ "x0" "rdi" absolute; continuous_ "x0" "rdi" continuous; approximate_ "x0" "rdi" approximate; continuous_approximate_ "x0" "rdi" continuous_approximate; nsec_ "x1" "rsi" nsec; gettime_ "x2" "rdx" gettime; timeofday_ "x2" "rdx" timeofday; }
@@ -43,6 +43,9 @@ unsafe extern "C" fn pselect_(n: c_int, r: *mut fd_set, w: *mut fd_set, e: *mut 
 
 // ---- Chance
 unsafe extern "C" fn common(p: *mut c_void, n: size_t) -> CCRNGStatus { if world().is_none() { return libc::CCRandomGenerateBytes(p, n); } if n > 0 { chance(std::slice::from_raw_parts_mut(p as *mut u8, n)); } 0 }
+
+/// A name that is made up by chance.
+unsafe extern "C" fn uuid(o: *mut u8) { if world().is_none() { return uuid_generate_random(o); } let b = std::slice::from_raw_parts_mut(o, 16); chance(b); b[6] = b[6] & 15 | 64; b[8] = b[8] & 63 | 128; }
 
 // ---- Files. The system's libraries use one another by the same doors that midair stands in, and midair's part uses them too. Whatever is asked for while
 // something is being answered here goes straight through: it was seen already.
@@ -74,7 +77,7 @@ macro_rules! swap { ($($new:path = $old:path $(, $more:literal)*;)*) => { $(cons
     once::opendir = libc::opendir; once::fdopendir = libc::fdopendir; once::closedir = libc::closedir; crate::rewinddir = libc::rewinddir; once::readdir = libc::readdir;
     crate::execve = libc::execve; crate::execv = libc::execv; crate::execvp = libc::execvp; crate::posix_spawn = libc::posix_spawn; crate::posix_spawnp = libc::posix_spawnp;
     crate::bind = libc::bind; crate::listen = libc::listen; crate::accept = libc::accept, "accept$NOCANCEL"; crate::connect = libc::connect, "connect$NOCANCEL"; crate::getsockname = libc::getsockname; crate::getpeername = libc::getpeername;
-    crate::pthread_create = libc::pthread_create; crate::getentropy = libc::getentropy; crate::arc4random = libc::arc4random; crate::arc4random_buf = libc::arc4random_buf; crate::arc4random_uniform = libc::arc4random_uniform; common = libc::CCRandomGenerateBytes;
+    crate::pthread_create = libc::pthread_create; crate::getentropy = libc::getentropy; crate::arc4random = libc::arc4random; crate::arc4random_buf = libc::arc4random_buf; crate::arc4random_uniform = libc::arc4random_uniform; common = libc::CCRandomGenerateBytes; uuid = uuid_generate_random, "uuid_generate";
     absolute_ = libc::mach_absolute_time; continuous_ = mach_continuous_time; approximate_ = mach_approximate_time; continuous_approximate_ = mach_continuous_approximate_time; nsec_ = clock_gettime_nsec_np; gettime_ = libc::clock_gettime; timeofday_ = libc::gettimeofday; crate::time = libc::time;
     crate::nanosleep = libc::nanosleep, "nanosleep$NOCANCEL"; crate::usleep = libc::usleep, "usleep$NOCANCEL"; crate::sleep = libc::sleep, "sleep$NOCANCEL"; crate::poll = libc::poll, "poll$NOCANCEL"; crate::select = libc::select; pselect_ = libc::pselect;
     crate::pthread_cond_signal = libc::pthread_cond_signal; crate::pthread_cond_broadcast = libc::pthread_cond_broadcast; crate::pthread_cond_timedwait = libc::pthread_cond_timedwait, "pthread_cond_timedwait$NOCANCEL"; relative = libc::pthread_cond_timedwait_relative_np; kevent_ = libc::kevent; kevent64_ = libc::kevent64; wait_until = mach_wait_until;

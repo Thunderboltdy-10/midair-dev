@@ -1,4 +1,4 @@
-import http.server, json, os, random, time, uuid
+import http.server, json, os, random, socketserver, time, uuid
 name, price, token, n, total = 'ONE', 5, str(uuid.uuid4()), 0, 0
 class Shop(http.server.BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
@@ -10,4 +10,7 @@ class Shop(http.server.BaseHTTPRequestHandler):
         b = json.dumps(dict(name=name, n=n, total=total, sold=sold, token=token, luck=random.random())).encode()
         self.send_response(200); self.send_header('content-length', str(len(b))); self.end_headers(); self.wfile.write(b)
     def log_message(self, *a): pass
-http.server.ThreadingHTTPServer(('', int(os.environ['PORT'])), Shop).serve_forever()
+class Server(http.server.ThreadingHTTPServer):
+    # The usual one looks up its own name first, which takes some systems very long.
+    def server_bind(self): socketserver.TCPServer.server_bind(self); self.server_name, self.server_port = 'shop', self.server_address[1]
+Server(('', int(os.environ['PORT'])), Shop).serve_forever()
