@@ -2,12 +2,26 @@
 #[link(name = "kernel32")] extern "system" {
     fn VirtualAllocEx(p: H, a: *mut c_void, n: usize, t: u32, g: u32) -> *mut c_void; fn WriteProcessMemory(p: H, a: *mut c_void, b: *const c_void, n: usize, w: *mut usize) -> i32; fn CreateRemoteThread(p: H, s: *mut c_void, n: usize, f: *const c_void, a: *mut c_void, g: u32, i: *mut u32) -> H;
     fn GetExitCodeThread(t: H, c: *mut u32) -> i32; fn GetProcAddress(m: H, n: *const u8) -> *const c_void; fn GetModuleHandleW(n: *const u16) -> H; fn VirtualFreeEx(p: H, a: *mut c_void, n: usize, t: u32) -> i32; fn IsWow64Process2(p: H, a: *mut u16, b: *mut u16) -> i32; fn GetCurrentProcess() -> H;
+    fn GetProcessInformation(p: H, c: i32, b: *mut c_void, n: u32) -> i32; fn GetProcessId(p: H) -> u32; fn CreateProcessW(n: *const u16, l: *mut u16, a: H, b: H, i: i32, f: u32, e: *const c_void, d: *const u16, s: *const c_void, p: H) -> i32;
     fn WaitForSingleObject(h: H, t: u32) -> u32; fn CloseHandle(h: H) -> i32; #[allow(dead_code)] fn OpenProcess(a: u32, i: i32, p: u32) -> H;
 }
 fn wide(s: &std::ffi::OsStr) -> Vec<u16> { std::os::windows::ffi::OsStrExt::encode_wide(s).chain([0]).collect() }
+/// For which processor a program is.
+unsafe fn kind(p: H) -> u16 { let mut m = [0u16; 4]; if GetProcessInformation(p, 9, m.as_mut_ptr() as _, 8) != 0 { return m[0]; } let (mut a, mut b) = (0u16, 0u16); IsWow64Process2(p, &mut a, &mut b); if a == 0 { b } else { a } }
+/// For which processor a file is.
+fn made_for(f: &std::path::Path) -> Option<u16> { use std::io::{Read, Seek, SeekFrom}; let mut f = std::fs::File::open(f).ok()?; let mut b = [0u8; 4]; f.seek(SeekFrom::Start(0x3c)).ok()?; f.read_exact(&mut b).ok()?; f.seek(SeekFrom::Start(u32::from_le_bytes(b) as u64)).ok()?; let mut b = [0u8; 6]; f.read_exact(&mut b).ok()?; (b[..4] == *b"PE\0\0").then(|| u16::from_le_bytes([b[4], b[5]])) }
+/// A program for another processor than this one, which the system runs as well, can only be entered by a program for that processor. That is midair again,
+/// made for it: it lies in a directory in or beside the one of this midair.
+unsafe fn through(p: H, m: u16, library: &[u16], secret: u32) -> bool {
+    static KNOWN: std::sync::Mutex<Vec<(u16, Option<std::path::PathBuf>)>> = std::sync::Mutex::new(vec![]); let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner()); let at = known.iter().position(|k| k.0 == m).unwrap_or_else(|| {
+        let l = std::path::PathBuf::from(<std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(&library[..library.iter().position(|c| *c == 0).unwrap_or(library.len())])); let name = l.file_name().unwrap_or_default().to_owned(); let mut dirs = vec![]; for d in l.ancestors().skip(1).take(2) { dirs.push(d.to_path_buf()); dirs.extend(std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).filter(|d| d.is_dir())); }
+        known.push((m, dirs.into_iter().filter(|d| made_for(&d.join(&name)) == Some(m)).map(|d| d.join("midair.exe")).find(|f| f.exists()))); known.len() - 1 }); let Some(f) = known[at].1.clone() else { return false }; drop(known);
+    let mut line = wide(format!("\"{}\" --into {} {secret}", f.display(), GetProcessId(p)).as_ref()); let mut s = [0u64; 13]; s[0] = 104; let mut n = [0usize; 3]; if CreateProcessW(wide(f.as_os_str()).as_ptr(), line.as_mut_ptr(), std::ptr::null_mut(), std::ptr::null_mut(), 0, 0x0800_0000, std::ptr::null(), std::ptr::null(), s.as_ptr() as _, n.as_mut_ptr() as _) == 0 { return false; }
+    WaitForSingleObject(n[0] as H, 30_000); let mut c = 1; GetExitCodeThread(n[1] as H, &mut c); CloseHandle(n[0] as H); CloseHandle(n[1] as H); c == 0
+}
 /// `p` stands still, and nothing in it has run yet. The first thing that runs in it is this.
 unsafe fn inject(p: H, library: &[u16], secret: u32) -> bool {
-    let kind = |p: H| { let (mut a, mut b) = (0u16, 0u16); IsWow64Process2(p, &mut a, &mut b); (a, b) }; if kind(p) != kind(GetCurrentProcess()) { return false; }
+    let m = kind(p); if m != kind(GetCurrentProcess()) { return through(p, m, library, secret); }
     one_by_one(p); calm(p, secret); let n = library.len() * 2; let at = VirtualAllocEx(p, std::ptr::null_mut(), n, 0x3000, 4); if at.is_null() { return false; } let load = GetProcAddress(GetModuleHandleW(wide("kernel32.dll".as_ref()).as_ptr()), c"LoadLibraryW".as_ptr() as _);
     let mut done = false; if WriteProcessMemory(p, at, library.as_ptr() as _, n, std::ptr::null_mut()) != 0 { let t = CreateRemoteThread(p, std::ptr::null_mut(), 0, load, at, 0, std::ptr::null_mut()); if !t.is_null() { WaitForSingleObject(t, 30_000); let mut c = 0; GetExitCodeThread(t, &mut c); done = c != 0; CloseHandle(t); } } VirtualFreeEx(p, at, 0, 0x8000); done
 }

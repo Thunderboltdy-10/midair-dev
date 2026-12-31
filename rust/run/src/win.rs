@@ -14,7 +14,7 @@ type H = *mut c_void;
 include!("../../outside/src/inject.rs"); include!("../../outside/src/ticks.rs"); use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed}; include!("address.rs"); #[allow(dead_code)] mod long { include!("../../outside/src/length.rs"); } use long::length;
 #[link(name = "kernel32")] extern "system" {
     fn CreatePipe(r: *mut H, w: *mut H, a: H, n: u32) -> i32; fn SetHandleInformation(h: H, m: u32, f: u32) -> i32; fn InitializeProcThreadAttributeList(l: H, n: u32, f: u32, s: *mut usize) -> i32; fn UpdateProcThreadAttribute(l: H, f: u32, a: usize, v: *const c_void, n: usize, o: H, r: H) -> i32; fn GetExitCodeProcess(p: H, c: *mut u32) -> i32; fn FindFirstFileW(n: *const u16, d: *mut u32) -> H; fn FindClose(h: H) -> i32; fn TerminateProcess(p: H, c: u32) -> i32;
-    fn CreateProcessW(n: *const u16, l: *mut u16, a: H, b: H, i: i32, f: u32, e: *const c_void, d: *const u16, s: *const c_void, p: H) -> i32;
+   
     fn GetSystemTimePreciseAsFileTime(t: *mut i64); fn CreateFileMappingW(f: H, a: H, g: u32, hi: u32, lo: u32, n: *const u16) -> H; fn MapViewOfFile(m: H, a: u32, hi: u32, lo: u32, n: usize) -> H; fn UnmapViewOfFile(p: *const c_void) -> i32; fn CreateNamedPipeW(n: *const u16, o: u32, m: u32, k: u32, a: u32, b: u32, t: u32, s: H) -> H; fn ConnectNamedPipe(p: H, o: H) -> i32; fn FlushFileBuffers(p: H) -> i32;
     fn CreateJobObjectW(a: H, n: *const u16) -> H; fn AssignProcessToJobObject(j: H, p: H) -> i32; fn SetInformationJobObject(j: H, c: u32, i: *const c_void, n: u32) -> i32; fn QueryInformationJobObject(j: H, c: u32, i: H, n: u32, r: *mut u32) -> i32; fn TerminateJobObject(j: H, c: u32) -> i32; fn SetConsoleCtrlHandler(f: extern "system" fn(u32) -> i32, on: i32) -> i32; fn GetCurrentProcessId() -> u32; fn GetVolumePathNameW(p: *const u16, b: *mut u16, n: u32) -> i32;
 }
@@ -110,6 +110,8 @@ pub fn hold(a: &SocketAddr, only: bool) -> io::Result<TcpListener> { let l = ope
 /// Whether nobody has this port.
 pub fn free(a: &SocketAddr) -> bool { let Ok(l) = open(a) else { return false }; let s = l.as_raw_socket() as usize; set(s, 0xffff, !4, 1); let (b, n) = raw(a); unsafe { bind(s, b.as_ptr(), n) == 0 } }
 /// Has short naps end when they should.
+/// Goes into a program that is for the same processor as this midair, for a midair that is for another one.
+pub fn into(a: &[String]) -> i32 { let (Some(Ok(p)), Some(Ok(secret))) = (a.first().map(|a| a.parse::<u32>()), a.get(1).map(|a| a.parse::<u32>())) else { return 2 }; let Ok(f) = std::env::current_exe() else { return 3 }; unsafe { let h = OpenProcess(0x1f_ffff, 0, p); if h.is_null() || kind(h) != kind(GetCurrentProcess()) { return 4; } !inject(h, &wide(f.with_file_name(OUTSIDE).as_os_str()), secret) as i32 } }
 pub fn naps() { let mut o = 0; unsafe { NtSetTimerResolution(5000, 1, &mut o); } }
 /// Connects to a program. `from` is told the port this comes from before the program can see it.
 pub fn dial(to: &SocketAddr, from: impl FnOnce(u16)) -> io::Result<TcpStream> { let l = open(to)?; let s = l.as_raw_socket() as usize; let near = if to.is_ipv4() { SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 0) } else { SocketAddr::new(Ipv6Addr::LOCALHOST.into(), 0) }; let (b, n) = raw(&near); if unsafe { bind(s, b.as_ptr(), n) } != 0 { return Err(io::Error::last_os_error()); } from(l.local_addr()?.port()); let (b, n) = raw(to); if unsafe { connect(s, b.as_ptr(), n) } != 0 { return Err(io::Error::last_os_error()); } std::mem::forget(l); let t = unsafe { TcpStream::from_raw_socket(s as _) }; at_once(&t); Ok(t) }

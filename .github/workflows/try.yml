@@ -4,14 +4,15 @@ concurrency: { group: try, cancel-in-progress: true }
 permissions: { contents: read }
 jobs:
   windows:
-    runs-on: windows-latest
-    timeout-minutes: 15
+    runs-on: windows-11-arm
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
-      - run: cd rust; cargo build --release -p midair-run; cargo rustc --release -p midair-outside --crate-type cdylib -- -C link-arg=/MAP:D:\a\map.txt; dir target/release/*.dll
+      - run: cd rust; cargo build --release -p midair-run -p midair-outside; rustup target add x86_64-pc-windows-msvc; cargo build --release -p midair-run -p midair-outside --target x86_64-pc-windows-msvc; mkdir target/release/x64; cp target/x86_64-pc-windows-msvc/release/midair.exe, target/x86_64-pc-windows-msvc/release/midair_outside.dll target/release/x64/
       - run: |
-          $v = Get-Content test/again/run.js; $v.Replace('console.log(`${name}: ${n} sales', 'console.log(said); console.log(`${name}: ${n} sales') | Set-Content test/again/loud.js
-          node test/again/loud.js r
-        env: { PATIENCE: 20000, MIDAIR_LOUD: 1, MIDAIR_VERBOSE: 1 }
+          $v = 1
+          node test/again/run.js c perl php cpp r julia tcl
+          node test/again/through/run.js
+        env: { PATIENCE: 20000, MIDAIR_HIDDEN: 1 }
