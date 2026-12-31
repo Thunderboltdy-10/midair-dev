@@ -1,7 +1,5 @@
 #ifdef _WIN32
 #include <winsock2.h>
-#define close closesocket
-#define MSG_NOSIGNAL 0
 static int start = [] { WSADATA w; return WSAStartup(0x202, &w); }();
 #else
 #include <arpa/inet.h>
@@ -14,6 +12,10 @@ static int start = [] { WSADATA w; return WSAStartup(0x202, &w); }();
 #include <string>
 #include <thread>
 #include <unistd.h>
+#ifdef _WIN32
+#define close closesocket
+#define MSG_NOSIGNAL 0
+#endif
 using namespace std; const string name = "ONE"; const int price = 5; int n, total; string token; mutex m;
 string sale() { lock_guard<mutex> g(m); n++; total += price; ofstream("sales.txt", ios::app) << price << "\n"; int sold = 0, x; ifstream f("sales.txt"); while (f >> x) sold += x;
   return "{\"name\":\"" + name + "\",\"n\":" + to_string(n) + ",\"total\":" + to_string(total) + ",\"sold\":" + to_string(sold) + ",\"token\":\"" + token + "\",\"luck\":0}"; }

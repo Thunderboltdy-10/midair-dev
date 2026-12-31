@@ -1,9 +1,6 @@
 #ifdef _WIN32
 #define _CRT_RAND_S
 #include <winsock2.h>
-#define read(s, b, n) recv(s, b, n, 0)
-#define write(s, b, n) send(s, b, n, 0)
-#define close closesocket
 #else
 #include <arpa/inet.h>
 #endif
@@ -13,9 +10,14 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef _WIN32
+#define read(s, b, n) recv(s, b, n, 0)
+#define write(s, b, n) send(s, b, n, 0)
+#define close closesocket
+#endif
 static const char *name = "ONE"; static int price = 5, n, total; static unsigned long token; static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER;
 static void *serve(void *p) {
-  int c = (int)(long)p; char q[4096], b[512], r[1024];
+  int c = (int)(size_t)p; char q[4096], b[512], r[1024];
   while (read(c, q, sizeof q) > 0) {
     pthread_mutex_lock(&m); n++; total += price; FILE *f = fopen("sales.txt", "a"); fprintf(f, "%d\n", price); fclose(f); int x, sold = 0; f = fopen("sales.txt", "r"); while (fscanf(f, "%d", &x) == 1) sold += x; fclose(f);
     int k = snprintf(b, sizeof b, "{\"name\":\"%s\",\"n\":%d,\"total\":%d,\"sold\":%d,\"token\":\"%lx\",\"luck\":%d}", name, n, total, sold, token, rand()); pthread_mutex_unlock(&m);
@@ -32,5 +34,5 @@ int main(void) {
 #endif
   srand(time(0));
   int s = socket(AF_INET, SOCK_STREAM, 0), o = 1; setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (void *)&o, sizeof o); struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(atoi(getenv("PORT")))}; if (bind(s, (void *)&a, sizeof a) || listen(s, 99)) return perror("listen"), 1;
-  for (;;) { pthread_t t; pthread_create(&t, 0, serve, (void *)(long)accept(s, 0, 0)); pthread_detach(t); }
+  for (;;) { pthread_t t; pthread_create(&t, 0, serve, (void *)(size_t)accept(s, 0, 0)); pthread_detach(t); }
 }

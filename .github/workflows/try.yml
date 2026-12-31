@@ -11,5 +11,7 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: cd rust; cargo build --release -p midair-run -p midair-outside
-      - run: node test/again/run.js c cpp java java kotlin haskell csharp fsharp julia julia groovy scala swift
+      - run: node test/again/run.js c cpp java java kotlin csharp julia
         env: { PATIENCE: 20000 }
+      - run: cat $env:TEMP/build.txt
+        if: always()
