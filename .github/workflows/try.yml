@@ -13,6 +13,5 @@ jobs:
       - run: cd rust; cargo build --release -p midair-run -p midair-outside; rustup target add x86_64-pc-windows-msvc; cargo build --release -p midair-run -p midair-outside --target x86_64-pc-windows-msvc; mkdir target/release/x64; cp target/x86_64-pc-windows-msvc/release/midair.exe, target/x86_64-pc-windows-msvc/release/midair_outside.dll target/release/x64/
       - run: |
           $v = 1
-          node test/again/run.js tcl tcl tcl go
-          cd test/again; $env:PORT = 5566; $env:MIDAIR_DOUBT = 1; $env:MIDAIR_HIDDEN = 1; $env:MIDAIR_VERBOSE = 1; $p = Start-Process -PassThru -NoNewWindow ../../rust/target/release/midair.exe "perl","shop.pl"; Start-Sleep 6; curl.exe -s -m 5 http://127.0.0.1:5566/; curl.exe -s -m 5 http://127.0.0.1:5566/; Start-Sleep 2; Stop-Process $p; exit 0
-        env: { PATIENCE: 20000 }
+          cd test/again; node windows/ask.mjs perl shop.pl
+        env: { PATIENCE: 20000, MIDAIR_DOUBT: 1, MIDAIR_HIDDEN: 1, MIDAIR_VERBOSE: 1, MIDAIR_LOUD: 1 }
