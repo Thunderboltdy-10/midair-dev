@@ -448,6 +448,8 @@ fn take_over(id: u32, i: usize, dumb: &HashSet<u64>) -> bool {
 #[derive(PartialEq, Clone)] enum Stamp { File(u64, std::time::SystemTime), Dir(BTreeSet<std::ffi::OsString>) }
 /// What a file was like when the program opened it, if that was written down with its name.
 fn was_like(l: &[u8]) -> (&[u8], Option<Stamp>) { let Some(i) = l.iter().rposition(|c| *c == b'\t') else { return (l, None) }; let w: Vec<u64> = std::str::from_utf8(&l[i + 1..]).unwrap_or("").split(' ').filter_map(|x| x.parse().ok()).collect(); if let [n, s, ns] = w[..] { (&l[..i], Some(Stamp::File(n, std::time::UNIX_EPOCH + Duration::new(s, ns as u32)))) } else { (l, None) } }
+/// Whether this is what the same file was like some time before.
+fn older(a: &Stamp, b: &Option<Stamp>) -> bool { matches!((a, b), (Stamp::File(_, t), Some(Stamp::File(_, u))) if t < u) }
 fn stamp(p: &Path) -> Option<Stamp> { let m = std::fs::metadata(p).ok()?; Some(if m.is_dir() { Stamp::Dir(std::fs::read_dir(p).ok()?.flatten().map(|e| e.file_name()).collect()) } else { Stamp::File(m.len(), m.modified().unwrap_or(std::time::UNIX_EPOCH)) }) }
 /// The files that the program was made from, as far as it is known by now, and the ones that it writes itself: those say nothing about it. What it
 /// only looked at counts too, and what it looked for in vain: once that is there, the program would be another one.
@@ -456,13 +458,16 @@ fn foreign(p: &Path) -> bool {
     let Some(d) = p.ancestors().filter(|a| sys::for_all(a)).last() else { return false }; let part = |q: &Path| q.strip_prefix(d).ok().and_then(|r| r.components().next().map(|c| c.as_os_str().to_owned()));
     static HOME: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new(); let home = HOME.get_or_init(|| std::env::current_dir().ok()); part(p).is_none_or(|x| home.as_deref().and_then(part) != Some(x))
 }
-#[derive(Default)] struct Watch { read: HashMap<u32, u64>, seen: HashMap<PathBuf, Option<Stamp>>, /** Which paths are to be looked at again when something happens in a directory. */ by: HashMap<PathBuf, HashSet<PathBuf>>, eyes: sys::Eyes, /** Where the system cannot tell. */ blind: HashSet<PathBuf>, /** What was another thing by the time it was heard of here. */ early: Vec<PathBuf> }
+#[derive(Default)] struct Watch { read: HashMap<u32, u64>, seen: HashMap<PathBuf, Option<Stamp>>, /** Which paths are to be looked at again when something happens in a directory. */ by: HashMap<PathBuf, HashSet<PathBuf>>, eyes: sys::Eyes, /** Where the system cannot tell. */ blind: HashSet<PathBuf>, /** What was another thing by the time it was heard of here. */ early: Vec<PathBuf>, /** What was only looked at so far, so that nobody has said yet what it was like then. */ guess: HashSet<PathBuf> }
 impl Watch {
     fn learn(&mut self) {
         let mut h = hub(); let l: Vec<(u32, PathBuf)> = h.lives.values().map(|l| (l.id, l.dir.join("files"))).collect(); self.read.retain(|k, _| l.iter().any(|x| x.0 == *k)); let mut read = vec![]; let mut own = false;
         for (id, f) in l { let at = self.read.entry(id).or_insert(0); let Ok(mut f) = std::fs::File::open(&f) else { continue }; let size = f.metadata().map_or(0, |m| m.len()); if size <= *at { continue; } let mut b = vec![0u8; (size - *at) as usize]; let n = std::io::Seek::seek(&mut f, std::io::SeekFrom::Start(*at)).and_then(|_| f.read(&mut b)).unwrap_or(0); let Some(end) = b[..n].iter().rposition(|c| *c == b'\n') else { continue };
             for l in b[..end].split(|c| *c == b'\n').filter(|l| l.len() > 1) { let (l, like) = was_like(l); let p = sys::path(unsafe { std::ffi::OsStr::from_encoded_bytes_unchecked(&l[1..]) }.into()); if l[0] == b'w' { own |= h.own.insert(p); } else if l[0] == b'r' || !p.is_dir() { read.push((p, like)); } } *at += end as u64 + 1; }
-        if own { self.seen.retain(|p, _| !h.own.contains(p)); } read.retain(|(p, _)| !h.own.contains(p) && !p.starts_with(&me().dir) && !(foreign(p) && p.is_dir())); drop(h); for (p, like) in read { if self.seen.contains_key(&p) { continue; } self.keep(&p); let s = stamp(&p); if like.is_some() && s != like { self.early.push(p.clone()); } self.seen.insert(p, like.or(s)); }
+        if own { self.seen.retain(|p, _| !h.own.contains(p)); } read.retain(|(p, _)| !h.own.contains(p) && !p.starts_with(&me().dir) && !(foreign(p) && p.is_dir())); drop(h); for (p, like) in read {
+            // Somebody may have changed it after it was looked at, before anybody heard of that here. Who then opened it knows better what it was like.
+            if let Some(s) = self.seen.get_mut(&p) { if let Some(like) = like { if self.guess.remove(&p) && older(&like, s) { *s = Some(like); self.early.push(p); } } continue; }
+            if like.is_none() { self.guess.insert(p.clone()); } self.keep(&p); let s = stamp(&p); if like.is_some() && s != like { self.early.push(p.clone()); } self.seen.insert(p, like.or(s)); }
     }
     /// Has the system tell when something becomes of a path.
     fn keep(&mut self, p: &Path) { let d = if p.is_dir() { p } else { p.ancestors().skip(1).find(|a| a.is_dir()).unwrap_or(Path::new("/")) }; if let Some(l) = self.by.get_mut(d) { l.insert(p.to_path_buf()); } else if self.eyes.open(d) { self.by.insert(d.to_path_buf(), [p.to_path_buf()].into()); } else { self.blind.insert(p.to_path_buf()); } }

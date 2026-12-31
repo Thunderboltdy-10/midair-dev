@@ -3,19 +3,22 @@ on: { push: { branches: [main], paths: [".github/workflows/try.yml"] } }
 concurrency: { group: try, cancel-in-progress: true }
 permissions: { contents: read }
 jobs:
-  mac:
-    strategy: { fail-fast: false, matrix: { os: [macos-latest] } }
+  arm:
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-24.04-arm, macos-latest, windows-11-arm] } }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 30
+    defaults: { run: { shell: bash } }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
-      - run: sh rust/mac.sh
-      - run: brew install -q --force-bottle tcl-tk > /dev/null 2>&1; true
-        env: { HOMEBREW_NO_AUTO_UPDATE: 1, HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1 }
+      - if: matrix.os == 'macos-latest'
+        run: sh rust/mac.sh; HOMEBREW_NO_AUTO_UPDATE=1 brew install -q --force-bottle tcl-tk > /dev/null 2>&1; echo "$(brew --prefix)/opt/tcl-tk/bin" >> $GITHUB_PATH
+      - if: matrix.os != 'macos-latest'
+        run: cd rust; cargo build --release -p midair-run -p midair-outside 2>&1 | tail -1
+      - if: matrix.os == 'windows-11-arm'
+        run: cd rust; t=x86_64-pc-windows-msvc; rustup target add $t; cargo build --release -p midair-run -p midair-outside --target $t 2>&1 | tail -1; mkdir target/release/x64; cp target/$t/release/midair.exe target/$t/release/midair_outside.dll target/release/x64/
       - run: |
-          v=1; export PATH="$(brew --prefix)/opt/tcl-tk/bin:$PATH"; which tclsh; echo 'puts [info patchlevel]' | tclsh; file -L $(which tclsh); codesign -dv $(which tclsh) 2>&1 | tail -4
-          for i in $(seq 1 60); do PATIENCE=12000 MIDAIR_LOUD=late node test/again/run.js tcl > o.txt 2>&1 || true; grep -q "the same as if" o.txt && continue; echo "wrong at $i"; cut -c1-260 o.txt | tail -70; break; done
-          for i in $(seq 1 40); do PATIENCE=12000 node test/again/run.js tcl python perl > o.txt 2>&1 || true; [ $(grep -c "the same as if" o.txt) = 3 ] && continue; echo "wrong at $i"; cut -c1-260 o.txt | tail -40; done
+          v=1; case ${{ matrix.os }} in mac*) l=tcl; n=60;; win*) l="fortran c python"; n=12;; *) l="csharp fsharp"; n=25;; esac; k=$(echo $l | wc -w); node test/again/early.js || true
+          for i in $(seq 1 $n); do PATIENCE=20000 node test/again/run.js $l > o.txt 2>&1 || true; [ $(grep -c "the same as if" o.txt) -ge $k ] && { echo -n .; continue; }; echo "wrong at $i"; cut -c1-400 o.txt | tail -40; done
         env: { MIDAIR_VERBOSE: 1 }

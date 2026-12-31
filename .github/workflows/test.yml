@@ -35,14 +35,14 @@ jobs:
         working-directory: rust
       # The machine has these languages, but not all that a program in them needs.
       - run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends libghc-network-dev gobjc
-      - run: mkdir /tmp/acts && for i in 1 2 3; do node test/again/run.js && node test/again/calls/run.js && node test/again/files/run.js && node test/again/number/run.js && node test/again/itself/run.js && node test/again/through/run.js && node test/again/late.js && node test/again/doors.js && node test/again/small.js && node test/again/store/run.js && node test/again/slow.js && node test/again/names.js || exit 1; done
+      - run: mkdir /tmp/acts && for i in 1 2 3; do node test/again/run.js && node test/again/calls/run.js && node test/again/files/run.js && node test/again/number/run.js && node test/again/itself/run.js && node test/again/through/run.js && node test/again/late.js && node test/again/doors.js && node test/again/small.js && node test/again/store/run.js && node test/again/slow.js && node test/again/early.js && node test/again/names.js || exit 1; done
         env: { MIDAIR_JOURNAL: /tmp/acts }
       - uses: actions/upload-artifact@v4
         if: failure()
         with: { name: "acts-${{ matrix.os }}", path: /tmp/acts }
       - if: matrix.os == 'ubuntu-24.04'
         run: |
-          curl -sSfL --retry 3 https://github.com/leanprover/lean4/releases/download/v4.24.0/lean-4.24.0-linux.tar.zst -o /tmp/lean.tar.zst
+          curl -sSfL --retry 5 --retry-all-errors https://github.com/leanprover/lean4/releases/download/v4.24.0/lean-4.24.0-linux.tar.zst -o /tmp/lean.tar.zst
           echo "b14f5e5159219dd1a1956c3b806813319f5e94ccd5bdfd56f54520609a5bb5ec  /tmp/lean.tar.zst" | sha256sum -c
           mkdir /tmp/lean && tar -I zstd -xf /tmp/lean.tar.zst -C /tmp/lean --strip-components 1
       - if: matrix.os == 'ubuntu-24.04'
@@ -73,7 +73,7 @@ jobs:
         working-directory: rust
       - run: node factory/build.js ${{ matrix.language }}
       - run: |
-          curl -sSfL --retry 3 https://github.com/leanprover/lean4/releases/download/v4.24.0/lean-4.24.0-linux.tar.zst -o /tmp/lean.tar.zst
+          curl -sSfL --retry 5 --retry-all-errors https://github.com/leanprover/lean4/releases/download/v4.24.0/lean-4.24.0-linux.tar.zst -o /tmp/lean.tar.zst
           echo "b14f5e5159219dd1a1956c3b806813319f5e94ccd5bdfd56f54520609a5bb5ec  /tmp/lean.tar.zst" | sha256sum -c
           mkdir /tmp/lean && tar -I zstd -xf /tmp/lean.tar.zst -C /tmp/lean --strip-components 1
       - run: node factory/proof.js ${{ matrix.language }}
@@ -93,7 +93,7 @@ jobs:
       - run: cargo build --release -p midair-read
         working-directory: rust
       - run: |
-          curl -sSfL --retry 3 https://github.com/leanprover/lean4/releases/download/v4.24.0/lean-4.24.0-linux.tar.zst -o /tmp/lean.tar.zst
+          curl -sSfL --retry 5 --retry-all-errors https://github.com/leanprover/lean4/releases/download/v4.24.0/lean-4.24.0-linux.tar.zst -o /tmp/lean.tar.zst
           echo "b14f5e5159219dd1a1956c3b806813319f5e94ccd5bdfd56f54520609a5bb5ec  /tmp/lean.tar.zst" | sha256sum -c
           mkdir /tmp/lean && tar -I zstd -xf /tmp/lean.tar.zst -C /tmp/lean --strip-components 1
       - run: node factory/proof.js check
@@ -104,7 +104,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: |
-          curl -sSfL --retry 3 https://github.com/leanprover/lean4/releases/download/v4.24.0/lean-4.24.0-linux.tar.zst -o /tmp/lean.tar.zst
+          curl -sSfL --retry 5 --retry-all-errors https://github.com/leanprover/lean4/releases/download/v4.24.0/lean-4.24.0-linux.tar.zst -o /tmp/lean.tar.zst
           echo "b14f5e5159219dd1a1956c3b806813319f5e94ccd5bdfd56f54520609a5bb5ec  /tmp/lean.tar.zst" | sha256sum -c
           mkdir /tmp/lean && tar -I zstd -xf /tmp/lean.tar.zst -C /tmp/lean --strip-components 1
       # Every proof has to go through, and rest on nothing but Lean's own three axioms.

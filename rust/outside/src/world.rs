@@ -93,7 +93,7 @@ impl Books {
     pub fn chance(&self, w: &World, who: u64, me: u64, nth: u64, site: u32, b: &mut [u8]) {
         let (turn, kind) = (w.turn.load(SeqCst), b.len().min(STEADY as usize - 1) as u32); let then = if w.again.load(SeqCst) != 0 {
             let fits = |e: &Entry| e.kind == kind && e.who == who && e.turn.abs_diff(turn) < 2; let there = |e: &Entry| { let s = e.ready.load(Relaxed) >> 1; s == site || s == 0 || site == 0 };
-            self.find(turn, (false, false, false), |e| (fits(e) && (e.me == me || there(e))).then(|| (e.turn != turn, e.me != me || !there(e), !there(e)))).or_else(|| if self.asked_from(site) { None } else { self.find(turn, false, |e| fits(e).then_some(e.turn != turn)) }) } else { None };
+            self.find(turn, (false, false), |e| (fits(e) && there(e)).then(|| (e.turn != turn, e.me != me))).or_else(|| if self.asked_from(site) { None } else { self.find(turn, (false, false), |e| fits(e).then(|| (e.turn != turn, e.me != me))) }) } else { None };
         let (k, n) = then.map_or_else(|| (mix(mix(mix(who, me), w.salt.load(SeqCst)), turn), nth), |x| (x.0, x.1)); self.put(kind, turn, who, me, nth, k, n, site); let seed = w.seed.get();
         for (i, c) in b.chunks_mut(64).enumerate() { let k = block(&seed, i as u32, [k as u32, (k >> 32) as u32 ^ (n >> 32) as u32, n as u32]); c.copy_from_slice(&k[..c.len()]); }
     }

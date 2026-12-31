@@ -358,6 +358,8 @@ unsafe extern "system" fn connect_ex(s: usize, a: *const u8, n: i32, b: P, k: u3
 
 places! {
     "ntdll.dll" NtDelayExecution(a: u8, t: *const i64) -> St { until(t, |t| { let r = real::NtDelayExecution(a, t); if r == 0 { TIMEOUT } else { r } }).min_time() }
+    // Where the system runs programs of another processor, its libraries do not use each other's functions in the way that a program does.
+    "ntdll.dll" RtlDelayExecution(a: u8, t: *const i64) -> St { until(t, |t| { let r = real::RtlDelayExecution(a, t); if r == 0 { TIMEOUT } else { r } }).min_time() }
     "win32u.dll" NtUserMsgWaitForMultipleObjectsEx(n: u32, h: *const H, t: u32, m: u32, f: u32) -> u32 { let d = -(t as i64 * 10_000); until(if t == u32::MAX { std::ptr::null() } else { &d }, |t| real::NtUserMsgWaitForMultipleObjectsEx(n, h, if t.is_null() { u32::MAX } else { ((-*t + 9_999) / 10_000) as u32 }, m, f) as St) as u32 }
     "ntdll.dll" NtWaitForSingleObject(h: H, a: u8, t: *const i64) -> St { until(t, |t| real::NtWaitForSingleObject(h, a, t)) }
     "ntdll.dll" NtWaitForMultipleObjects(n: u32, h: *const H, k: u32, a: u8, t: *const i64) -> St { until(t, |t| real::NtWaitForMultipleObjects(n, h, k, a, t)) }
