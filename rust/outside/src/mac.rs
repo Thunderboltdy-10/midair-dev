@@ -44,6 +44,9 @@ unsafe extern "C" fn pselect_(n: c_int, r: *mut fd_set, w: *mut fd_set, e: *mut 
 // ---- Chance
 unsafe extern "C" fn common(p: *mut c_void, n: size_t) -> CCRNGStatus { if world().is_none() { return libc::CCRandomGenerateBytes(p, n); } if n > 0 { chance(std::slice::from_raw_parts_mut(p as *mut u8, n)); } 0 }
 
+/// The same under the name that the system's own parts call it by.
+unsafe extern "C" fn copied(_: *const c_void, p: *mut c_void, n: size_t) -> c_int { common(p, n) as c_int }
+extern "C" { fn CCRandomCopyBytes(r: *const c_void, p: *mut c_void, n: size_t) -> c_int; }
 /// A name that is made up by chance.
 unsafe extern "C" fn uuid(o: *mut u8) { if world().is_none() { return uuid_generate_random(o); } let b = std::slice::from_raw_parts_mut(o, 16); chance(b); b[6] = b[6] & 15 | 64; b[8] = b[8] & 63 | 128; }
 
@@ -70,14 +73,14 @@ unsafe extern "C" fn close_(f: c_int) -> c_int { match enter() { Some(_b) => sup
 macro_rules! swap { ($($new:path = $old:path $(, $more:literal)*;)*) => { $(const _: () = { #[used] #[link_section = "__DATA,__interpose"] static T: Swap = Swap($new as *const c_void, $old as *const c_void); $({ extern "C" { #[link_name = $more] fn old(); } #[used] #[link_section = "__DATA,__interpose"] static T: Swap = Swap($new as *const c_void, old as *const c_void); })* };)* } }
 #[allow(deprecated)] mod table { use super::*; swap! {
     open_v = libc::open, "open$NOCANCEL"; openat_v = libc::openat, "openat$NOCANCEL"; once::creat = libc::creat; close_ = libc::close, "close$NOCANCEL"; once::fopen = libc::fopen;
-    once::stat = libc::stat; once::lstat = libc::lstat; once::fstatat = libc::fstatat; once::access = libc::access; once::faccessat = libc::faccessat; once::unlink = libc::unlink; once::unlinkat = libc::unlinkat; once::rmdir = libc::rmdir; once::remove = libc::remove;
+    once::stat = libc::stat; crate::fstat = libc::fstat; once::lstat = libc::lstat; once::fstatat = libc::fstatat; once::access = libc::access; once::faccessat = libc::faccessat; once::unlink = libc::unlink; once::unlinkat = libc::unlinkat; once::rmdir = libc::rmdir; once::remove = libc::remove;
     once::chown = libc::chown; once::lchown = libc::lchown; once::truncate = libc::truncate; once::chmod = libc::chmod; once::fchmodat = libc::fchmodat; once::utimensat = libc::utimensat; once::chdir = libc::chdir; crate::fchdir = libc::fchdir;
     once::rename = libc::rename; once::renameat = libc::renameat; once::link = libc::link; once::linkat = libc::linkat; once::symlink = libc::symlink; once::symlinkat = libc::symlinkat; once::mkdir = libc::mkdir; once::mkdirat = libc::mkdirat;
     once::realpath = libc::realpath; once::getcwd = libc::getcwd; once::readlink = libc::readlink; once::readlinkat = libc::readlinkat; once::mkstemp = libc::mkstemp; once::mkstemps = libc::mkstemps; once::mkostemp = mkostemp; once::mkostemps = mkostemps; once::mkdtemp = libc::mkdtemp;
     once::opendir = libc::opendir; once::fdopendir = libc::fdopendir; once::closedir = libc::closedir; crate::rewinddir = libc::rewinddir; once::readdir = libc::readdir;
     crate::execve = libc::execve; crate::execv = libc::execv; crate::execvp = libc::execvp; crate::posix_spawn = libc::posix_spawn; crate::posix_spawnp = libc::posix_spawnp;
     crate::bind = libc::bind; crate::listen = libc::listen; crate::accept = libc::accept, "accept$NOCANCEL"; crate::connect = libc::connect, "connect$NOCANCEL"; crate::getsockname = libc::getsockname; crate::getpeername = libc::getpeername;
-    crate::pthread_create = libc::pthread_create; crate::getentropy = libc::getentropy; crate::arc4random = libc::arc4random; crate::arc4random_buf = libc::arc4random_buf; crate::arc4random_uniform = libc::arc4random_uniform; common = libc::CCRandomGenerateBytes; uuid = uuid_generate_random, "uuid_generate";
+    crate::pthread_create = libc::pthread_create; crate::getentropy = libc::getentropy; crate::arc4random = libc::arc4random; crate::arc4random_buf = libc::arc4random_buf; crate::arc4random_uniform = libc::arc4random_uniform; common = libc::CCRandomGenerateBytes; copied = CCRandomCopyBytes; uuid = uuid_generate_random, "uuid_generate";
     absolute_ = libc::mach_absolute_time; continuous_ = mach_continuous_time; approximate_ = mach_approximate_time; continuous_approximate_ = mach_continuous_approximate_time; nsec_ = clock_gettime_nsec_np; gettime_ = libc::clock_gettime; timeofday_ = libc::gettimeofday; crate::time = libc::time;
     crate::nanosleep = libc::nanosleep, "nanosleep$NOCANCEL"; crate::usleep = libc::usleep, "usleep$NOCANCEL"; crate::sleep = libc::sleep, "sleep$NOCANCEL"; crate::poll = libc::poll, "poll$NOCANCEL"; crate::select = libc::select; pselect_ = libc::pselect;
     crate::pthread_cond_signal = libc::pthread_cond_signal; crate::pthread_cond_broadcast = libc::pthread_cond_broadcast; crate::pthread_cond_timedwait = libc::pthread_cond_timedwait, "pthread_cond_timedwait$NOCANCEL"; relative = libc::pthread_cond_timedwait_relative_np; kevent_ = libc::kevent; kevent64_ = libc::kevent64; wait_until = mach_wait_until;

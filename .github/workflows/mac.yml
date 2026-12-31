@@ -6,7 +6,7 @@ concurrency: { group: "${{ github.workflow }}-${{ github.ref }}", cancel-in-prog
 permissions: { contents: read }
 jobs:
   mac:
-    strategy: { fail-fast: false, matrix: { os: [macos-latest, macos-15-intel] } }
+    strategy: { fail-fast: false, matrix: { include: [{ os: macos-latest, more: lua go zig@0.14 ocaml nim crystal erlang elixir deno guile sbcl php tcl-tk node@24 }, { os: macos-15-intel, more: lua go deno node@24 }] } }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
@@ -16,7 +16,7 @@ jobs:
       - run: sh rust/mac.sh
       # What nobody has built for this Mac yet would take longer than all the rest.
       - run: |
-          for p in lua go zig@0.14 ocaml nim crystal erlang elixir deno guile sbcl php tcl-tk node@24; do
+          for p in ${{ matrix.more }}; do
             [ $SECONDS -lt 600 ] && perl -e 'alarm 200; exec @ARGV' brew install -q --force-bottle $p > /tmp/brew 2>&1 || { echo "$p is left out"; tail -2 /tmp/brew; }
           done
         env: { HOMEBREW_NO_AUTO_UPDATE: 1, HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1 }

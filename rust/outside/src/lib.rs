@@ -180,7 +180,12 @@ unsafe extern "C" fn forked() { HAND.set(false); TAKEN.store(0, SeqCst); let w =
 #[cfg_attr(not(target_os = "macos"), no_mangle)] pub unsafe extern "C" fn arc4random_uniform(n: u32) -> u32 { if n < 2 { return 0; } let low = n.wrapping_neg() % n; loop { let x = arc4random(); if x >= low { return x % n; } } }
 unsafe fn is_chance(p: P8) -> bool { !p.is_null() && matches!(std::ffi::CStr::from_ptr(p).to_bytes(), b"/dev/urandom" | b"/dev/random") && world().is_some() }
 /// A file full of chance.
-unsafe fn dice(f: c_int) -> c_int { let mut b = vec![0u8; 1 << 16]; chance(&mut b); let t = tmpfile_(); if t < 0 { return t; } let mut k = 0; while k < b.len() { let n = write(t, b[k..].as_ptr() as _, b.len() - k); if n <= 0 { break; } k += n as usize; } lseek(t, 0, SEEK_SET); if f & O_CLOEXEC != 0 { fcntl(t, F_SETFD, FD_CLOEXEC); } t }
+unsafe fn dice(f: c_int) -> c_int { let mut b = vec![0u8; 1 << 16]; chance(&mut b); let t = tmpfile_(); if t < 0 { return t; } let mut k = 0; while k < b.len() { let n = write(t, b[k..].as_ptr() as _, b.len() - k); if n <= 0 { break; } k += n as usize; } lseek(t, 0, SEEK_SET); if f & O_CLOEXEC != 0 { fcntl(t, F_SETFD, FD_CLOEXEC); } if t < 1024 { DICE[t as usize / 64].fetch_or(1 << (t % 64), SeqCst); } t }
+/// Which files stand for the system's source of chance. Some programs make sure that it is a device, and end if it is not.
+static DICE: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
+fn a_die(f: c_int) -> bool { (0..1024).contains(&f) && DICE[f as usize / 64].load(Relaxed) >> (f % 64) & 1 != 0 }
+#[cfg_attr(not(target_os = "macos"), no_mangle)] pub unsafe extern "C" fn fstat(f: c_int, b: *mut stat) -> c_int { let r = real!(fstat(c_int, *mut stat) -> c_int)(f, b); if r == 0 && a_die(f) { (*b).st_mode = (*b).st_mode & !S_IFMT | S_IFCHR; } r }
+#[cfg(target_os = "linux")] #[no_mangle] pub unsafe extern "C" fn fstat64(f: c_int, b: *mut stat64) -> c_int { let r = real!(fstat64(c_int, *mut stat64) -> c_int)(f, b); if r == 0 && a_die(f) { (*b).st_mode = (*b).st_mode & !S_IFMT | S_IFCHR; } r }
 #[cfg(target_os = "linux")] unsafe fn tmpfile_() -> c_int { memfd_create(c"chance".as_ptr(), 0) }
 #[cfg(target_os = "macos")] unsafe fn tmpfile_() -> c_int { let mut n = *b"/tmp/midair-XXXXXX\0"; let f = mkstemp(n.as_mut_ptr() as _); unlink(n.as_ptr() as _); f }
 
@@ -253,7 +258,7 @@ thread_local! { static HAND: std::cell::Cell<bool> = const { std::cell::Cell::ne
 }
 /// Whoever wants to hear of a change hears of it before the one who made it goes on, as with the system itself.
 #[inline] unsafe fn told() { if again().is_some_and(|w| w.ears.load(Relaxed) != 0) { let e = *errno(); ask("told"); *errno() = e; } }
-#[cfg_attr(not(target_os = "macos"), no_mangle)] pub unsafe extern "C" fn close(f: c_int) -> c_int { #[cfg(target_os = "linux")] if EARS.load(Relaxed) != 0 { closed(f); } let r = real!(close(c_int) -> c_int)(f); told(); r }
+#[cfg_attr(not(target_os = "macos"), no_mangle)] pub unsafe extern "C" fn close(f: c_int) -> c_int { #[cfg(target_os = "linux")] if EARS.load(Relaxed) != 0 { closed(f); } if a_die(f) { DICE[f as usize / 64].fetch_and(!(1 << (f % 64)), SeqCst); } let r = real!(close(c_int) -> c_int)(f); told(); r }
 /// Functions that take a path: which argument it is, what they do with it, and what they take besides it.
 macro_rules! paths { ($($how:literal $n:ident(p $(, $a:ident: $t:ty)*);)*) => { $(#[cfg_attr(not(target_os = "macos"), no_mangle)] pub unsafe extern "C" fn $n(p: P8 $(, $a: $t)*) -> c_int { let q = place(HERE, p, $how); let r = real!($n(P8 $(, $t)*) -> c_int)(or(p, &q) $(, $a)*); told(); r })* } }
 macro_rules! looks { ($($n:ident(p $(, $a:ident: $t:ty)*);)*) => { $(#[cfg_attr(not(target_os = "macos"), no_mangle)] pub unsafe extern "C" fn $n(p: P8 $(, $a: $t)*) -> c_int { let q = place(HERE, p, 'r'); let r = real!($n(P8 $(, $t)*) -> c_int)(or(p, &q) $(, $a)*); looked(HERE, p, r); r })* } }
