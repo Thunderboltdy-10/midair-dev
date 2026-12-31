@@ -1,0 +1,23 @@
+(require :sb-bsd-sockets) (require :sb-posix)
+(defparameter *name* "ONE") (defparameter *price* 5)
+(defvar *n* 0) (defvar *total* 0) (defvar *lock* (sb-thread:make-mutex))
+(defvar *token* (with-open-file (f "/dev/urandom" :element-type '(unsigned-byte 8)) (format nil "~{~2,'0x~}" (loop repeat 16 collect (read-byte f)))))
+(defun sale ()
+  (sb-thread:with-mutex (*lock*)
+    (incf *n*) (incf *total* *price*)
+    (with-open-file (f "sales.txt" :direction :output :if-exists :append :if-does-not-exist :create) (format f "~a~%" *price*))
+    (let ((sold (with-open-file (f "sales.txt") (loop for l = (read-line f nil) while l sum (parse-integer l)))))
+      (format nil "{\"name\":\"~a\",\"n\":~a,\"total\":~a,\"sold\":~a,\"token\":\"~a\",\"luck\":0}" *name* *n* *total* sold *token*))))
+(defun serve (s)
+  (unwind-protect
+       (ignore-errors
+        (loop for first = (read-line s nil) while first do
+          (loop while (> (length (read-line s)) 1))
+          (let ((b (sale)))
+            (when (eql 0 (search "GET /slow" first)) (sleep 0.4))
+            (format s "HTTP/1.1 200 OK~c~ccontent-length: ~a~c~c~c~c~a" #\Return #\Newline (length b) #\Return #\Newline #\Return #\Newline b) (finish-output s))))
+    (ignore-errors (close s :abort t))))
+(let ((l (make-instance 'sb-bsd-sockets:inet-socket :type :stream :protocol :tcp)))
+  (setf (sb-bsd-sockets:sockopt-reuse-address l) t)
+  (sb-bsd-sockets:socket-bind l #(0 0 0 0) (parse-integer (sb-posix:getenv "PORT"))) (sb-bsd-sockets:socket-listen l 64)
+  (loop (let* ((c (sb-bsd-sockets:socket-accept l)) (s (sb-bsd-sockets:socket-make-stream c :input t :output t :buffering :full))) (sb-thread:make-thread (lambda () (serve s))))))

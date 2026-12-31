@@ -36,14 +36,14 @@ fn filter(hidden: bool) -> Vec<sock_filter> {
 }
 /// Whether a program talks to the system by itself: it has no loader that could put something in between, or it asks the system with its own instructions.
 /// Those show in one thing that the system's rules make every such place do: right after the question it is checked whether the answer is an error, which
-/// are the numbers from -4095 to -1. (Bytes that only look like such an instruction lie everywhere in large programs.)
+/// are the numbers from -4095 to -1. Or they show in the number of the question, right before it. (Bytes that only look like such an instruction lie everywhere in large programs.)
 pub fn alone(p: &Path) -> bool {
     static KNOWN: Mutex<Option<HashMap<(u64, u64, i64, i64), bool>>> = Mutex::new(None); let Ok(f) = std::fs::File::open(p) else { return false }; let Ok(m) = f.metadata() else { return false }; let k = { use std::os::unix::fs::MetadataExt; (m.dev(), m.ino(), m.mtime(), m.mtime_nsec()) }; if let Some(r) = KNOWN.lock().unwrap().get_or_insert_default().get(&k) { return *r; }
     let mut h = [0u8; 64]; if !m.is_file() || f.read_exact_at(&mut h, 0).is_err() || h[..5] != *b"\x7fELF\x02" { return false; } let all = unsafe { mmap(std::ptr::null_mut(), m.len() as usize, PROT_READ, MAP_PRIVATE, f.as_raw_fd(), 0) }; if all == MAP_FAILED { return false; } let b = unsafe { std::slice::from_raw_parts(all as *const u8, m.len() as usize) }; let num = |at: usize, n: usize| b.get(at..at + n).map_or(0, |x| x.iter().rev().fold(0, |s, c| s << 8 | *c as usize));
     let (mut loader, mut own) = (false, false); for i in 0..num(56, 2) { let at = num(32, 8).saturating_add(i * num(54, 2)); match num(at, 4) { 3 => loader = true, 1 if num(at + 4, 4) & 1 != 0 => { let from = num(at + 8, 8); own |= b.get(from..from.saturating_add(num(at + 32, 8))).is_some_and(asks); } _ => {} } }
     unsafe { munmap(all, m.len() as usize) }; let r = !loader || own; KNOWN.lock().unwrap().get_or_insert_default().insert(k, r); r
 }
-#[cfg(target_arch = "x86_64")] fn asks(b: &[u8]) -> bool { let mut at = 0; while at + 2 < b.len() { let p = unsafe { memmem(b[at..].as_ptr() as _, b.len() - at, [0x0fu8, 5].as_ptr() as _, 2) }; if p.is_null() { return false; } at = p as usize - b.as_ptr() as usize + 2; let near = &b[at..(at + 24).min(b.len())]; if near.windows(4).any(|w| matches!(w[0], 0 | 1) && w[1..] == [0xf0, 0xff, 0xff]) { return true; } } false }
+#[cfg(target_arch = "x86_64")] fn asks(b: &[u8]) -> bool { let mut at = 0; while at + 2 < b.len() { let p = unsafe { memmem(b[at..].as_ptr() as _, b.len() - at, [0x0fu8, 5].as_ptr() as _, 2) }; if p.is_null() { return false; } at = p as usize - b.as_ptr() as usize + 2; let near = &b[at..(at + 24).min(b.len())]; if at >= 7 && b[at - 7] == 0xb8 && b[at - 4..at - 2] == [0, 0] && b[at - 5] < 2 || near.windows(4).any(|w| matches!(w[0], 0 | 1) && w[1..] == [0xf0, 0xff, 0xff]) { return true; } } false }
 #[cfg(target_arch = "aarch64")] fn asks(b: &[u8]) -> bool { b.chunks_exact(4).any(|c| *c == [1, 0, 0, 0xd4]) }
 #[cfg(target_arch = "riscv64")] fn asks(b: &[u8]) -> bool { b.chunks_exact(2).collect::<Vec<_>>().windows(2).any(|c| *c[0] == [0x73, 0] && *c[1] == [0, 0]) }
 /// Where the system would find a program with this name.

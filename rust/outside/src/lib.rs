@@ -21,7 +21,11 @@ fn locked<R>(f: impl FnOnce() -> R) -> R { while TAKEN.swap(1, Acquire) != 0 { s
 #[global_allocator] static STORE: Store = Store;
 
 /// The system's own function with this name.
-macro_rules! real { ($n:ident($($a:ty),*) -> $r:ty) => {{ static P: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut()); let mut p = P.load(Relaxed); if p.is_null() { p = next(concat!(stringify!($n), "\0").as_ptr() as _); P.store(p, Relaxed); } std::mem::transmute::<*mut c_void, unsafe extern "C" fn($($a),*) -> $r>(p) }}; }
+macro_rules! real { ($n:ident($($a:ty),*) -> $r:ty) => {{ static P: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut()); #[cfg(target_os = "linux")] #[used] #[link_section = "midair_real"] static E: Real = Real(concat!(stringify!($n), "\0").as_ptr() as _, &P); let mut p = P.load(Relaxed); if p.is_null() { p = next(concat!(stringify!($n), "\0").as_ptr() as _); P.store(p, Relaxed); } std::mem::transmute::<*mut c_void, unsafe extern "C" fn($($a),*) -> $r>(p) }}; }
+/// Everything that is looked up with `real` stands in one place of this library, so that all of it can be looked up before the program begins. Later it
+/// could be too late: whoever loads a library holds a lock that looking up needs as well, and may be waiting for this very thread.
+#[repr(C)] #[allow(dead_code)] struct Real(P8, &'static AtomicPtr<c_void>); unsafe impl Sync for Real {}
+#[cfg(target_os = "linux")] unsafe fn look_up() { extern "C" { #[link_name = "__start_midair_real"] static FROM: Real; #[link_name = "__stop_midair_real"] static TO: Real; } let (mut p, end) = (&raw const FROM, &raw const TO); while p < end { if (*p).1.load(Relaxed).is_null() { (*p).1.store(next((*p).0), Relaxed); } p = p.add(1); } }
 /// Some systems have an old and a new kind of the same function, and give the old one to whoever does not say which.
 unsafe fn next(n: P8) -> *mut c_void { #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))] { extern "C" { fn dlvsym(h: *mut c_void, n: P8, v: P8) -> *mut c_void; } if std::ffi::CStr::from_ptr(n).to_bytes().starts_with(b"pthread_cond_") { let p = dlvsym(RTLD_NEXT, n, c"GLIBC_2.3.2".as_ptr()); if !p.is_null() { return p; } } } dlsym(RTLD_NEXT, n) }
 type P8 = *const c_char;
@@ -351,5 +355,6 @@ unsafe fn connect_path(s: c_int, a: *const sockaddr, n: socklen_t, p: &std::ffi:
 
 #[cfg(all(target_os = "linux", target_env = "gnu", target_pointer_width = "64"))] include!("bound.rs");
 #[cfg(target_os = "linux")] include!("ears.rs");
-unsafe extern "C" fn begin() { #[cfg(all(target_os = "linux", target_env = "gnu", target_pointer_width = "64"))] { real_dlsym(); REAL_DLOPEN.store(next(c"dlopen".as_ptr()), SeqCst); } if world().is_none() { return; } THREAD.set((1, 0, 0)); pthread_atfork(Some(forking), None, Some(forked)); #[cfg(target_os = "linux")] { let mut b = [0u8; 4100]; b[0] = b'r'; let n = readlink(c"/proc/self/exe".as_ptr(), b[1..].as_mut_ptr() as _, 4095); if n > 0 { note(&mut b, n as usize + 1); } } }
+#[cfg(target_os = "linux")] include!("processor.rs");
+unsafe extern "C" fn begin() { #[cfg(all(target_os = "linux", target_env = "gnu", target_pointer_width = "64"))] { real_dlsym(); REAL_DLOPEN.store(next(c"dlopen".as_ptr()), SeqCst); } if world().is_none() { return; } #[cfg(target_os = "linux")] { look_up(); #[cfg(all(target_arch = "x86_64", target_env = "gnu"))] plain(); } THREAD.set((1, 0, 0)); pthread_atfork(Some(forking), None, Some(forked)); #[cfg(target_os = "linux")] { let mut b = [0u8; 4100]; b[0] = b'r'; let n = readlink(c"/proc/self/exe".as_ptr(), b[1..].as_mut_ptr() as _, 4095); if n > 0 { note(&mut b, n as usize + 1); } } }
 #[used] #[cfg_attr(target_os = "linux", link_section = ".init_array")] #[cfg_attr(target_os = "macos", link_section = "__DATA,__mod_init_func")] static BEGIN: unsafe extern "C" fn() = begin;
