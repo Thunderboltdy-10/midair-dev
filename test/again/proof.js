@@ -5,7 +5,7 @@
 import { spawnSync } from 'node:child_process'; import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { join } from 'node:path';
 const here = import.meta.dirname, work = process.env.MIDAIR_WORK || join(here, '../../factory/work'), lean = process.env.MIDAIR_LEAN || '', check = join(work, 'lifecheck'), dirs = process.argv.slice(2);
 const sh = (bin, args, cwd) => { const r = spawnSync(bin, args, { cwd, encoding: 'utf8', maxBuffer: 1 << 28 }); if (r.error) throw r.error; return { code: r.status, out: r.stdout + r.stderr }; }, must = (...a) => { const r = sh(...a); if (r.code) throw new Error(r.out.slice(-3000)); return r.out; };
-mkdirSync(work, { recursive: true }); const said = must(join(lean, 'lean'), ['-c', check + '.c', 'Life.lean'], join(here, '../../proofs')); for (const t of ['as_if_always', 'all_of_it', 'one_voice']) if (!said.includes(`'Midair.Life.${t}' depends on axioms: [propext, Classical.choice, Quot.sound]`)) throw new Error(`the proof is not whole\n${said}`); must(join(lean, 'leanc'), ['-O3', '-o', check, check + '.c'], work);
+mkdirSync(work, { recursive: true }); const said = must(join(lean, 'lean'), ['-c', check + '.c', 'Life.lean'], join(here, '../../proofs')); for (const t of ['as_if_always', 'all_of_it', 'one_voice', 'nobody_late']) if (!said.includes(`'Midair.Life.${t}' depends on axioms: [propext, Classical.choice, Quot.sound]`)) throw new Error(`the proof is not whole\n${said}`); must(join(lean, 'leanc'), ['-O3', '-o', check, check + '.c'], work);
 
 /** Cuts it into its acts: what each one is, and its bytes. */
 function acts(b) {

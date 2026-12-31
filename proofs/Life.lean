@@ -11,6 +11,8 @@ any language, with any number of updates:
   came twice. So it is what the new version would be if it had been there all along.
 * `one_voice`: every answer that somebody got was said by one version, from its first byte to its last. The check counts the ones where that is
   not so, and gives their connections.
+* `nobody_late`: a version only takes over when it has answered whatever the one before has answered. Otherwise its own answer would still
+  come, and whoever has one already would take it for the answer to the next thing.
 
 What is taken as given: that midair writes down what it does, and that a running program is one that only knows what it gets.
 -/
@@ -99,7 +101,7 @@ structure St where
   lives : Array (Option One) := #[]
   outs : Array Out := #[]
   front : Nat := 0
-  /-- The connections on which an answer was begun by one version and goes on with another one. -/
+  /-- The connections on which an answer was begun by one version and goes on with another one, or on which one took over that had not answered yet. -/
   mixed : List Nat := []
 deriving Inhabited
 
@@ -112,6 +114,9 @@ def join (o : Out) (b : Bytes) : Out := if o.sent.isPrefixOf b then { owed := o.
 /-- Whether this is what a life has to get next. The one in front gets everything in order on each connection; one that is out of sight, in order altogether. -/
 def due (s : St) (l : Nat) (o : One) (c : Nat) (m : Msg) (how : List Piece) : Bool :=
   if l = s.front then how.isEmpty && (on c s.log.toList)[(on c o.gave.toList).length]? == some m else s.log[o.gave.size]? == some (c, m)
+
+/-- Where the new version has said nothing yet to what somebody has an answer to. -/
+def late (s : St) (new : One) : List Nat := (List.range s.outs.size).filter fun c => (s.outs.getD c {}).sent.size > 0 && (new.now.getD c #[]).size == 0
 
 def step (s : St) : Act → Option St
   | .came c m how => do
@@ -140,7 +145,7 @@ def step (s : St) : Act → Option St
     let new ← s.lives[l]?.join
     let old ← s.lives[s.front]?.join
     if l ≠ s.front ∧ new.gave.size = s.log.size ∧ old.gave.size = s.log.size then
-      some { s with front := l, lives := s.lives.mapIdx fun i o => if i = l then o else none, log := new.gave, outs := s.outs.mapIdx fun c o => join o (new.now.getD c #[]) }
+      some { s with front := l, lives := s.lives.mapIdx fun i o => if i = l then o else none, log := new.gave, outs := s.outs.mapIdx (fun c o => join o (new.now.getD c #[])), mixed := late s new ++ s.mixed }
     else none
 
 def run (s : St) (t : List Act) : Option St := t.foldlM step s
@@ -375,6 +380,7 @@ structure Heard (t : List Act) (s : St) (c : Nat) (x : Out) (g : List Bytes) : P
   voice : c ∉ s.mixed → ∀ n b, g[n]? = some b → Voice c t n b
   new : c ∉ s.mixed → x.old = false → (answers s.front c t).head? = some x.sent
   old : c ∉ s.mixed → x.old = true → Voice c t g.length x.sent
+  some : x.old = true → x.sent.size > 0
 
 structure Said (t : List Act) (s : St) : Prop where
   real : ∀ x ∈ s.log.toList, x.1 < s.outs.size
@@ -433,13 +439,14 @@ theorem Said.quiet {t s a s'} (h : Said t s) (m : ∀ l c r, more l c r a = r) (
   · intro l p w k g; exact h.gone l p (w.back n) (f ▸ k) ((ha l p).1 g)
   · rw [f]; exact h.was.snoc a
   · intro l w; rw [e]; exact h.known l (w.back n)
-  · intro c y k; obtain ⟨g, k⟩ := h.outs c y (o ▸ k); refine ⟨g, ?_, ?_, ?_, ?_, ?_⟩
+  · intro c y k; obtain ⟨g, k⟩ := h.outs c y (o ▸ k); refine ⟨g, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · rw [he]; exact k.all
     · intro p r; rw [f, ha] at r; exact k.count p r
     · intro i j b z; exact (k.voice (x ▸ i) j b z).keep fun l _ => by rw [an]; exact id
     · intro i z; rw [f, an]; exact k.new (x ▸ i) z
     · intro i z; exact (k.old (x ▸ i) z).keep fun l _ => by rw [an]; exact id
 
+    · exact k.some
 theorem on_none {c} {l : List (Nat × Msg)} (h : ∀ x ∈ l, x.1 ≠ c) : on c l = [] := by
   simp only [on, List.filterMap_eq_nil_iff]; intro x m; rw [if_neg (h x m)]
 theorem Inv.within {t s c l o} (h : Inv t s) (r : ∀ x ∈ s.log.toList, x.1 < s.outs.size) (k : s.outs.size ≤ c) (ho : s.has l o) : on c o.gave.toList = [] := by
@@ -471,19 +478,21 @@ theorem Said.opened {t s c m how m'} (h : Said t s) (i : Inv t s) (e : c = s.out
   · exact h.was.snoc _
   · intro l w; simpa using h.known l (w.back (by simp))
   · intro d x k; simp only [Array.getElem?_push] at k; split at k
-    · rename_i q; cases k; have fr := h.fresh d (by omega); refine ⟨[], ?_, ?_, ?_, ?_, ?_⟩
+    · rename_i q; cases k; have fr := h.fresh d (by omega); refine ⟨[], ?_, ?_, ?_, ?_, ?_, ?_⟩
       · rw [he, fr.2]; rfl
       · intro o k; obtain ⟨p, hp, r⟩ := back _ o k; subst r; rw [i.within h.real (by omega) hp]; rfl
       · intro _ n b k; simp at k
       · intro _ _; rw [an, fr.1]; rfl
       · intro _ k; cases k
-    · obtain ⟨g, k⟩ := h.outs d x k; refine ⟨g, ?_, ?_, ?_, ?_, ?_⟩
+      · intro z; cases z
+    · obtain ⟨g, k⟩ := h.outs d x k; refine ⟨g, ?_, ?_, ?_, ?_, ?_, ?_⟩
       · rw [he]; exact k.all
       · intro o q; obtain ⟨p, hp, r⟩ := back _ o q; subst r; exact k.count p hp
       · intro i j b z; exact (k.voice i j b z).keep fun l _ => by rw [an]; exact id
       · intro i z; rw [an]; exact k.new i z
       · intro i z; exact (k.old i z).keep fun l _ => by rw [an]; exact id
 
+      · exact k.some
 theorem Said.begin {t s} (h : Said t s) : Said (t ++ [.begin]) { s with lives := s.lives.push (some { now := Array.replicate s.outs.size #[] }) } := by
   have an : ∀ l c, answers l c (t ++ [.begin]) = answers l c t := fun l c => (answers_snoc l c t _).trans rfl
   have he : ∀ c, heard c (t ++ [.begin]) = heard c t := fun c => by rw [heard_snoc]; simp [heard]
@@ -500,13 +509,14 @@ theorem Said.begin {t s} (h : Said t s) : Said (t ++ [.begin]) { s with lives :=
   · intro c k; rw [he]; simp only [an]; exact h.fresh c k
   · intro l o w n k; have w := w.back (by simp); rcases back l o k with k | ⟨q, _⟩; exact h.gone l o w n k; have := h.known l w; omega
   · intro l w; have := h.known l (w.back (by simp)); simp; omega
-  · intro c x k; obtain ⟨g, k⟩ := h.outs c x k; refine ⟨g, ?_, ?_, ?_, ?_, ?_⟩
+  · intro c x k; obtain ⟨g, k⟩ := h.outs c x k; refine ⟨g, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · rw [he]; exact k.all
     · intro o q; rcases back _ o q with q | ⟨q, _⟩; exact k.count o q; exact absurd q (Nat.ne_of_lt fr)
     · intro i j b z; exact (k.voice i j b z).keep fun l _ => by rw [an]; exact id
     · intro i z; rw [an]; exact k.new i z
     · intro i z; exact (k.old i z).keep fun l _ => by rw [an]; exact id
 
+    · exact k.some
 theorem Said.give {t s l c m how m' o} (h : Said t s) (ho : s.has l o) (ok : due s l o c m how) :
     Said (t ++ [.give l c m how]) { s with
       lives := s.lives.setIfInBounds l (some { gave := o.gave.push (c, m'), now := o.now.setIfInBounds c #[] })
@@ -541,7 +551,7 @@ theorem Said.give {t s l c m how m' o} (h : Said t s) (ho : s.has l o) (ok : due
     by_cases f : l = s.front
     · rw [if_pos f] at k; rw [Array.getElem?_modify] at k; by_cases q : c = d
       · subst q; simp only [if_true, Option.map_eq_some_iff] at k; obtain ⟨y, hy, r⟩ := k; subst r; obtain ⟨g, k⟩ := h.outs c y hy; have cn := k.count o (f ▸ ho)
-        refine ⟨g ++ [y.sent], ?_, ?_, ?_, ?_, ?_⟩
+        refine ⟨g ++ [y.sent], ?_, ?_, ?_, ?_, ?_, ?_⟩
         · rw [he, k.all]; simp [flat]
         · intro p hp; rcases has_set ho hp with ⟨_, r⟩ | ⟨e, _⟩
           · subst r; simp only [Array.toList_push]; rw [on_snoc]; simp [cn]
@@ -556,7 +566,8 @@ theorem Said.give {t s l c m how m' o} (h : Said t s) (ho : s.has l o) (ok : due
             exact v.keep fun l _ => keep l c _ _
         · intro _ _; rw [an]; simp [f]
         · intro _ z; cases z
-      · rw [if_neg q] at k; obtain ⟨g, k⟩ := h.outs d x k; refine ⟨g, ?_, ?_, ?_, ?_, ?_⟩
+        · intro z; cases z
+      · rw [if_neg q] at k; obtain ⟨g, k⟩ := h.outs d x k; refine ⟨g, ?_, ?_, ?_, ?_, ?_, ?_⟩
         · rw [he]; exact k.all
         · intro p hp; rcases has_set ho hp with ⟨_, r⟩ | ⟨e, _⟩
           · subst r; simp only [Array.toList_push]; rw [on_snoc]; simp only [q, if_false, List.append_nil]; exact k.count o (f ▸ ho)
@@ -564,13 +575,15 @@ theorem Said.give {t s l c m how m' o} (h : Said t s) (ho : s.has l o) (ok : due
         · intro i j b z; exact (k.voice i j b z).keep fun l _ => keep l d j b
         · intro i z; rw [an, if_neg (fun e => q e.2)]; exact k.new i z
         · intro i z; exact (k.old i z).keep fun l _ => keep l d _ _
-    · rw [if_neg f] at k; obtain ⟨g, k⟩ := h.outs d x k; refine ⟨g, ?_, ?_, ?_, ?_, ?_⟩
+        · exact k.some
+    · rw [if_neg f] at k; obtain ⟨g, k⟩ := h.outs d x k; refine ⟨g, ?_, ?_, ?_, ?_, ?_, ?_⟩
       · rw [he]; exact k.all
       · intro p hp; rcases has_set ho hp with ⟨e, _⟩ | ⟨_, hp⟩; exact absurd e.symm f; exact k.count p hp
       · intro i j b z; exact (k.voice i j b z).keep fun l _ => keep l d j b
       · intro i z; rw [an, if_neg (fun e => f e.1)]; exact k.new i z
       · intro i z; exact (k.old i z).keep fun l _ => keep l d _ _
 
+      · exact k.some
 theorem Said.said {t s l c b o x} (h : Said t s) (ho : s.has l o) (hx : s.outs[c]? = some x) :
     Said (t ++ [.said l c b]) { s with
       lives := s.lives.setIfInBounds l (some { o with now := o.now.modify c (· ++ b) })
@@ -623,7 +636,7 @@ theorem Said.said {t s l c b o x} (h : Said t s) (ho : s.has l o) (hx : s.outs[c
           split at i
           · exact absurd (List.mem_cons_self ..) i
           · rename_i n; refine ⟨i, fun o => ?_⟩; have : ¬ b.size > 0 := fun p => n ⟨f, o, p⟩; exact Array.eq_empty_of_size_eq_zero (by omega)
-        refine ⟨g, ?_, cn k.count, ?_, ?_, ?_⟩
+        refine ⟨g, ?_, cn k.count, ?_, ?_, ?_, ?_⟩
         · rw [he]; simp only [Array.toList_append]; rw [← List.append_assoc, k.all, List.append_assoc]
         · intro i j b' z; have lt := (List.getElem?_eq_some_iff.1 z).1; exact (k.voice (mx i).1 j b' z).keep fun m w => keep m c j b' w fun _ => .inl (len ▸ lt)
         · intro i old; have := k.new (mx i).1 old; dsimp only; subst f; rw [e1] at this; simp at this; subst this; rw [e2]; rfl
@@ -631,21 +644,24 @@ theorem Said.said {t s l c b o x} (h : Said t s) (ho : s.has l o) (hx : s.outs[c
           by_cases q : l = m
           · subst q; rw [e2, Array.append_empty, ← e1]; exact e
           · rw [an m c (fun e => q e.1)]; exact e
+        · intro o; have := k.some o; simp only [Array.size_append]; omega
       · rw [if_neg q] at k; obtain ⟨g, k⟩ := h.outs d z k
         have mx : d ∉ (if l = s.front ∧ x.old ∧ b.size > 0 then c :: s.mixed else s.mixed) → d ∉ s.mixed := fun i => by split at i; exact fun n => i (List.mem_cons_of_mem _ n); exact i
         have ke : ∀ m (n : Nat) b', (answers m d t).reverse[n]? = some b' → (answers m d (t ++ [.said l c b])).reverse[n]? = some b' := fun m n b' g => by rw [an m d (fun e => q e.2)]; exact g
-        refine ⟨g, ?_, cn k.count, ?_, ?_, ?_⟩
+        refine ⟨g, ?_, cn k.count, ?_, ?_, ?_, ?_⟩
         · rw [he]; exact k.all
         · intro i j b' z; exact (k.voice (mx i) j b' z).keep fun m _ => ke m j b'
         · intro i old; rw [an _ d (fun e => q e.2)]; exact k.new (mx i) old
         · intro i old; exact (k.old (mx i) old).keep fun m _ => ke m _ _
+        · exact k.some
     · rw [if_neg f] at k; obtain ⟨g, k⟩ := h.outs d z k; simp only [f, false_and, if_false]
-      refine ⟨g, ?_, cn k.count, ?_, ?_, ?_⟩
+      refine ⟨g, ?_, cn k.count, ?_, ?_, ?_, ?_⟩
       · rw [he]; exact k.all
       · intro i j b' z; exact (k.voice i j b' z).keep fun m w => keep m d j b' w fun _ => .inr f
       · intro i old; rw [an _ d (fun e => f e.1)]; exact k.new i old
       · intro i old; exact (k.old i old).keep fun m w => keep m d _ _ w fun _ => .inr f
 
+      · exact k.some
 theorem Said.told {t s c b x} (h : Said t s) (hx : s.outs[c]? = some x) (p : b.isPrefixOf x.owed) :
     Said (t ++ [.told c b]) { s with outs := s.outs.setIfInBounds c { x with owed := x.owed.extract b.size x.owed.size } } := by
   have an : ∀ l d, answers l d (t ++ [.told c b]) = answers l d t := fun l d => (answers_snoc l d t _).trans rfl
@@ -659,10 +675,11 @@ theorem Said.told {t s c b x} (h : Said t s) (hx : s.outs[c]? = some x) (p : b.i
   · intro l o w n k; exact h.gone l o (w.back (by simp)) n k
   · intro l w; exact h.known l (w.back (by simp))
   · have re : ∀ d y y' g, Heard t s d y g → y'.sent = y.sent → y'.old = y.old → (heard d (t ++ [.told c b])).toList ++ y'.owed.toList = (heard d t).toList ++ y.owed.toList → Heard (t ++ [.told c b]) { s with outs := s.outs.setIfInBounds c { x with owed := x.owed.extract b.size x.owed.size } } d y' g := fun d y y' g k a a' a'' => by
-      refine ⟨by rw [a'', a]; exact k.all, k.count, ?_, ?_, ?_⟩
+      refine ⟨by rw [a'', a]; exact k.all, k.count, ?_, ?_, ?_, ?_⟩
       · intro i j b z; exact (k.voice i j b z).keep fun l _ => by rw [an]; exact id
       · intro i z; rw [an, a]; exact k.new i (a' ▸ z)
       · intro i z; rw [a]; exact (k.old i (a' ▸ z)).keep fun l _ => by rw [an]; exact id
+      · rw [a, a']; exact k.some
     intro d y k; dsimp only at k; rw [Array.getElem?_setIfInBounds] at k; by_cases q : c = d
     · subst q; simp only [if_true, cs] at k; cases k; obtain ⟨g, k⟩ := h.outs c x hx; refine ⟨g, re c x _ g k rfl rfl ?_⟩
       rw [he, if_pos rfl]; rw [← Array.isPrefixOf_toList, List.isPrefixOf_iff_prefix] at p; obtain ⟨r, p⟩ := p
@@ -671,7 +688,7 @@ theorem Said.told {t s c b x} (h : Said t s) (hx : s.outs[c]? = some x) (p : b.i
     · rw [if_neg q] at k; obtain ⟨g, k⟩ := h.outs d y k; exact ⟨g, re d y y g k rfl rfl (by rw [he, if_neg q]; simp)⟩
 
 theorem Said.turn {t s l new old} (h : Said t s) (i : Inv t s) (hn : s.has l new) (ho : s.has s.front old) (n : l ≠ s.front) (z : new.gave.size = s.log.size) (z' : old.gave.size = s.log.size) :
-    Said (t ++ [.turn l]) { s with front := l, lives := s.lives.mapIdx fun i o => if i = l then o else none, log := new.gave, outs := s.outs.mapIdx fun c o => join o (new.now.getD c #[]) } := by
+    Said (t ++ [.turn l]) { s with front := l, lives := s.lives.mapIdx fun i o => if i = l then o else none, log := new.gave, outs := s.outs.mapIdx (fun c o => join o (new.now.getD c #[])), mixed := late s new ++ s.mixed } := by
   have an : ∀ k d, answers k d (t ++ [.turn l]) = answers k d t := fun k d => (answers_snoc k d t _).trans rfl
   have he : ∀ d, heard d (t ++ [.turn l]) = heard d t := fun d => by rw [heard_snoc]; simp [heard]
   have only : ∀ j o, (s.lives.mapIdx fun i o => if i = l then o else none)[j]? = some (some o) → j = l ∧ o = new := fun j o h => by
@@ -701,11 +718,11 @@ theorem Said.turn {t s l new old} (h : Said t s) (i : Inv t s) (hn : s.has l new
   · intro c x k; simp only [Array.getElem?_mapIdx, Option.map_eq_some_iff] at k; obtain ⟨y, hy, r⟩ := k; subst r; obtain ⟨g, k⟩ := h.outs c y hy
     have len := k.count old ho; have cs := (Array.getElem?_eq_some_iff.1 hy).1
     have cn : ∀ p, (s.lives.mapIdx fun i o => if i = l then o else none)[l]? = some (some p) → g.length = (on c p.gave.toList).length := fun p q => by rw [(only l p q).2, len]; exact same c
-    have vo : c ∉ s.mixed → ∀ (j : Nat) b', g[j]? = some b' → Voice c (t ++ [.turn l]) j b' := fun i j b' z => (k.voice i j b' z).keep fun m _ => by rw [an]; exact id
+    have vo : c ∉ late s new ++ s.mixed → ∀ (j : Nat) b', g[j]? = some b' → Voice c (t ++ [.turn l]) j b' := fun i j b' z => (k.voice (fun h => i (List.mem_append_right _ h)) j b' z).keep fun m _ => by rw [an]; exact id
     have head : (answers l c t).head? = some (new.now.getD c #[]) := by
       have lt : c < new.now.size := by rw [h.size l new hn]; exact cs
       have := h.now l new c new.now[c] hn (Array.getElem?_eq_getElem lt); rw [this]; simp [Array.getD, lt]
-    refine ⟨g, ?_, cn, ?_, ?_, ?_⟩
+    refine ⟨g, ?_, cn, ?_, ?_, ?_, ?_⟩
     · rw [he]; unfold join; split
       · rename_i p; rw [← Array.isPrefixOf_toList, List.isPrefixOf_iff_prefix] at p; obtain ⟨r, p⟩ := p
         simp only [Array.toList_append, Array.toList_extract]; have w : (new.now.getD c #[]).size - y.sent.size = r.length := by have := congrArg List.length p; simp only [List.length_append, Array.length_toList] at this; omega
@@ -715,13 +732,18 @@ theorem Said.turn {t s l new old} (h : Said t s) (i : Inv t s) (hn : s.has l new
     · intro _ o; rw [an]; unfold join at o ⊢; split at o
       · rename_i p; rw [if_pos p]; exact head
       · cases o
-    · intro i o; unfold join at o ⊢; split at o
+    · intro i' o; have i : c ∉ s.mixed := fun h => i' (List.mem_append_right _ h); unfold join at o ⊢; split at o
       · cases o
       · rename_i p; rw [if_neg p]; dsimp only; have v : Voice c t g.length y.sent := by
           cases od : y.old with
           | true => exact k.old i od
           | false => exact ⟨s.front, h.was, by have a := rev_head (k.new i od); rw [h.count s.front old c ho, Nat.add_sub_cancel, ← len] at a; exact a⟩
         exact v.keep fun m _ => by rw [an]; exact id
+    · intro o; unfold join at o ⊢; split at o
+      · cases o
+      · rename_i p; rw [if_neg p]; dsimp only; rcases Nat.eq_zero_or_pos y.sent.size with e | e
+        · rw [Array.eq_empty_of_size_eq_zero e] at p; exact absurd (by rw [← Array.isPrefixOf_toList]; simp) p
+        · exact e
 
 theorem Said.step {t s a s'} (h : Said t s) (i : Inv t s) (e : step s a = some s') : Said (t ++ [a]) s' := by
   cases a with
@@ -825,7 +847,45 @@ theorem one_voice {t s c x} (h : check t = some s) (hx : s.outs[c]? = some x) (n
       | true => exact k.old n od
       | false => exact ⟨s.front, d.was, by have a := rev_head (k.new n od); rw [d.count s.front o c ho, Nat.add_sub_cancel, ← len] at a; exact a⟩
 
+/-- The one that is the program after all this. -/
+def frontOf (t : List Act) : Nat := t.foldl (fun f a => match a with | .turn l => l | _ => f) 0
+theorem frontOf_is {t s} (h : check t = some s) : s.front = frontOf t := by
+  have : ∀ (b : List Act) (s₀ : St) (f : Nat), s₀.front = f → run s₀ b = some s → s.front = b.foldl (fun f a => match a with | .turn l => l | _ => f) f := by
+    intro b; induction b with
+    | nil => intro s₀ f e h; cases h; exact e
+    | cons a b ih =>
+      intro s₀ f e h; simp only [run, List.foldlM_cons] at h; obtain ⟨s₁, e₁, h⟩ := bind_some h; refine ih s₁ _ ?_ h; cases a with
+      | came c m how => obtain ⟨m', _, e₁⟩ := bind_some e₁; split at e₁ <;> split at e₁ <;> cases e₁ <;> exact e
+      | begin => cases e₁; exact e
+      | give l c m how => obtain ⟨_, _, e₁⟩ := bind_some e₁; obtain ⟨_, _, e₁⟩ := bind_some e₁; split at e₁ <;> cases e₁; exact e
+      | said l c b => obtain ⟨_, _, e₁⟩ := bind_some e₁; obtain ⟨_, _, e₁⟩ := bind_some e₁; cases e₁; exact e
+      | told c b => obtain ⟨_, _, e₁⟩ := bind_some e₁; split at e₁ <;> cases e₁; exact e
+      | turn l => obtain ⟨_, _, e₁⟩ := bind_some e₁; obtain ⟨_, _, e₁⟩ := bind_some e₁; split at e₁ <;> cases e₁; rfl
+  exact this t first 0 rfl h
+
+/-- **Nobody is late.** If the program has said something to the last thing that came from somebody, then the version that takes over has said
+something to it too. -/
+theorem nobody_late {t s l c a} (h : check (t ++ [.turn l]) = some s) (n : c ∉ s.mixed) (ha : (answers (frontOf t) c t).head? = some a) (some_ : a.size > 0) :
+    ∃ b, (answers l c t).head? = some b ∧ b.size > 0 := by
+  obtain ⟨s₁, e₁, e⟩ : ∃ s₁, check t = some s₁ ∧ step s₁ (.turn l) = some s := by
+    simp only [check, run, List.foldlM_append] at h; obtain ⟨s₁, e₁, e⟩ := bind_some h; exact ⟨s₁, e₁, by simpa using e⟩
+  obtain ⟨_, d⟩ := holds e₁; obtain ⟨new, hn, e⟩ := bind_some e; obtain ⟨old, _, e⟩ := bind_some e; split at e
+  case isFalse => cases e
+  have hn := join_some hn; cases e; rw [← frontOf_is e₁] at ha
+  by_cases lt : c < s₁.outs.size
+  case neg => rw [(d.fresh c (by omega)).1] at ha; cases ha; cases some_
+  obtain ⟨g, k⟩ := d.outs c s₁.outs[c] (Array.getElem?_eq_getElem lt); have i : c ∉ s₁.mixed := fun h => n (List.mem_append_right _ h)
+  have sent : s₁.outs[c].sent.size > 0 := by
+    cases o : s₁.outs[c].old with
+    | true => exact k.some o
+    | false => have := k.new i o; rw [ha] at this; cases this; exact some_
+  have lt' : c < new.now.size := by rw [d.size l new hn]; exact lt
+  refine ⟨new.now[c], d.now l new c _ hn (Array.getElem?_eq_getElem lt'), ?_⟩; rcases Nat.eq_zero_or_pos new.now[c].size with z | z
+  · refine absurd (List.mem_append_left _ ?_) n; simp only [late, List.mem_filter, List.mem_range, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq]; exact ⟨lt, by simpa [Array.getD, lt] using sent, by simpa [Array.getD, lt'] using z⟩
+  · exact z
+
 #print axioms as_if_always
+#print axioms nobody_late
 #print axioms all_of_it
 #print axioms one_voice
 
