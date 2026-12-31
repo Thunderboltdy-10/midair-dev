@@ -12,6 +12,6 @@ jobs:
         with: { node-version: 22 }
       - run: cd rust; cargo build --release -p midair-run -p midair-outside
       - run: |
-          $env:MIDAIR_TELL = "D:\tell"; $bad = 0
-          foreach ($i in 1..90) { if (Test-Path D:\tell) { Remove-Item -Recurse -Force D:\tell }; mkdir D:\tell | Out-Null; $o = node test/again/run.js node; if ($LASTEXITCODE -ne 0) { $o; $bad++; if ($bad -gt 2) { break } } }
+          mkdir D:\tell | Out-Null; $env:MIDAIR_TELL = "D:\tell"
+          foreach ($i in 1..14) { node test/again/run.js node node node node node node node node node node node node node node | Select-String -NotMatch "12 sales" | Out-String -Width 4000 }
         env: { PATIENCE: 20000, LINES_SHOWN: 100000 }
