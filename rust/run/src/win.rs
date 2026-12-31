@@ -11,7 +11,7 @@ use std::process::{ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus};
 use std::sync::atomic::Ordering::SeqCst;
 
 type H = *mut c_void;
-include!("../../outside/src/inject.rs"); include!("address.rs");
+include!("../../outside/src/inject.rs"); include!("address.rs"); #[allow(dead_code)] mod long { include!("../../outside/src/length.rs"); } use long::length;
 #[link(name = "kernel32")] extern "system" {
     fn CreatePipe(r: *mut H, w: *mut H, a: H, n: u32) -> i32; fn SetHandleInformation(h: H, m: u32, f: u32) -> i32; fn InitializeProcThreadAttributeList(l: H, n: u32, f: u32, s: *mut usize) -> i32; fn UpdateProcThreadAttribute(l: H, f: u32, a: usize, v: *const c_void, n: usize, o: H, r: H) -> i32; fn GetExitCodeProcess(p: H, c: *mut u32) -> i32; fn FindFirstFileW(n: *const u16, d: *mut u32) -> H; fn FindClose(h: H) -> i32;
     fn CreateProcessW(n: *const u16, l: *mut u16, a: H, b: H, i: i32, f: u32, e: *const c_void, d: *const u16, s: *const c_void, p: H) -> i32;
