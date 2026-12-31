@@ -70,6 +70,8 @@ struct Wait { id: u64, end: i64, slot: Option<usize>, what: What }
 #[allow(dead_code)] enum What { Sleep, Events(OwnedFd, u64, usize), Word(Arc<Proc>, u64, u32), Files(Vec<Option<OwnedFd>>, Vec<pollfd>, Arc<Proc>, u64) }
 enum Answer { Value(i64), Error(i32), AsUsual, Later }
 static LINES: Mutex<Vec<Arc<Line>>> = Mutex::new(Vec::new());
+/// Whether somebody in this life talks to the system by itself.
+pub fn serves(w: &World) -> bool { LINES.lock().unwrap().iter().any(|l| std::ptr::eq(&**l.world, w)) }
 /// Whether somebody has asked something that nobody has looked at yet, or waits for something that has come already.
 pub fn unheard(w: &World) -> bool { let lines: Vec<Arc<Line>> = LINES.lock().unwrap().iter().filter(|x| std::ptr::eq(&**x.world, w)).cloned().collect(); let ready = |f: RawFd| { let mut p = pollfd { fd: f, events: POLLIN, revents: 0 }; (unsafe { poll(&mut p, 1, 0) }) > 0 && p.revents & POLLIN != 0 };
     lines.iter().any(|l| ready(l.f.as_raw_fd()) || l.waits.lock().unwrap().iter_mut().any(|x| match &mut x.what { What::Sleep => false, What::Events(f, ..) => ready(f.as_raw_fd()), What::Word(p, at, v) => p.read::<u32>(*at).is_some_and(|n| n != *v), What::Files(_, f, ..) => unsafe { poll(f.as_mut_ptr(), f.len() as _, 0) > 0 } })) }

@@ -2,6 +2,7 @@
 use crate::{Peer, World};
 use std::sync::atomic::Ordering::SeqCst;
 use libc::*;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::os::fd::{AsRawFd, FromRawFd};
@@ -94,23 +95,36 @@ pub fn signal_to(root: u32, s: i32) { unsafe { kill(-(root as i32), s); } }
 /// one may wake another in between. So they are looked at twice: whoever sleeps both times and has not run since slept all along, also at the
 /// moment between the two looks, and that is the same moment for all of them. Whoever waits for a time looks at the clock now and then, which
 /// is no work: it says which wait it is in, and it is the same one as long as nothing came. Whoever waits for midair does not wait for the world.
-pub fn quiet(root: u32, w: &World) -> bool { still(root, w) == Some(0) }
+pub fn quiet(root: u32, w: &World) -> bool { still(root, w, &HashSet::new()) == Some(0) }
 /// Somebody who was ended in the middle of a question waits for no answer, but still counts.
-pub fn nobody_asks(root: u32, w: &World) -> bool { still(root, w).is_some_and(|n| n > 0) }
+pub fn nobody_asks(root: u32, w: &World) -> bool { still(root, w, &HashSet::new()).is_some_and(|n| n > 0) }
 /// If everything waits: how many of them for midair.
-#[cfg(target_os = "linux")] fn still(root: u32, w: &World) -> Option<u32> {
+#[cfg(target_os = "linux")] fn still(root: u32, w: &World, but: &HashSet<u32>) -> Option<u32> {
     let waits = || -> std::collections::HashMap<u32, u64> { w.waits.iter().enumerate().filter(|(_, w)| w.end.load(SeqCst) != 0).map(|(i, w)| (w.who.load(SeqCst), (i as u64) << 32 | w.nth.load(SeqCst) as u64)).collect() };
     let look = || { let mut l = vec![]; let known = waits(); for p in tree(root) { let Ok(d) = std::fs::read_dir(format!("/proc/{p}/task")) else { continue }; for t in d.flatten() {
-        let Some(n) = t.file_name().to_str().and_then(|n| n.parse().ok()) else { continue }; let wait = known.get(&n); let mut tries = 0; let state = loop { let Ok(s) = std::fs::read_to_string(t.path().join("stat")) else { return None }; let state = *s.as_bytes().get(s.rfind(')')? + 2)?; if !matches!(state, b'R' | b'D') { break state; } tries += 1; if wait.is_none() || tries > 9 { return None; } std::thread::yield_now(); };
+        let Some(n) = t.file_name().to_str().and_then(|n| n.parse().ok()) else { continue }; if but.contains(&n) { continue; } let wait = known.get(&n); let mut tries = 0; let state = loop { let Ok(s) = std::fs::read_to_string(t.path().join("stat")) else { return None }; let state = *s.as_bytes().get(s.rfind(')')? + 2)?; if !matches!(state, b'R' | b'D') { break state; } tries += 1; if wait.is_none() || tries > 9 { return None; } std::thread::yield_now(); };
         if matches!(state, b'Z' | b'X') { continue; } l.push(match wait { Some(k) => (n, true, *k), None => (n, false, runs(&t.path())?) }); } } Some(l) };
     let a = look()?; let asked = w.asking.load(SeqCst); if crate::raw::unheard(w) { return None; } let b = look()?; let last = waits(); (a == b && a.iter().all(|x| !x.1 || last.get(&x.0) == Some(&x.2))).then_some(asked)
 }
+/// What the threads of a life had read and written when they were last found to do so, and when that was.
+#[derive(Default)] pub struct Hands(HashMap<u32, (u64, usize)>);
+/// Whether everybody waits who has to do with anybody else. Who goes on may only work something out for itself, and has not dealt with anything since
+/// before the last thing came in: a compiler or a cleaner in the background. The one in front did not wait for those either.
+#[cfg(target_os = "linux")] pub fn nearly(root: u32, w: &World, known: &mut Hands, now: usize) -> bool {
+    if crate::raw::serves(w) { return false; } let mut but = HashSet::new(); for p in tree(root) { let Ok(d) = std::fs::read_dir(format!("/proc/{p}/task")) else { continue }; for t in d.flatten() {
+        let Some(n) = t.file_name().to_str().and_then(|n| n.parse().ok()) else { continue }; let Ok(s) = std::fs::read_to_string(t.path().join("stat")) else { return false }; let runs = s.rfind(')').and_then(|i| s.as_bytes().get(i + 2)).is_none_or(|c| matches!(c, b'R' | b'D')); if !runs && known.0.contains_key(&n) { continue; }
+        let Some(io) = std::fs::read_to_string(t.path().join("io")).ok().and_then(|s| { let mut l = s.lines().filter(|l| l.starts_with("sysc")).filter_map(|l| l.split(' ').nth(1)?.parse::<u64>().ok()); Some(l.next()? + l.next()?) }) else { return false };
+        let k = known.0.entry(n).or_insert((io, now)); if k.0 != io { *k = (io, now); } if !runs { continue; } if k.1 == now || w.handed(n) { return false; } but.insert(n);
+    } }
+    !but.is_empty() && still(root, w, &but) == Some(0)
+}
+#[cfg(not(target_os = "linux"))] pub fn nearly(_: u32, _: &World, _: &mut Hands, _: usize) -> bool { false }
 /// What keeps a program from coming to rest, for whoever runs it.
 #[cfg(target_os = "linux")] pub fn busy(root: u32, w: &World) -> String { let mut l = vec![]; for p in tree(root) { let Ok(d) = std::fs::read_dir(format!("/proc/{p}/task")) else { continue }; for t in d.flatten() { let get = |n: &str| std::fs::read_to_string(t.path().join(n)).unwrap_or_default().trim().to_string(); let s = get("stat"); let state = s.rfind(')').and_then(|i| s.get(i + 2..i + 3)).unwrap_or("?").to_string(); let n = t.file_name().to_string_lossy().parse().unwrap_or(0); let waits = w.waits.iter().find(|x| x.end.load(SeqCst) != 0 && x.who.load(SeqCst) == n).map(|x| x.end.load(SeqCst)); if state != "S" || waits.is_some() { l.push(format!("{} ({n}) {state}{}", get("comm"), waits.map_or(String::new(), |e| format!(" until {:.3} s from now", (e - now() + w.lag.load(SeqCst)) as f64 / 1e9)))); } } } let k = l.len(); l.truncate(6); format!("{k} of its threads: {}; {} ask midair{}", l.join(", "), w.asking.load(SeqCst), if crate::raw::unheard(w) { ", something is still to be heard" } else { "" }) }
 #[cfg(not(target_os = "linux"))] pub fn busy(_: u32, w: &World) -> String { format!("{} of its threads ask midair", w.asking.load(SeqCst)) }
 /// How many times a thread got a processor.
 #[cfg(target_os = "linux")] fn runs(t: &Path) -> Option<u64> { if let Ok(s) = std::fs::read_to_string(t.join("schedstat")) { return s.split_whitespace().nth(2)?.parse().ok(); } let s = std::fs::read_to_string(t.join("status")).ok()?; Some(s.lines().filter(|l| l.contains("ctxt_switches")).filter_map(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok()).sum()) }
-#[cfg(target_os = "macos")] fn still(root: u32, w: &World) -> Option<u32> { extern "C" { fn proc_pidinfo(p: i32, f: i32, a: u64, b: *mut u8, n: i32) -> i32; } let asked = w.asking.load(SeqCst); tree(root).iter().all(|p| { let mut b = [0u8; 96]; let n = unsafe { proc_pidinfo(*p as i32, 4, 0, b.as_mut_ptr(), 96) }; n < 96 || i32::from_ne_bytes(b[88..92].try_into().unwrap()) == 0 }).then_some(asked) }
+#[cfg(target_os = "macos")] fn still(root: u32, w: &World, _: &HashSet<u32>) -> Option<u32> { extern "C" { fn proc_pidinfo(p: i32, f: i32, a: u64, b: *mut u8, n: i32) -> i32; } let asked = w.asking.load(SeqCst); tree(root).iter().all(|p| { let mut b = [0u8; 96]; let n = unsafe { proc_pidinfo(*p as i32, 4, 0, b.as_mut_ptr(), 96) }; n < 96 || i32::from_ne_bytes(b[88..92].try_into().unwrap()) == 0 }).then_some(asked) }
 
 /// Tells when something happens in a directory: which one it is, what the thing in it is called, and whether the directory itself is gone. Without an
 /// answer anything may have happened.

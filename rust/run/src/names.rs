@@ -24,6 +24,8 @@ impl Names {
         let a = self.answers.entry((conn, nth)).or_default(); let mut from = a.read.min(b.len()); a.read = b.len(); if from > 0 && from < b.len() { while from > 0 && part(b[from]) && part(b[from - 1]) { from -= 1; } }
         words(b, from, |i, j| { let w = &b[i..j]; if !may(w) || !text(i.checked_sub(1).map(|i| &b[i])) || !text(b.get(j)) { return; } for c in w { a.all = (a.all ^ *c as u64).wrapping_mul(0x100000001b3); } a.all = a.all.rotate_left(7) ^ 1; seen(w); if self.known.contains(w) || given.contains(w) { return; } self.known.insert(w.into()); a.new.push(Place { name: w.into(), before: b[i.saturating_sub(48)..i].into(), after: b[j..(j + 16).min(b.len())].into() }); });
     }
+    /// How long an answer was.
+    pub fn long(&self, conn: u64, nth: u32) -> usize { self.answers.get(&(conn, nth)).map_or(0, |a| a.read) }
     /// What came in, as far as it is not made up by the program itself.
     pub fn came(&self, b: &[u8], given: &mut HashSet<Box<[u8]>>) { words(b, 0, |i, j| { let w = &b[i..j]; if may(w) && !self.known.contains(w) && !given.contains(w) { given.insert(w.into()); } }); }
     /// How the names of an old answer are called in the new one.
