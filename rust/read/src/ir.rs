@@ -12,12 +12,12 @@ pub enum Ty { Void, Int(u32), Half, Brain, F32, F64, X80, F128, Pair, Ptr, Arr(u
 
 /// How the processor that a program was compiled for lays out its data, as LLVM writes it down (`target datalayout`).
 #[derive(Clone, Debug)]
-pub struct Layout { ptr: (u64, u64), ints: Vec<(u32, u64)>, floats: Vec<(u32, u64)>, vecs: Vec<(u32, u64)>, all: u64 }
+pub struct Layout { /** Bits of a pointer, and what it starts at a multiple of. Not every pointer fills its bytes. */ ptr: (u32, u64), ints: Vec<(u32, u64)>, floats: Vec<(u32, u64)>, vecs: Vec<(u32, u64)>, all: u64 }
 impl Layout {
     pub fn new(s: &str) -> Layout {
-        let mut l = Layout { ptr: (8, 8), ints: vec![(1, 1), (8, 1), (16, 2), (32, 4), (64, 4)], floats: vec![(16, 2), (32, 4), (64, 8), (128, 16)], vecs: vec![(64, 8), (128, 16)], all: 1 };
+        let mut l = Layout { ptr: (64, 8), ints: vec![(1, 1), (8, 1), (16, 2), (32, 4), (64, 4)], floats: vec![(16, 2), (32, 4), (64, 8), (128, 16)], vecs: vec![(64, 8), (128, 16)], all: 1 };
         for x in s.split('-') { let f: Vec<&str> = x.split(':').collect(); let n = |i: usize| f.get(i).and_then(|x| x.parse::<u64>().ok()); let Some(k) = f[0].chars().next() else { continue }; let bits = f[0][1..].parse::<u32>().ok();
-            match k { 'p' if bits.unwrap_or(0) == 0 => if let (Some(a), Some(b)) = (n(1), n(2)) { l.ptr = (a / 8, b / 8) }, 'a' => if let Some(a) = n(1) { l.all = (a / 8).max(1) },
+            match k { 'p' if bits.unwrap_or(0) == 0 => if let (Some(a), Some(b)) = (n(1), n(2)) { l.ptr = (a as u32, (b / 8).max(1)) }, 'a' => if let Some(a) = n(1) { l.all = (a / 8).max(1) },
                 'i' | 'f' | 'v' => if let (Some(b), Some(a)) = (bits, n(1)) { let v = match k { 'i' => &mut l.ints, 'f' => &mut l.floats, _ => &mut l.vecs }; v.retain(|x| x.0 != b); v.push((b, (a / 8).max(1))); v.sort(); }, _ => {} } } l
     }
     fn of(l: &[(u32, u64)], n: u32) -> Option<u64> { l.iter().find(|x| x.0 == n).map(|x| x.1) }
@@ -34,7 +34,7 @@ fn layout() -> &'static Layout { let p = LAYOUT.load(std::sync::atomic::Ordering
 pub fn lay(s: &str) { LAYOUT.store(Box::leak(Box::new(Layout::new(s))), std::sync::atomic::Ordering::Release); BUILT.with(|b| b.borrow_mut().clear()); }
 pub type T = Ty;
 impl Ty {
-    pub fn bits(&self) -> u32 { match self { T::Int(n) => *n, T::Half | T::Brain => 16, T::F32 => 32, T::F64 => 64, T::Ptr => layout().ptr.0 as u32 * 8, T::X80 => 80, T::F128 | T::Pair => 128, T::Other(_, n) => *n, _ => 0 } }
+    pub fn bits(&self) -> u32 { match self { T::Int(n) => *n, T::Half | T::Brain => 16, T::F32 => 32, T::F64 => 64, T::Ptr => layout().ptr.0, T::X80 => 80, T::F128 | T::Pair => 128, T::Other(_, n) => *n, _ => 0 } }
     pub fn float(&self) -> bool { matches!(self, T::Half | T::Brain | T::Pair | T::F32 | T::F64 | T::X80 | T::F128) }
     /// Many values of one kind side by side, as opposed to one value.
     pub fn parts(&self) -> Option<usize> { match self { T::Arr(n, _) => Some(*n as usize), T::Vec(n, _) => Some(*n as usize), T::Struct(f, _) => Some(f.len()), _ => None } }
