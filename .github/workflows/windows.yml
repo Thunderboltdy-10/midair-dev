@@ -23,4 +23,4 @@ jobs:
       - run: node test/again/run.js
         env: { PATIENCE: 20000 }
       - if: always()
-        run: foreach ($t in "calls", "files", "number", "itself", "through") { "== $t"; node test/again/$t/run.js; if ($LASTEXITCODE -ne 0) { $bad = 1 } }; "== late"; node test/again/late.js; if ($LASTEXITCODE -ne 0) { $bad = 1 }; exit [int]$bad
+        run: foreach ($t in "calls", "files", "number", "itself", "through") { "== $t"; node test/again/$t/run.js; if ($LASTEXITCODE -ne 0) { $bad = 1 } }; foreach ($t in "late", "doors") { "== $t"; node test/again/$t.js; if ($LASTEXITCODE -ne 0) { $bad = 1 } }; exit [int]$bad

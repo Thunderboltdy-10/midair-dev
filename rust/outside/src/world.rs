@@ -58,8 +58,8 @@ pub const PAGES: usize = 1 << 20;
 #[derive(Clone, Copy)] pub struct Books { pub own: *const Book, pub old: *const Book } unsafe impl Send for Books {} unsafe impl Sync for Books {}
 pub const CLOCK: u32 = u32::MAX; pub const STEADY: u32 = u32::MAX - 1;
 /// What the time that only ever goes on was last, for any thread of this process: whoever asks next never gets less.
-static STEADY_AT: AtomicI64 = AtomicI64::new(0);
-fn never_back(n: i64) -> i64 { n.max(STEADY_AT.fetch_max(n, SeqCst)) } pub const OFTEN: u64 = 32;
+#[allow(dead_code)] static STEADY_AT: AtomicI64 = AtomicI64::new(0);
+#[allow(dead_code)] fn never_back(n: i64) -> i64 { n.max(STEADY_AT.fetch_max(n, SeqCst)) } pub const OFTEN: u64 = 32;
 impl Books {
     fn put(&self, kind: u32, turn: u64, who: u64, me: u64, nth: u64, a: u64, b: u64) { if self.own.is_null() { return; } let o = unsafe { &*self.own }; if o.count.load(Relaxed) >= PAGES as u64 { return; } let i = o.count.fetch_add(1, SeqCst) as usize; if i >= PAGES { return; } let e = o.list[i].get(); unsafe { (*e).kind = kind; (*e).turn = turn; (*e).who = who; (*e).me = me; (*e).nth = nth; (*e).a = a; (*e).b = b; (*e).ready.store(1, Release); } }
     /// What fits best of what nobody has taken yet: the smaller the rank, the better.

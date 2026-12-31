@@ -15,5 +15,5 @@ jobs:
           Set-ExecutionPolicy RemoteSigned -Scope CurrentUser -Force; irm get.scoop.sh -OutFile s.ps1; ./s.ps1 -RunAsAdmin | Out-Null; foreach ($p in "racket") { "$HOME\scoop\shims\scoop install $p"; & "$HOME\scoop\shims\scoop.cmd" install $p | Select-Object -Last 1; "$HOME\scoop\apps\$p\current\bin", "$HOME\scoop\apps\$p\current" | ForEach-Object { if (Test-Path $_) { $_ >> $env:GITHUB_PATH } } }
       - run: |
           $v = 1
-          cd test/again; node windows/ask.mjs racket more/shop.rkt
+          cd test/again; node doors.js; node run.js racket
         env: { PATIENCE: 20000, MIDAIR_VERBOSE: 1, MIDAIR_LOUD: 1 }
