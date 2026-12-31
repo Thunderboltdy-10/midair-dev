@@ -84,7 +84,8 @@ static FIRST: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
 static ME: std::sync::OnceLock<Midair> = std::sync::OnceLock::new();
 fn me() -> &'static Midair { ME.get().unwrap() }
 fn hub() -> MutexGuard<'static, Hub> { me().hub.lock().unwrap_or_else(|e| e.into_inner()) }
-fn say(s: &str) { eprintln!("\x1b[2mmidair: {s}\x1b[0m"); }
+/// Whether anybody still reads it is no concern of the program.
+fn say(s: &str) { let _ = writeln!(std::io::stderr(), "\x1b[2mmidair: {s}\x1b[0m"); }
 
 /// Starts the program: the first time for all to see, and later out of sight.
 fn begin(hidden: bool) -> std::io::Result<u32> {
@@ -95,7 +96,9 @@ fn begin(hidden: bool) -> std::io::Result<u32> {
 }
 /// What a life prints. Only the one in front is heard; of the other ones, the last of it is kept in case something goes wrong.
 /// Whoever has the hub and finds nothing left there knows that all of it was heard, and for whom.
-fn hear(id: u32, mut from: impl Read + sys::Pipe, err: bool) { let mut b = vec![0u8; 1 << 16]; loop { let (r, mut h) = sys::hear_pipe(&mut from, &mut b); let Ok(n) = r else { break }; if n == 0 { break; } let front = h.front == id; if !front { if std::env::var_os("MIDAIR_HIDDEN").is_some() { eprint!("hidden: {}", String::from_utf8_lossy(&b[..n])); } if let Some(l) = h.lives.get_mut(&id) { l.said.extend_from_slice(&b[..n]); let k = l.said.len().saturating_sub(1 << 14); l.said.drain(..k); } continue; } drop(h); if err { let _ = std::io::stderr().write_all(&b[..n]); } else { let mut o = std::io::stdout(); let _ = o.write_all(&b[..n]); let _ = o.flush(); } } }
+fn hear(id: u32, mut from: impl Read + sys::Pipe, err: bool) { let mut b = vec![0u8; 1 << 16]; loop { let (r, mut h) = sys::hear_pipe(&mut from, &mut b); let Ok(n) = r else { break }; if n == 0 { break; } let front = h.front == id; if !front { if std::env::var_os("MIDAIR_HIDDEN").is_some() { let _ = write!(std::io::stderr(), "hidden: {}", String::from_utf8_lossy(&b[..n])); } if let Some(l) = h.lives.get_mut(&id) { l.said.extend_from_slice(&b[..n]); let k = l.said.len().saturating_sub(1 << 14); l.said.drain(..k); } continue; } drop(h); let r = if err { std::io::stderr().write_all(&b[..n]) } else { let mut o = std::io::stdout(); o.write_all(&b[..n]).and_then(|_| o.flush()) };
+    // Nobody reads it any more. The program is to find that out just as it would without midair.
+    if r.is_err() { if let Some(l) = hub().lives.get_mut(&id) { l.prints[err as usize] = sys::Left::gone(); } break; } } }
 fn watch_over(id: u32, mut child: Child, a: std::thread::JoinHandle<()>, b: std::thread::JoinHandle<()>) {
     sys::ended(&child); sys::guarded(child.id(), false); let code = child.wait().map_or(1, sys::code); let pid = child.id();
     // Others that it started may live on, and still have something to say. Who wants the program to end means them too.

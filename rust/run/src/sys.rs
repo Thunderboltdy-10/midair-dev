@@ -248,6 +248,6 @@ pub fn ends(s: i32) -> bool { matches!(s, SIGINT | SIGTERM | SIGHUP | SIGQUIT) }
 /// What a program prints goes through one of these. `Left` tells how much of it has not been heard yet.
 pub trait Pipe: AsRawFd {} impl<T: AsRawFd> Pipe for T {}
 pub struct Left(Option<std::os::fd::OwnedFd>);
-impl Left { pub fn new(p: &impl Pipe) -> Left { let f = unsafe { fcntl(p.as_raw_fd(), F_DUPFD_CLOEXEC, 0) }; Left((f >= 0).then(|| unsafe { std::os::fd::OwnedFd::from_raw_fd(f) })) } pub fn none(&self) -> bool { let mut n = 0 as c_int; self.0.as_ref().is_none_or(|f| unsafe { ioctl(f.as_raw_fd(), FIONREAD as _, &mut n) } != 0 || n == 0) } }
+impl Left { pub fn gone() -> Left { Left(None) } pub fn new(p: &impl Pipe) -> Left { let f = unsafe { fcntl(p.as_raw_fd(), F_DUPFD_CLOEXEC, 0) }; Left((f >= 0).then(|| unsafe { std::os::fd::OwnedFd::from_raw_fd(f) })) } pub fn none(&self) -> bool { let mut n = 0 as c_int; self.0.as_ref().is_none_or(|f| unsafe { ioctl(f.as_raw_fd(), FIONREAD as _, &mut n) } != 0 || n == 0) } }
 /// Waits until there is something, and only then takes the hub and what there is: nobody has the hub while something is heard but not dealt with.
 pub fn hear_pipe<R: io::Read + Pipe>(p: &mut R, b: &mut [u8]) -> (io::Result<usize>, std::sync::MutexGuard<'static, crate::Hub>) { let mut f = pollfd { fd: p.as_raw_fd(), events: POLLIN, revents: 0 }; while unsafe { poll(&mut f, 1, -1) } <= 0 {} let h = crate::hub(); (p.read(b), h) }
