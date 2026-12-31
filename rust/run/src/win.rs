@@ -20,7 +20,7 @@ include!("../../outside/src/inject.rs"); include!("address.rs"); #[allow(dead_co
 }
 #[link(name = "bcryptprimitives", kind = "raw-dylib")] extern "system" { fn ProcessPrng(p: *mut u8, n: usize) -> i32; }
 #[link(name = "ntdll", kind = "raw-dylib")] extern "system" { fn NtResumeProcess(p: H) -> i32; fn NtQuerySystemInformation(c: u32, b: *mut c_void, n: u32, r: *mut u32) -> i32; fn NtSetTimerResolution(n: u32, on: u8, was: *mut u32) -> i32; }
-#[link(name = "ws2_32")] extern "system" { fn WSASocketW(f: i32, t: i32, p: i32, i: H, g: u32, o: u32) -> usize; fn bind(s: usize, a: *const u8, n: i32) -> i32; fn listen(s: usize, n: i32) -> i32; fn connect(s: usize, a: *const u8, n: i32) -> i32; fn setsockopt(s: usize, l: i32, o: i32, v: *const u8, n: i32) -> i32; fn select(n: i32, r: *mut c_void, w: *mut c_void, e: *mut c_void, t: *const [i32; 2]) -> i32; fn recv(s: usize, b: *mut u8, n: i32, f: i32) -> i32; }
+#[link(name = "ws2_32")] extern "system" { fn WSASocketW(f: i32, t: i32, p: i32, i: H, g: u32, o: u32) -> usize; fn WSAIoctl(s: usize, k: u32, i: *const c_void, n: u32, o: *mut c_void, m: u32, got: *mut u32, w: *mut c_void, f: *mut c_void) -> i32; fn bind(s: usize, a: *const u8, n: i32) -> i32; fn listen(s: usize, n: i32) -> i32; fn connect(s: usize, a: *const u8, n: i32) -> i32; fn setsockopt(s: usize, l: i32, o: i32, v: *const u8, n: i32) -> i32; fn select(n: i32, r: *mut c_void, w: *mut c_void, e: *mut c_void, t: *const [i32; 2]) -> i32; fn recv(s: usize, b: *mut u8, n: i32, f: i32) -> i32; }
 
 pub const REFUSED: i32 = 10061; pub const DENIED: i32 = 10013; pub const IN_USE: i32 = 10048; pub const OUTSIDE: &str = "midair_outside.dll";
 pub fn now() -> i64 { let mut t = 0; unsafe { GetSystemTimePreciseAsFileTime(&mut t) }; (t - 116_444_736_000_000_000) * 100 }
@@ -56,9 +56,17 @@ pub fn begin(c: &mut Command, outside: &Path, dir: &Path) -> io::Result<Child> {
         if ok != 0 && looked_at(n[0] as H) { TerminateProcess(n[0] as H, 0); CloseHandle(n[0] as H); CloseHandle(n[1] as H); ok = make(&mut n); } let wrong = io::Error::last_os_error(); for h in theirs { CloseHandle(h); } if ok == 0 { for h in [i[1], o[0], r[0]] { CloseHandle(h); } return Err(wrong); }
         let (h, id) = (n[0] as H, n[2] as u32); CloseHandle(n[1] as H); let own = |h: H| OwnedHandle::from_raw_handle(h); let j = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null()); let mut k = [0u64; 18]; k[2] = 0x2000; SetInformationJobObject(j, 9, k.as_ptr() as _, 144); AssignProcessToJobObject(j, h); JOBS.lock().unwrap().push((id, j as usize)); if !inject(h, &wide(outside.as_os_str()), secret_of(&crate::me().seed)) { crate::say("midair cannot get into this program"); } loosen(&p, dir); NtResumeProcess(h);
         Ok(Child { stdin: Some(own(i[1]).into()), stdout: Some(own(o[0]).into()), stderr: Some(own(r[0]).into()), process: own(h), id }) } }
-/// Nobody may write to a program that runs, so a new version of it could not be put in its place. But it may be given another name: it goes out of the way, and
-/// a copy takes its place.
-fn loosen(p: &Path, dir: &Path) { let p = path(p.into()); if !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) || !std::env::current_dir().is_ok_and(|d| p.starts_with(path(d))) || !same_disk(&p, dir) { return; } let to = dir.join("program.exe"); if std::fs::rename(&p, &to).is_ok() && std::fs::copy(&to, &p).is_err() { let _ = std::fs::rename(&to, &p); } }
+/// Nobody may write to a program that runs, or to a part of one, so a new version of it could not be put in its place. But it may be given another name: it goes
+/// out of the way, and a copy takes its place.
+fn loosen(p: &Path, dir: &Path) { static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0); let p = path(p.into()); if !std::env::current_dir().is_ok_and(|d| p.starts_with(path(d))) || !same_disk(&p, dir) || p.starts_with(dir) { return; } let mut b = [0u8; 2]; if std::fs::File::open(&p).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut b)).is_err() || &b != b"MZ" { return; }
+    let n = N.fetch_add(1, SeqCst); let (to, copy) = (dir.join(format!("loose-{n}")), dir.join(format!("copy-{n}"))); LOOSE.lock().unwrap().push((path(dir.into()).join(format!("loose-{n}")), p.clone())); if std::fs::copy(&p, &copy).is_ok() && std::fs::rename(&p, &to).is_ok() && std::fs::rename(&copy, &p).is_err() { let _ = std::fs::rename(&to, &p); } }
+static LOOSE: std::sync::Mutex<Vec<(PathBuf, PathBuf)>> = std::sync::Mutex::new(vec![]);
+/// A part of the program has just been taken into memory.
+pub fn mapped(p: &str, dir: &Path) { loosen(Path::new(p), dir); }
+/// What something that went out of the way is called.
+pub fn loose(p: &Path) -> Option<PathBuf> { LOOSE.lock().unwrap().iter().find(|l| l.0 == p).map(|l| l.1.clone()) }
+/// Whether something is still on its way to the other side.
+pub fn underway(s: &TcpStream) -> bool { let (mut i, mut n) = ([0u64; 32], 0u32); let v = 0u32; let r = unsafe { WSAIoctl(s.as_raw_socket() as usize, 0xd800_0027, &v as *const _ as _, 4, i.as_mut_ptr() as _, 256, &mut n, std::ptr::null_mut(), std::ptr::null_mut()) }; r == 0 && n >= 32 && i[3] >> 32 != 0 }
 pub fn code(s: ExitStatus) -> i32 { s.code().unwrap_or(1) }
 pub fn over() -> u32 { unsafe { GetCurrentProcessId() } }
 pub fn same_disk(a: &Path, b: &Path) -> bool { let d = |p: &Path| { let mut b = [0u16; 300]; let p = std::path::absolute(p).ok()?; (unsafe { GetVolumePathNameW(wide(p.as_os_str()).as_ptr(), b.as_mut_ptr(), 300) } != 0).then_some(b) }; d(a).is_some() && d(a) == d(b) }
