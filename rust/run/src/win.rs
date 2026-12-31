@@ -17,7 +17,7 @@ include!("../../outside/src/inject.rs"); include!("address.rs");
     fn CreateJobObjectW(a: H, n: *const u16) -> H; fn AssignProcessToJobObject(j: H, p: H) -> i32; fn SetInformationJobObject(j: H, c: u32, i: *const c_void, n: u32) -> i32; fn QueryInformationJobObject(j: H, c: u32, i: H, n: u32, r: *mut u32) -> i32; fn TerminateJobObject(j: H, c: u32) -> i32; fn SetConsoleCtrlHandler(f: extern "system" fn(u32) -> i32, on: i32) -> i32; fn GetCurrentProcessId() -> u32; fn GetVolumePathNameW(p: *const u16, b: *mut u16, n: u32) -> i32;
 }
 #[link(name = "bcryptprimitives", kind = "raw-dylib")] extern "system" { fn ProcessPrng(p: *mut u8, n: usize) -> i32; }
-#[link(name = "ntdll")] extern "system" { fn NtResumeProcess(p: H) -> i32; fn NtQuerySystemInformation(c: u32, b: *mut c_void, n: u32, r: *mut u32) -> i32; fn NtSetTimerResolution(n: u32, on: u8, was: *mut u32) -> i32; }
+#[link(name = "ntdll", kind = "raw-dylib")] extern "system" { fn NtResumeProcess(p: H) -> i32; fn NtQuerySystemInformation(c: u32, b: *mut c_void, n: u32, r: *mut u32) -> i32; fn NtSetTimerResolution(n: u32, on: u8, was: *mut u32) -> i32; }
 #[link(name = "ws2_32")] extern "system" { fn WSASocketW(f: i32, t: i32, p: i32, i: H, g: u32, o: u32) -> usize; fn bind(s: usize, a: *const u8, n: i32) -> i32; fn listen(s: usize, n: i32) -> i32; fn connect(s: usize, a: *const u8, n: i32) -> i32; fn setsockopt(s: usize, l: i32, o: i32, v: *const u8, n: i32) -> i32; fn select(n: i32, r: *mut c_void, w: *mut c_void, e: *mut c_void, t: *const [i32; 2]) -> i32; fn recv(s: usize, b: *mut u8, n: i32, f: i32) -> i32; }
 
 pub const REFUSED: i32 = 10061; pub const DENIED: i32 = 10013; pub const IN_USE: i32 = 10048; pub const OUTSIDE: &str = "midair_outside.dll";
@@ -80,7 +80,7 @@ pub fn guard(_: &Path) {}
 pub fn guarded(_: u32, _: bool) {}
 pub fn ended(_: &Child) {}
 pub fn clear(dir: &Path) { for d in String::from_utf8_lossy(&std::fs::read(dir.join("elsewhere")).unwrap_or_default()).split('\n').filter(|d| !d.is_empty()) { if Path::new(d).file_name().is_some_and(|n| n.to_string_lossy().starts_with(".midair-")) { let _ = std::fs::remove_dir_all(d); } } for _ in 0..50 { if std::fs::remove_dir_all(dir).is_ok() || !dir.exists() { break; } std::thread::sleep(std::time::Duration::from_millis(10)); } }
-pub fn kill_all(root: u32) { if let Some(j) = job(root) { unsafe { TerminateJobObject(j, 137); } } }
+pub fn kill_all(root: u32) { if let Some(j) = job(root) { unsafe { TerminateJobObject(j, 137); } /* What they had open is theirs until they are gone. */ for _ in 0..2000 { if tree(root).is_empty() { break; } std::thread::sleep(std::time::Duration::from_millis(1)); } } }
 /// Whoever sits in front of the program and wants it to end reaches it directly.
 pub fn signal_one(_: u32, _: i32) {} pub fn signal_to(_: u32, _: i32) {}
 pub fn signals(f: fn(i32, bool)) { static F: std::sync::OnceLock<fn(i32, bool)> = std::sync::OnceLock::new(); F.set(f).ok(); extern "system" fn on(k: u32) -> i32 { F.get().unwrap()(if k == 0 { 2 } else { 15 }, true); if k > 1 { std::thread::sleep(std::time::Duration::from_secs(4)); } 1 } unsafe { SetConsoleCtrlHandler(on, 1); } }
