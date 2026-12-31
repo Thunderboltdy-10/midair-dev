@@ -12,6 +12,7 @@ pub const SLOTS: usize = 1024; pub const PORTS: usize = 256;
     /** Who really is at the other end of a connection that comes from this port. */ pub peers: [Cell<Peer>; 65536],
     /** Which paths may be somewhere else for this life: whoever finds nothing here does not have to ask. */ pub marks: [AtomicU64; MARKS],
     /** How often somebody was called who waits for a call, by where the call is waited for within a page: that is the same place for every process. */ pub calls: [AtomicU32; 512],
+    /** The number that the program has as long as it runs, whichever process is in front, and the one of its first process now. */ pub told: AtomicU32, pub main: AtomicU32, /** Who started it. */ pub over: AtomicU32,
     /** Which threads deal with somebody else in ways that the system does not count. */ pub hands: [AtomicU64; 64],
 }
 /// Tells midair where a process keeps what it wants done with a signal.

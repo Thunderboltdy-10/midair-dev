@@ -24,7 +24,7 @@ include!("../../outside/src/world.rs");
 /// Something that came from outside, and when. Often it comes because of something that the program said: whoever got an answer asks the next
 /// thing. So it also says who got an answer since the event before, and when the last piece of it went out.
 struct Event { at: i64, what: What, heard: Vec<u64>, until: i64 }
-#[derive(Clone)] enum What { Open { conn: u64, port: u16, from: Peer }, Data { conn: u64, bytes: Arc<[u8]> }, End { conn: u64 }, Typed { bytes: Arc<[u8]> }, Done }
+#[derive(Clone)] enum What { Open { conn: u64, port: u16, from: Peer }, Data { conn: u64, bytes: Arc<[u8]> }, End { conn: u64 }, Typed { bytes: Arc<[u8]> }, Done, /** A signal, and whether all of the program got it, as from a terminal, or only its first process. */ Signal { s: i32, all: bool } }
 
 /// One run of the program, from its start on.
 struct Life { id: u32, dir: PathBuf, world: sys::Shared, pid: u32, stdin: Option<Arc<std::process::ChildStdin>>, ended: Option<i32>, /** What it asked for, what it has, whether somebody listens there. */ ports: Vec<Port>, whos: HashMap<u64, u64>, /** Where the files are that it wrote out of sight, and whether it really wrote them. */ apart: HashMap<PathBuf, (PathBuf, bool)>, auto: usize, links: HashMap<u64, Link>, /** How many calls it made to each place, how many events it got, and whether anybody came to it yet. */ calls: HashMap<String, usize>, at: usize, met: bool, said: Vec<u8>, /** The names that it made up, what became of the old one's names, and what came in with other names than in the log. */ names: Names, turn: Turn, gave: HashMap<usize, Arc<[u8]>> }
@@ -66,7 +66,7 @@ fn say(s: &str) { eprintln!("\x1b[2mmidair: {s}\x1b[0m"); }
 
 /// Starts the program: the first time for all to see, and later out of sight.
 fn begin(hidden: bool) -> std::io::Result<u32> {
-    static N: AtomicU32 = AtomicU32::new(1); let m = me(); let id = N.fetch_add(1, SeqCst); let dir = m.dir.join(format!("{id:08}")); std::fs::create_dir(&dir)?; let old = { let h = hub(); h.lives.get(&h.front).filter(|_| hidden).map(|l| l.dir.clone()) }; let world = sys::world(&dir, old.as_deref())?; world.seed.put(m.seed); world.salt.store(if std::env::var_os("MIDAIR_CHANCE").is_some() { 0 } else { id as u64 }, SeqCst); if hidden { world.lag.store(sys::now() - m.began, SeqCst); world.again.store(1, SeqCst); for p in hub().before.keys() { world.mark(path_bytes(p)); } }
+    static N: AtomicU32 = AtomicU32::new(1); let m = me(); let id = N.fetch_add(1, SeqCst); let dir = m.dir.join(format!("{id:08}")); std::fs::create_dir(&dir)?; let old = { let h = hub(); h.lives.get(&h.front).filter(|_| hidden).map(|l| l.dir.clone()) }; let world = sys::world(&dir, old.as_deref())?; world.seed.put(m.seed); world.told.store(std::process::id(), SeqCst); world.over.store(std::os::unix::process::parent_id(), SeqCst); world.salt.store(if std::env::var_os("MIDAIR_CHANCE").is_some() { 0 } else { id as u64 }, SeqCst); if hidden { world.lag.store(sys::now() - m.began, SeqCst); world.again.store(1, SeqCst); for p in hub().before.keys() { world.mark(path_bytes(p)); } }
     let mut c = Command::new(&m.args[0]); c.args(&m.args[1..]).env("MIDAIR_LIFE", &dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()); let mut h = hub(); let mut child = sys::begin(&mut c, &m.outside)?; sys::guarded(child.id(), true);
     let (o, e, i) = (child.stdout.take().unwrap(), child.stderr.take().unwrap(), child.stdin.take().unwrap()); if !hidden { h.front = id; } journal::begin(id); h.lives.insert(id, Life { id, dir, world, pid: child.id(), stdin: Some(Arc::new(i)), ended: None, ports: vec![], whos: HashMap::new(), apart: HashMap::new(), auto: 0, links: HashMap::new(), calls: HashMap::new(), at: 0, met: !hidden, said: vec![], names: Names::default(), turn: Turn::new(), gave: HashMap::new() }); drop(h);
     let a = std::thread::spawn(move || hear(id, o, false)); let b = std::thread::spawn(move || hear(id, e, true)); std::thread::spawn(move || watch_over(id, child, a, b)); Ok(id)
@@ -84,7 +84,7 @@ fn life_dir(id: u32) -> PathBuf { me().dir.join(format!("{id:08}")) }
 /// Answers what processes ask, over a socket next to their directories.
 fn answer(s: std::os::unix::net::UnixStream) { let Some((line, extra)) = sys::hear(&s) else { return }; let mut w = line.splitn(3, ' '); let (Some(id), Some(pid), Some(what)) = (w.next().and_then(|x| x.parse().ok()), w.next().and_then(|x| x.parse().ok()), w.next()) else { return };
     #[cfg(target_os = "linux")] match (what, extra) {
-        ("raw", Some(f)) => { let world = hub().lives.get(&id).map(|l| l.world.clone()); if let Some(w) = world { raw::serve(id, w, f, None); let _ = (&s).write_all(b"0\n"); } return; }
+        ("raw", Some(f)) => { let world = hub().lives.get(&id).map(|l| l.world.clone()); if let Some(w) = world { if w.main.load(SeqCst) == 0 && sys::parent(pid) == Some(std::process::id()) { w.main.store(pid, SeqCst); } raw::serve(id, w, f, None); let _ = (&s).write_all(b"0\n"); } return; }
         ("own", Some(f)) => { let world = hub().lives.get(&id).map(|l| l.world.clone()); if let Some(w) = world { raw::serve(id, w, f, Some(pid)); let _ = (&s).write_all(b"0\n"); } return; }
         (w, _) if w.starts_with("real ") => { let f = ears::real(&mut hub(), w[5..].parse().unwrap_or(0)); match f { Some(f) => sys::tell(&s, "1\n", std::os::fd::AsRawFd::as_raw_fd(&f)), None => { let _ = (&s).write_all(b"0\n"); } } return; }
         ("ear", Some(f)) => { let r = ears::open(id, f).is_some(); let _ = (&s).write_all(if r { b"1\n" } else { b"0\n" }); return; } _ => {}
@@ -230,6 +230,8 @@ fn came_in(conn: u64, mut what: What, more: bool) -> bool {
 }
 /// Everything that the one in front has said to somebody until this moment goes on its way.
 fn hear_front(h: &mut Hub, conn: u64) { let id = h.front; let Some(k) = h.lives.get_mut(&id).and_then(|l| l.links.get_mut(&conn)) else { return }; hear_out(id, conn, k); let b = std::mem::take(&mut k.since); if b.is_empty() { return; } if let Some(c) = h.conns.get_mut(&conn) { c.told.add(&b); c.out.extend_from_slice(&b); } if !h.heard.contains(&conn) { h.heard.push(conn); } h.until = sys::now(); bring(h, conn); }
+/// Takes in something that comes from whoever runs the program, and not over a connection.
+fn came_by_itself(mut h: MutexGuard<Hub>, what: What) { let f = h.front; journal::came(&what, &[]); note(&mut h, what.clone()); journal::give(f, &what, &[]); drop(h); give(f, &what, None); }
 /// Gives one life something that came from outside. One that is out of sight may use other names in it: then `how` says what it was and what is changed.
 fn give(id: u32, what: &What, how: Option<(&What, &[Piece])>) -> bool {
     let mut h = hub(); let note = |h: &mut Hub| if let Some((w, how)) = how { if let (What::Data { conn, .. }, Some(l)) = (w, h.lives.get_mut(&id)) { if let Some(k) = l.links.get_mut(conn) { /* What it said to what came before is no answer to this. */ hear_out(id, *conn, k); } } journal::give(id, w, how); }; note(&mut h); let Some(l) = h.lives.get_mut(&id) else { return false }; match what {
@@ -238,6 +240,7 @@ fn give(id: u32, what: &What, how: Option<(&What, &[Piece])>) -> bool {
         What::End { conn } => { let Some(k) = l.links.get(conn) else { return false }; let _ = k.to.shutdown(Shutdown::Write); true }
         What::Typed { bytes } => { let Some(i) = l.stdin.clone() else { return false }; drop(h); (&*i).write_all(bytes).is_ok() }
         What::Done => { l.stdin = None; true }
+        What::Signal { s, all } => { if l.ended.is_none() { if *all { sys::signal_to(l.pid, *s); } else { sys::signal_one(l.pid, *s); } } true }
     }
 }
 fn hang_up(h: &mut Hub, conn: u64) { if let Some(c) = h.conns.get_mut(&conn) { c.ends = true; } bring(h, conn); }
@@ -350,9 +353,9 @@ fn main() {
     let own = std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_path_buf())).unwrap_or_default(); let outside = std::env::var_os("MIDAIR_OUTSIDE").map_or(own.join(if cfg!(target_os = "macos") { "libmidair_outside.dylib" } else { "libmidair_outside.so" }), PathBuf::from); let seed = sys::secret(); let dir = std::env::temp_dir().join(format!("midair-{}-{:02x}{:02x}{:02x}{:02x}", std::process::id(), seed[28], seed[29], seed[30], seed[31]));
     { use std::os::unix::fs::DirBuilderExt; std::fs::DirBuilder::new().mode(0o700).create(&dir).expect("a directory for midair"); let _ = std::os::unix::fs::symlink(std::env::current_exe().unwrap_or_default(), dir.join("midair")); } sys::guard(&dir); let l = std::os::unix::net::UnixListener::bind(dir.join("hub")).expect("a socket for midair"); let mut key = seed; key[28..].copy_from_slice(&seed[..4]); if let Some(c) = std::env::var_os("MIDAIR_CHANCE") { /* The same chance every time, to compare two runs. */ key = [0; 32]; for (i, b) in std::os::unix::ffi::OsStrExt::as_bytes(&*c).iter().enumerate() { key[i % 32] = key[i % 32].wrapping_mul(31) ^ b; } }
     ME.set(Midair { hub: Mutex::new(Hub::default()), news: Condvar::new(), args, dir, outside, seed: key, began: sys::now(), verbose: std::env::var_os("MIDAIR_VERBOSE").is_some(), same: std::env::var_os("MIDAIR_CHANCE").is_some() }).ok(); std::thread::spawn(move || for s in l.incoming().flatten() { std::thread::spawn(move || answer(s)); });
-    sys::signals(|s| { if sys::ends(s) { STOP.store(1, SeqCst); } let h = hub(); if let Some(l) = h.lives.get(&h.front) { if l.ended.is_none() { sys::signal_to(l.pid, s); return; } } drop(h); if sys::ends(s) { finish(128 + s); } });
+    sys::signals(|s, all| { if sys::ends(s) { STOP.store(1, SeqCst); } let h = hub(); if h.lives.get(&h.front).is_some_and(|l| l.ended.is_none()) { came_by_itself(h, What::Signal { s, all }); return; } drop(h); if sys::ends(s) { finish(128 + s); } });
     if let Err(e) = begin(false) { say(&format!("{}: {e}", me().args[0])); let _ = std::fs::remove_dir_all(&me().dir); std::process::exit(127); }
-    std::thread::spawn(|| { let mut b = vec![0u8; 1 << 16]; let mut i = std::io::stdin(); loop { let n = i.read(&mut b).unwrap_or(0); let what = if n == 0 { What::Done } else { What::Typed { bytes: b[..n].into() } }; let mut h = hub(); let f = h.front; journal::came(&what, &[]); note(&mut h, what.clone()); journal::give(f, &what, &[]); drop(h); give(f, &what, None); if n == 0 { return; } } });
+    std::thread::spawn(|| { let mut b = vec![0u8; 1 << 16]; let mut i = std::io::stdin(); loop { let n = i.read(&mut b).unwrap_or(0); let what = if n == 0 { What::Done } else { What::Typed { bytes: b[..n].into() } }; came_by_itself(hub(), what); if n == 0 { return; } } });
     let mut w = Watch::default(); loop {
         w.eyes.rest(Duration::from_millis(20)); let mut l = w.changed(); if l.is_empty() { continue; }
         // More of it may still be on its way.

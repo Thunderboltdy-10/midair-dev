@@ -115,6 +115,8 @@ pub fn guard(dir: &Path) { unsafe {
 pub fn clear(dir: &Path) { for d in std::fs::read(dir.join("elsewhere")).unwrap_or_default().split(|c| *c == b'\n').filter(|d| !d.is_empty()) { let d: &std::ffi::OsStr = std::os::unix::ffi::OsStrExt::from_bytes(d); if Path::new(d).file_name().is_some_and(|n| n.to_string_lossy().starts_with(".midair-")) { let _ = std::fs::remove_dir_all(d); } } let _ = std::fs::remove_dir_all(dir); }
 pub fn guarded(pid: u32, on: bool) { let f = GUARD.load(SeqCst); if f >= 0 { let i = if on { pid as i32 } else { -(pid as i32) }; unsafe { write(f, i.to_ne_bytes().as_ptr() as _, 4); } } }
 pub fn kill_all(root: u32) { let l = tree(root); unsafe { kill(-(root as i32), SIGKILL); for p in l { kill(p as i32, SIGKILL); } } }
+#[cfg(target_os = "linux")] pub fn parent(p: u32) -> Option<u32> { let s = std::fs::read_to_string(format!("/proc/{p}/stat")).ok()?; s[s.rfind(')')? + 2..].split(' ').nth(1)?.parse().ok() }
+pub fn signal_one(root: u32, s: i32) { unsafe { kill(root as i32, s); } }
 pub fn signal_to(root: u32, s: i32) { unsafe { kill(-(root as i32), s); } }
 /// Whether everything in this program waits for the world at one and the same moment. Its threads can only be looked at one after another, and
 /// one may wake another in between. So they are looked at twice: whoever sleeps both times and has not run since slept all along, also at the
@@ -198,7 +200,11 @@ pub fn rest(root: u32, w: &World) -> Option<u32> { still(root, w, &HashSet::new(
 #[cfg(not(target_os = "linux"))] #[derive(Default)] pub struct Eyes;
 #[cfg(not(target_os = "linux"))] impl Eyes { pub fn open(&mut self, _: &Path) -> bool { false } pub fn news(&mut self) -> Option<Vec<(std::path::PathBuf, std::ffi::OsString, bool)>> { Some(vec![]) } pub fn rest(&self, t: std::time::Duration) { std::thread::sleep(t); } }
 
+#[cfg(target_os = "linux")] unsafe fn errno_is(e: i32) { *__errno_location() = e; }
+#[cfg(target_os = "macos")] unsafe fn errno_is(e: i32) { *__error() = e; }
+/// What the system says about a signal that some program sent.
+const SENT: [i32; 2] = if cfg!(target_os = "macos") { [0x10001, 0x10002] } else { [0, -1] };
 /// Hands on what whoever runs midair wants the program to do.
-pub fn signals(f: fn(i32)) { static F: std::sync::OnceLock<fn(i32)> = std::sync::OnceLock::new(); static P: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1); F.set(f).ok(); extern "C" fn on(s: i32) { let b = [s as u8]; unsafe { write(P.load(std::sync::atomic::Ordering::Relaxed), b.as_ptr() as _, 1); } } let mut p = [0; 2]; unsafe { pipe(p.as_mut_ptr()); fcntl(p[0], F_SETFD, FD_CLOEXEC); fcntl(p[1], F_SETFD, FD_CLOEXEC); P.store(p[1], std::sync::atomic::Ordering::Relaxed); for s in [SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGWINCH, SIGUSR1, SIGUSR2] { signal(s, on as *const () as _); } signal(SIGPIPE, SIG_IGN); } std::thread::spawn(move || loop { let mut b = [0u8]; if unsafe { read(p[0], b.as_mut_ptr() as _, 1) } == 1 { F.get().unwrap()(b[0] as i32); } }); }
+pub fn signals(f: fn(i32, bool)) { static F: std::sync::OnceLock<fn(i32, bool)> = std::sync::OnceLock::new(); static P: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1); F.set(f).ok(); extern "C" fn on(s: i32, i: *mut siginfo_t, _: *mut c_void) { let b = [s as u8 | if SENT.contains(&unsafe { (*i).si_code }) { 0 } else { 128 }]; unsafe { let e = std::io::Error::last_os_error().raw_os_error(); write(P.load(std::sync::atomic::Ordering::Relaxed), b.as_ptr() as _, 1); errno_is(e.unwrap_or(0)); } } let mut p = [0; 2]; unsafe { pipe(p.as_mut_ptr()); fcntl(p[0], F_SETFD, FD_CLOEXEC); fcntl(p[1], F_SETFD, FD_CLOEXEC); P.store(p[1], std::sync::atomic::Ordering::Relaxed); for s in [SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGWINCH, SIGUSR1, SIGUSR2, SIGTTIN, SIGTTOU, SIGCONT, SIGALRM, SIGURG, SIGIO] { let mut a: sigaction = std::mem::zeroed(); a.sa_sigaction = on as *const () as _; a.sa_flags = SA_SIGINFO | SA_RESTART; sigaction(s, &a, std::ptr::null_mut()); } signal(SIGPIPE, SIG_IGN); } std::thread::spawn(move || loop { let mut b = [0u8]; if unsafe { read(p[0], b.as_mut_ptr() as _, 1) } == 1 { F.get().unwrap()((b[0] & 127) as i32, b[0] > 127); } }); }
 /// Whether whoever asked for something is only asking to stop.
 pub fn ends(s: i32) -> bool { matches!(s, SIGINT | SIGTERM | SIGHUP | SIGQUIT) }

@@ -15,7 +15,7 @@ pub unsafe fn ready() { extern "C" { fn _dyld_get_image_name(i: u32) -> P8; } #[
     READY.store(true, SeqCst);
 }
 /// The program's own file is one of those that it was made from.
-pub unsafe fn itself() { let mut b = [0u8; 4100]; let n = libc::proc_pidpath(getpid(), b[1..].as_mut_ptr() as _, 4096); if n > 0 { b[0] = b'r'; note(&mut b, n as usize + 1); } }
+pub unsafe fn itself() { let mut b = [0u8; 4100]; let n = libc::proc_pidpath(libc::getpid(), b[1..].as_mut_ptr() as _, 4096); if n > 0 { b[0] = b'r'; note(&mut b, n as usize + 1); } }
 fn system(by: u64) -> bool { for (a, b) in &OWN { let a = a.load(Relaxed); if a == 0 { return false; } if by >= a && by < b.load(Relaxed) { return true; } } false }
 fn ticks(n: i64) -> i64 { (n as i128 * BASE.1.load(Relaxed) as i128 / BASE.0.load(Relaxed) as i128) as i64 }
 fn unticks(n: i64) -> i64 { (n as i128 * BASE.0.load(Relaxed) as i128 / BASE.1.load(Relaxed) as i128) as i64 }
@@ -81,5 +81,6 @@ macro_rules! swap { ($($new:path = $old:path $(, $more:literal)*;)*) => { $(cons
     absolute_ = libc::mach_absolute_time; continuous_ = mach_continuous_time; approximate_ = mach_approximate_time; continuous_approximate_ = mach_continuous_approximate_time; nsec_ = clock_gettime_nsec_np; gettime_ = libc::clock_gettime; timeofday_ = libc::gettimeofday; crate::time = libc::time;
     crate::nanosleep = libc::nanosleep, "nanosleep$NOCANCEL"; crate::usleep = libc::usleep, "usleep$NOCANCEL"; crate::sleep = libc::sleep, "sleep$NOCANCEL"; crate::poll = libc::poll, "poll$NOCANCEL"; crate::select = libc::select; pselect_ = libc::pselect;
     crate::pthread_cond_signal = libc::pthread_cond_signal; crate::pthread_cond_broadcast = libc::pthread_cond_broadcast; crate::pthread_cond_timedwait = libc::pthread_cond_timedwait, "pthread_cond_timedwait$NOCANCEL"; relative = libc::pthread_cond_timedwait_relative_np; kevent_ = libc::kevent; kevent64_ = libc::kevent64; wait_until = mach_wait_until;
+    crate::getpid = libc::getpid; crate::getppid = libc::getppid; crate::getpgrp = libc::getpgrp; crate::getpgid = libc::getpgid; crate::getsid = libc::getsid; crate::setsid = libc::setsid; crate::setpgid = libc::setpgid; crate::kill = libc::kill; crate::killpg = libc::killpg; crate::tcgetpgrp = libc::tcgetpgrp; crate::tcsetpgrp = libc::tcsetpgrp; crate::getpriority = libc::getpriority; crate::setpriority = libc::setpriority;
     crate::door::action = libc::sigaction; crate::door::signal = libc::signal; crate::door::threadmask = libc::pthread_sigmask; crate::door::mask = libc::sigprocmask;
 } }
