@@ -1,5 +1,5 @@
 // Where a program lets people in: two kinds of addresses at one port, and a new version that is there for more or for fewer people than the one before.
-import { spawn } from 'node:child_process'; import fs from 'node:fs'; import http from 'node:http'; import net from 'node:net'; import os from 'node:os'; import path from 'node:path';
+import { away } from './away.js'; import { spawn } from 'node:child_process'; import fs from 'node:fs'; import http from 'node:http'; import net from 'node:net'; import os from 'node:os'; import path from 'node:path';
 const midair = path.join(import.meta.dirname, '../../rust/target/release/midair'), wait = (n) => new Promise((r) => setTimeout(r, n)), dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'doors-'))); let bad = 0;
 const out = Object.values(os.networkInterfaces()).flat().find((a) => a.family === 'IPv4' && !a.internal)?.address, six = Object.values(os.networkInterfaces()).flat().some((a) => a.address === '::1');
 const free = () => new Promise((r) => { const s = net.createServer().listen(0, () => { const { port } = s.address(); s.close(() => r(port)); }); });
@@ -19,4 +19,4 @@ for (const [name, l] of Object.entries(ways)) { const versions = six ? l : l.fil
     console.log(`${name}: ${versions.length} versions let in who they are for, and nobody else`);
   } catch (e) { bad++; console.log(`${name}: ${e.message}\n${said.slice(-1500)}`); } finally { p.kill('SIGKILL'); await wait(300); }
 }
-fs.rmSync(dir, { recursive: true, force: true, maxRetries: 9 }); process.exit(bad ? 1 : 0);
+away(dir); process.exit(bad ? 1 : 0);

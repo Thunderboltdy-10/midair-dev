@@ -26,8 +26,7 @@ jobs:
       - run: node test/again/run.js
         env: { PATIENCE: 20000 }
       - if: always()
-        run: foreach ($t in "calls", "files", "number", "itself", "through") { "== $t"; node test/again/$t/run.js; if ($LASTEXITCODE -ne 0) { $bad = 1 } }; foreach ($t in "late", "doors") { "== $t"; node test/again/$t.js; if ($LASTEXITCODE -ne 0) { $bad = 1 } }; exit [int]$bad
-        env: { MIDAIR_VERBOSE: 1, MIDAIR_LOUD: 1 }
+        run: foreach ($t in "calls", "files", "number", "itself", "through") { "== $t"; $env:MIDAIR_LOUD = $(if ($t -eq "number") { "1" } else { $null }); node test/again/$t/run.js; if ($LASTEXITCODE -ne 0) { $bad = 1 } }; foreach ($t in "late", "doors") { "== $t"; node test/again/$t.js; if ($LASTEXITCODE -ne 0) { $bad = 1 } }; exit [int]$bad
       # Nothing that midair started may still be there.
       - if: always()
         run: Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match "Temp\\(again|till|files|number|itself|through|late|doors)-|midair" } | ForEach-Object { "$($_.ProcessId) by $($_.ParentProcessId) since $($_.CreationDate) $($_.CommandLine)" }

@@ -1,0 +1,19 @@
+name: try
+on: { push: { branches: [main], paths: [".github/workflows/try.yml"] } }
+concurrency: { group: try, cancel-in-progress: true }
+permissions: { contents: read }
+jobs:
+  mac:
+    strategy: { fail-fast: false, matrix: { os: [macos-15-intel, macos-latest] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: sh rust/mac.sh
+      - run: |
+          v=1; which python3; python3 -V
+          node test/again/number/run.js python 2>&1 | tail -60
+          for i in $(seq 1 25); do node test/again/itself/run.js python > o.txt 2>&1 && echo ok $i || { cut -c1-300 o.txt; break; }; done
+        env: { MIDAIR_VERBOSE: 1, MIDAIR_LOUD: 1 }

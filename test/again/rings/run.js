@@ -1,7 +1,7 @@
 // Timers that belong to the system, and not to whoever waits: files that can be read when it is time, and the alarm. A new version lives through all of
 // them again in much less time, and one that runs while the version changes rings when it would have.
 //   node test/again/rings/run.js
-import { execSync, spawn } from 'node:child_process'; import { cpSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { join } from 'node:path'; import http from 'node:http'; import net from 'node:net';
+import { away } from '../away.js'; import { execSync, spawn } from 'node:child_process'; import { cpSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { join } from 'node:path'; import http from 'node:http'; import net from 'node:net';
 const here = import.meta.dirname, midair = process.env.MIDAIR ?? join(here, '../../../rust/target/release/midair'), wait = (ms) => new Promise((ok) => setTimeout(ok, ms)), free = () => new Promise((ok) => { const s = net.createServer().listen(0, () => { const { port } = s.address(); s.close(() => ok(port)); }); }), linux = process.platform === 'linux';
 const ways = { c: 'cc -O1 -w -o app.new app.c', ...(linux ? { alone: 'cc -O1 -w -static -o app.new app.c' } : {}) }; let bad = 0;
 for (const [name, build] of Object.entries(ways)) {
@@ -17,5 +17,5 @@ for (const [name, build] of Object.entries(ways)) {
       const r = await long, all = Date.now() - start; check(r, `N${k}`, 1500); if (took > 1400 || Math.abs(all - 1500) > 100) throw new Error(`the answer came after ${all} ms, not 1500, and the new version after ${took}`); await both(`N${k}`);
     }
     console.log(`${name}: ${rings + alarms} rang when they had to, whichever version was in front${linux ? `, and ${ticks} that nobody waited for` : ''}`);
-  } catch (e) { bad = 1; console.log(`${name}: ${e.message}\n${said.trim().split('\n').slice(-6).join('\n')}`); } finally { p.kill(); await new Promise((ok) => p.exitCode !== null || p.signalCode ? ok() : p.on('exit', ok)); agent.destroy(); rmSync(dir, { recursive: true, force: true, maxRetries: 9 }); }
+  } catch (e) { bad = 1; console.log(`${name}: ${e.message}\n${said.trim().split('\n').slice(-6).join('\n')}`); } finally { p.kill(); await new Promise((ok) => p.exitCode !== null || p.signalCode ? ok() : p.on('exit', ok)); agent.destroy(); away(dir); }
 } process.exit(bad);

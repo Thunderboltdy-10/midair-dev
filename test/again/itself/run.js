@@ -1,5 +1,5 @@
 // A program that starts itself again now and then takes an update, and has lived through all of that too. When it is told to end, nothing of it stays.
-import { spawn } from 'node:child_process'; import fs from 'node:fs'; import http from 'node:http'; import net from 'node:net'; import os from 'node:os'; import path from 'node:path';
+import { away } from '../away.js'; import { spawn } from 'node:child_process'; import fs from 'node:fs'; import http from 'node:http'; import net from 'node:net'; import os from 'node:os'; import path from 'node:path';
 const here = import.meta.dirname; const midair = process.env.MIDAIR ?? path.join(here, '../../../rust/target/release/midair'); const wait = (n) => new Promise((r) => setTimeout(r, n));
 const kinds = { python: ['app.py', 'python3'], node: ['app.js', 'node'] };
 const free = () => new Promise((r) => { const s = net.createServer().listen(10000 + Math.random() * 20000 | 0, () => { const { port } = s.address(); s.close(() => r(port)); }); });
@@ -12,5 +12,5 @@ let bad = 0; for (const kind of process.argv.length > 2 ? process.argv.slice(2) 
     fs.writeFileSync(path.join(dir, file + '.new'), old.replace("'ONE'", "'TWO'")); fs.renameSync(path.join(dir, file + '.new'), path.join(dir, file)); for (let k = 0; !/updated in/.test(said); k++) { if (k > 2000 || /did not work/.test(said)) throw new Error('it was not updated: ' + said); await wait(5); } await seen(2); got.push(await get(port, '/again')); await wait(400); got.push(await up(port, () => code !== undefined));
     const want = 'ONE 0 1,ONE 0 2,ONE 0 3,ONE 0 4,ONE 1 1,ONE 1 2,ONE 1 3,ONE 1 4,ONE 2 1,ONE 2 2,ONE 2 3,ONE 2 4,ONE 3 1,ONE 3 2,TWO 3 3,TWO 3 4,TWO 3 5,TWO 4 1'; if (got.join() !== want) throw new Error(`it said\n  ${got}\n  instead of\n  ${want}`);
     p.kill('SIGTERM'); for (let i = 0; code === undefined; i++) { if (i > 800) throw new Error('it did not end'); await wait(5); } if (await get(port, '/').then(() => true, () => false)) throw new Error('something of it is still there'); console.log(`${kind}: started itself again 4 times, and an update in between lived through that as well`);
-  } catch (e) { bad++; console.log(`${kind}: ${e.message}\n${said.slice(-900)}`); p.kill('SIGKILL'); } fs.rmSync(dir, { recursive: true, force: true, maxRetries: 9 });
+  } catch (e) { bad++; console.log(`${kind}: ${e.message}\n${said.slice(process.env.MIDAIR_LOUD ? 0 : -900)}`); p.kill('SIGKILL'); } away(dir);
 } process.exit(bad ? 1 : 0);

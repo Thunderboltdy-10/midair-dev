@@ -1,7 +1,7 @@
 // A program has one number as long as it runs, whichever version is in front, and that number can be used for everything it is good for. What it was told
 // by signals is something that came in like everything else: a new version lives through it as well.
 //   node test/again/number/run.js [language…]
-import { execSync, spawn } from 'node:child_process'; import { cpSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { join } from 'node:path'; import net from 'node:net';
+import { away } from '../away.js'; import { execSync, spawn } from 'node:child_process'; import { cpSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { join } from 'node:path'; import net from 'node:net';
 const here = import.meta.dirname, midair = process.env.MIDAIR ?? join(here, '../../../rust/target/release/midair'), wait = (ms) => new Promise((ok) => setTimeout(ok, ms)), free = () => new Promise((ok) => { const s = net.createServer().listen(0, () => { const { port } = s.address(); s.close(() => ok(port)); }); });
 const apps = { python: ['app.py', 'python3 app.py'], node: ['app.js', 'node app.js'], go: ['app.go', './app', 'go build -o app.new app.go'], alone: ['app.go', './app', 'CGO_ENABLED=0 go build -o app.new app.go'] }, windows = process.platform === 'win32', end = windows ? '.exe' : ''; if (windows) { apps.python[1] = 'python app.py'; delete apps.alone; }
 let bad = 0; for (const name of process.argv.length > 2 ? process.argv.slice(2) : Object.keys(apps)) {
@@ -13,5 +13,5 @@ let bad = 0; for (const name of process.argv.length > 2 ? process.argv.slice(2) 
     await check('ONE'); await call(); await check('ONE'); if (!windows) hups++; await check('ONE', windows ? '/' : '/self'); await call();
     for (let k = 1; k < 4; k++) { const at = said.length; writeFileSync(join(dir, file), readFileSync(join(dir, file), 'utf8').replace(/ONE|N\d/, `N${k}`)); make(); for (let i = 0; !/updated in/.test(said.slice(at)); i++) { if (i > 1000) throw new Error('nothing happened'); await wait(10); } await check(`N${k}`); await call(); await check(`N${k}`); if (!windows) hups++; await check(`N${k}`, windows ? '/' : '/self'); }
     console.log(`${name}: one number, and ${hups} signals that every version knows of`);
-  } catch (e) { bad = 1; console.log(`${name}: ${e.message}\n${said.trim().split('\n').slice(-40).join('\n')}`); } finally { p.kill(); await new Promise((ok) => p.exitCode !== null || p.signalCode ? ok() : p.on('exit', ok)); rmSync(dir, { recursive: true, force: true, maxRetries: 9 }); }
+  } catch (e) { bad = 1; console.log(`${name}: ${e.message}\n${said.trim().split('\n').slice(-40).join('\n')}`); } finally { p.kill(); await new Promise((ok) => p.exitCode !== null || p.signalCode ? ok() : p.on('exit', ok)); away(dir); }
 } process.exit(bad);

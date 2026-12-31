@@ -1,7 +1,7 @@
 // Somebody waits for an answer while the program is updated, and it comes at any time: before the new version is there, in the very moment when it
 // takes over, or after it. Everybody has to get exactly one answer to each thing.
 //   node test/again/late.js [language…]
-import { spawn, execSync } from 'node:child_process'; import { copyFileSync, existsSync, utimesSync, mkdtempSync, readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { join } from 'node:path'; import net from 'node:net';
+import { away } from './away.js'; import { spawn, execSync } from 'node:child_process'; import { copyFileSync, existsSync, utimesSync, mkdtempSync, readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { join } from 'node:path'; import net from 'node:net';
 const here = import.meta.dirname, midair = process.env.MIDAIR ?? join(here, '../../rust/target/release/midair'), wait = (ms) => new Promise((ok) => setTimeout(ok, ms)), langs = process.argv.length > 2 ? process.argv.slice(2) : ['go', 'node', 'python'];
 const shops = { node: ['shop.js', 'node shop.js'], python: ['shop.py', 'python3 shop.py'], go: ['shop.go', './shop', 'go build -o shop.new shop.go'], c: ['shop.c', './shop', 'cc -O1 -pthread shop.c -o shop.new'] };
 const windows = process.platform === 'win32', end = windows ? '.exe' : ''; if (windows) { for (const s of Object.values(shops)) s[1] = s[1].replace('python3', 'python').replace('./shop', 'shop.exe'); shops.c[2] = 'gcc -O1 -pthread shop.c -o shop.new.exe -lws2_32'; }
@@ -17,5 +17,5 @@ let bad = 0; for (const name of langs) {
     // It is aimed at the moment of the last update, a little earlier or later every time.
     const rounds = 30; let took = 60; for (let k = 1; k <= rounds; k++) { const at = said.length; let from, over; const done = (async () => { while (!from) await wait(1); while (!/updated in|did not work/.test(said.slice(at))) { if (performance.now() - from > 15000) throw new Error('nothing happened'); await wait(1); } over = performance.now() - from; })(); await ask('/'); await ask('/slow', async () => { await wait(Math.max(0, 150 - took + (k % 10 - 5) * 1.5)); from = performance.now(); put(k % 2); }); await ask('/'); await done; if (/did not work/.test(said.slice(at))) throw new Error(said.slice(at)); took = over; await ask('/'); }
     console.log(`${name}: ${n} things asked during ${rounds} updates, and one answer to each`);
-  } catch (e) { bad = 1; console.log(`${name}: ${e.message}\n${said.trim().split('\n').slice(-6).join('\n')}`); } finally { p.kill(); await new Promise((ok) => p.exitCode !== null || p.signalCode ? ok() : p.on('exit', ok)); rmSync(dir, { recursive: true, force: true, maxRetries: 9 }); }
+  } catch (e) { bad = 1; console.log(`${name}: ${e.message}\n${said.trim().split('\n').slice(-6).join('\n')}`); } finally { p.kill(); await new Promise((ok) => p.exitCode !== null || p.signalCode ? ok() : p.on('exit', ok)); away(dir); }
 } process.exit(bad);
