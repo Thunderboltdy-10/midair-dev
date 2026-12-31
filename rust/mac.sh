@@ -1,8 +1,9 @@
 #!/bin/sh
-# Builds midair on a Mac. The system's own programs are made for a kind of processor (arm64e) that nobody else may build for. They get an empty library, so
-# that they run as always when a program starts one of them.
-set -e; cd "$(dirname "$0")"; cargo build --release -p midair-run -p midair-outside "$@"; o=target/release/libmidair_outside.dylib
-if [ "$(uname -m)" = arm64 ] && ! lipo -archs $o | grep -q arm64e; then
-  echo 'int midair_is_not_here;' | cc -arch arm64e -dynamiclib -x c - -o target/release/empty.dylib -install_name @rpath/libmidair_outside.dylib
-  cp $o target/release/one.dylib; lipo -create target/release/one.dylib target/release/empty.dylib -output $o; codesign -f -s - $o; lipo -archs $o
+# Builds midair on a Mac. The system's own programs there are made for a kind of processor (arm64e) that nobody else can build whole programs for, and a
+# library that is not made for it keeps them from starting. So what is let into every program is a door of that kind: behind it is midair's library for
+# whoever can use it, and nothing for the others, which run as always.
+set -e; cd "$(dirname "$0")"; cargo build --release -p midair-run -p midair-outside "$@"; cd target/release
+if [ "$(uname -m)" = arm64 ]; then
+  echo 'int midair_door;' | cc -arch arm64e -dynamiclib -x c - -x none -Wl,-weak_library,libmidair_outside.dylib -o libmidair_door.dylib -install_name @rpath/libmidair_door.dylib
+  own=$(otool -D libmidair_outside.dylib | tail -1); install_name_tool -change "$own" @loader_path/libmidair_outside.dylib libmidair_door.dylib; codesign -f -s - libmidair_door.dylib; otool -L libmidair_door.dylib
 fi

@@ -8,13 +8,14 @@ jobs:
   mac:
     strategy: { fail-fast: false, matrix: { os: [macos-latest, macos-15-intel] } }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: sh rust/mac.sh
-      - run: brew install -q lua go zig@0.14 ocaml nim crystal erlang elixir deno guile sbcl php tcl-tk node@24 || true
+      # What nobody has built for this Mac yet would take longer than all the rest.
+      - run: for p in lua go zig@0.14 ocaml nim crystal erlang elixir deno guile sbcl php tcl-tk node@24; do brew install -q --force-bottle $p > /tmp/brew 2>&1 || { echo "$p is left out"; tail -2 /tmp/brew; }; done
         env: { HOMEBREW_NO_AUTO_UPDATE: 1, HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1 }
       - run: export PATH="$(brew --prefix)/opt/zig@0.14/bin:$(brew --prefix)/opt/tcl-tk/bin:$PATH"; export DOTNET_ROOT=$(dirname "$(readlink -f "$(command -v dotnet)")"); node test/again/run.js
       - if: always()

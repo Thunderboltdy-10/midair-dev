@@ -16,7 +16,7 @@ unsafe extern "C" fn born(e: c_uint, t: pthread_t, a: *mut c_void, n: size_t) { 
 #[allow(deprecated)] unsafe fn all() { let mut l = std::ptr::null_mut(); let mut n = 0; if task_threads(mach_task_self(), &mut l, &mut n) != 0 { return; } for i in 0..n as usize { let t = *l.add(i); stop(t); mach_port_deallocate(mach_task_self(), t); } vm_deallocate(mach_task_self(), l as _, n as usize * 4); }
 
 /// A part of the program has come in: whether it holds one of the names.
-extern "C" fn came(h: *const mach_header, _: isize) { unsafe { let mut d: Dl_info = std::mem::zeroed(); if dladdr(h as _, &mut d) == 0 || d.dli_fname.is_null() { return; } let p = std::ffi::CStr::from_ptr(d.dli_fname).to_bytes(); if p.starts_with(b"/usr/lib/") || p.starts_with(b"/System/") || p.ends_with(b"libmidair_outside.dylib") { return; }
+extern "C" fn came(h: *const mach_header, _: isize) { unsafe { let mut d: Dl_info = std::mem::zeroed(); if dladdr(h as _, &mut d) == 0 || d.dli_fname.is_null() { return; } let p = std::ffi::CStr::from_ptr(d.dli_fname).to_bytes(); if p.starts_with(b"/usr/lib/") || p.starts_with(b"/System/") || p.ends_with(b"libmidair_outside.dylib") || p.ends_with(b"libmidair_door.dylib") { return; }
     let own = dlopen(d.dli_fname, RTLD_NOLOAD | RTLD_LAZY | RTLD_FIRST); let mut new = false;
     for (name, skip) in NAMES { let mut a = std::ptr::null_mut(); for from in [own, RTLD_MAIN_ONLY] { if !from.is_null() { a = dlsym(from, name.as_ptr()); if !a.is_null() { break; } } } let a = a as u64; if a == 0 || AT.iter().any(|x| x.0.load(SeqCst) == a) { continue; }
         if let Some(x) = AT.iter().find(|x| x.0.load(SeqCst) == 0) { x.1.store(skip, SeqCst); x.0.store(a, SeqCst); new = true; } }

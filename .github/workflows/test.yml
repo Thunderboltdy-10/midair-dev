@@ -33,7 +33,7 @@ jobs:
         with: { node-version: 22 }
       - run: cargo build --release -p midair-run -p midair-outside
         working-directory: rust
-      - run: mkdir /tmp/acts && for i in 1 2 3; do node test/again/run.js && node test/again/calls/run.js && node test/again/files/run.js && node test/again/late.js || exit 1; done
+      - run: mkdir /tmp/acts && for i in 1 2 3; do node test/again/run.js && node test/again/calls/run.js && node test/again/files/run.js && node test/again/number/run.js && node test/again/late.js || exit 1; done
         env: { MIDAIR_JOURNAL: /tmp/acts }
       - uses: actions/upload-artifact@v4
         if: failure()
