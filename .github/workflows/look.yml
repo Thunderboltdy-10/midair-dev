@@ -13,6 +13,9 @@ jobs:
           $env:_NT_SYMBOL_PATH = 'srv*C:\sym*https://msdl.microsoft.com/download/symbols'
           $cdb = 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe'
           Test-Path $cdb
-          & $cdb -c "x ntdll!*HeapGlobals*; x ntdll!*HeapManager*; x ntdll!RtlpHp*Init*; q" where.exe
-          foreach ($c in 'RtlpHpInitialize','RtlInitializeHeapManager','RtlpInitializeHeapManager','LdrpInitializeProcess') { "=== $c"; & $cdb -c "uf ntdll!$c; q" where.exe | Select-String -Pattern 'HeapGlobals|call|rdtsc|rdrand' }
+          foreach ($c in 'RtlpGetModifiedProcessCookie','RtlInitializeHeapManager','RtlHpHeapManagerInitialize') { "=== $c"; & $cdb -c "uf ntdll!$c; q" where.exe | Select-String -Pattern '^(ntdll!|0000)' }
+          cd rust; cargo build --release -p midair-run -p midair-outside; cd ..
+          'class A { public static void main(String[] a) throws Exception { System.out.println("up " + Thread.currentThread()); Thread.sleep(5000); } }' | Set-Content A.java -Encoding ascii
+          $env:MIDAIR_HIDDEN = '1'; $env:MIDAIR_DOUBT = '1'; $p = Start-Process -PassThru -NoNewWindow rust\target\release\midair.exe -ArgumentList 'java','A.java'
+          Start-Sleep 8; Get-Process java -ErrorAction SilentlyContinue | ForEach-Object { "java $($_.Id) $($_.CPU)"; & $cdb -pv -p $_.Id -c "~*kn 14; q" 2>&1 | Select-String -Pattern '^ *[0-9a-f]+ |Id:' }
           exit 0
