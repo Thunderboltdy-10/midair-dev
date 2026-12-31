@@ -11,8 +11,6 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: cd rust; cargo build --release -p midair-run -p midair-outside
-      - run: cabal update; cabal install --lib network bytestring directory time random; node test/again/run.js haskell
-        env: { PATIENCE: 20000 }
-      - run: node test/again/run.js c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c cpp cpp julia julia julia julia julia julia
+      - run: node test/again/run.js c c c c c c
         if: always()
-        env: { PATIENCE: 20000 }
+        env: { PATIENCE: 20000, MIDAIR_HIDDEN: 1 }

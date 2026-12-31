@@ -129,6 +129,6 @@ pub fn quiet(root: u32, w: &World) -> bool { rest(root, w) == Some(0) }
 pub fn rest(root: u32, w: &World) -> Option<u32> { let a = look(root, w)?; if a.iter().any(|x| matches!(x.1, At::Work(_))) { return None; } let asked = w.asking.load(SeqCst); let b = look(root, w)?; (a == b).then_some(asked) }
 #[derive(Default)] pub struct Hands;
 pub fn nearly(_: u32, _: &World, _: &mut Hands, _: usize) -> bool { false }
-pub fn busy(root: u32, w: &World) -> String { let l = look(root, w).unwrap_or_default(); let k: Vec<String> = l.iter().filter(|x| matches!(x.1, At::Work(_))).map(|x| format!("{x:?}")).collect(); format!("{} of its {} threads: {}; {} ask midair", k.len(), l.len(), k.join(", "), w.asking.load(SeqCst)) }
+pub fn busy(root: u32, w: &World) -> String { let l = look(root, w).unwrap_or_default(); let k: Vec<String> = l.iter().map(|x| format!("{x:?}")).collect(); format!("{} of its {} threads: {}; {} ask midair", k.len(), l.len(), k.join(", "), w.asking.load(SeqCst)) }
 #[derive(Default)] pub struct Eyes;
 impl Eyes { pub fn open(&mut self, _: &Path) -> bool { false } pub fn news(&mut self) -> Option<Vec<(PathBuf, std::ffi::OsString, bool)>> { Some(vec![]) } pub fn rest(&self, t: std::time::Duration) { std::thread::sleep(t); } }
