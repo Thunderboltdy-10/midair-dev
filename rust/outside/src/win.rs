@@ -124,14 +124,16 @@ unsafe fn turn_for(f: *const c_void, p: &Place) -> *const c_void { let w = turn(
 
 /// The real time, in nanoseconds since 1970.
 unsafe fn real_now() -> i64 { (RtlGetSystemTimePrecise() - EPOCH) * 100 }
+/// Has the page with the clocks say the same as the clock.
+unsafe fn show(w: &World) { let t = TICKS.load(Acquire); if !t.is_null() && (*t).count.load(Relaxed) != 0 { (*t).show(w.lag.load(Acquire)); } }
 fn lag() -> i64 { world().map_or(0, |w| w.lag.load(Acquire)) }
 /// What the program's clock says.
 unsafe fn now() -> i64 { real_now() - lag() }
 /// The time of day as the program is told it. Whoever asks for it all the time does not make anything of every answer.
-unsafe fn day() -> i64 { let n = now(); let Some(w) = world() else { return n }; if ours() { return n; } std::thread_local! { static T: std::cell::Cell<(u64, u64, i64)> = const { std::cell::Cell::new((0, 0, 0)) }; } let turn = w.turn.load(SeqCst); let (was, k, last) = T.get(); let k = if was == turn { k } else { 0 }; if doubt() { within(|| tell_all(&format!("clock: {n} the {}th in {turn}", k + 1))); } let n = if k < OFTEN { let me = me().0; books().clock(w, CLOCK, who(), me, k, turn, n) } else { n }.max(if (last - n).abs() < 2 * SEC { last } else { 0 }); T.set((turn, k + 1, n)); n }
+unsafe fn day() -> i64 { let n = now(); let Some(w) = world() else { return n }; if ours() { return n; } std::thread_local! { static T: std::cell::Cell<(u64, u64, i64)> = const { std::cell::Cell::new((0, 0, 0)) }; } let turn = w.turn.load(SeqCst); let (was, k, last) = T.get(); let k = if was == turn { k } else { 0 }; if doubt() { within(|| tell_all(&format!("clock: {n} the {}th in {turn}", k + 1))); } let n = if counts_much(k) { let (me, was) = (me().0, lag()); let n = books().clock(w, CLOCK, who(), me, k, turn, n); if lag() != was { show(w); } n } else { n }.max(if (last - n).abs() < 2 * SEC { last } else { 0 }); T.set((turn, k + 1, n)); n }
 /// The time that only ever goes on. What a program makes chance from at its start is often that as well, so there it is told the same again.
 unsafe fn steady(p: *mut i64) { let Some(w) = world() else { return }; if ours() { return; } let r = since_start_rate() as i128; let mut n = (*p as i128 * SEC as i128 / r) as i64 - w.lag.load(Acquire);
-    std::thread_local! { static T: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; } let k = T.get(); if w.turn.load(SeqCst) == 0 && k < OFTEN { T.set(k + 1); n = books().clock(w, STEADY, who(), me().0, k, 0, n); } n = never_back(n); *p = (n as i128 * r / SEC as i128) as i64; }
+    std::thread_local! { static T: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; } let k = T.get(); if w.turn.load(SeqCst) == 0 { T.set(k + 1); if counts_much(k) { let was = lag(); n = books().clock(w, STEADY, who(), me().0, k, 0, n); if lag() != was { show(w); } } } n = never_back(n); *p = (n as i128 * r / SEC as i128) as i64; }
 fn filetime(n: i64) -> i64 { n / 100 + EPOCH }
 /// The system keeps the time since it was started on a page that everybody can read, in tenths of microseconds.
 unsafe fn since_start(at: usize) -> i64 { let p = at as *const AtomicU32; loop { let hi = (*p.add(1)).load(Acquire); let lo = (*p).load(Acquire); if (*p.add(2)).load(Acquire) == hi { return (hi as i64) << 32 | lo as i64; } } }
@@ -145,7 +147,7 @@ unsafe fn wait<R>(w: &World, end: i64, mut turn: impl FnMut(i64) -> Option<R>) -
     let me = tid(); let first = (me as usize * 7) % SLOTS; let mut slot = None; for i in 0..SLOTS { let s = &w.waits[(first + i) % SLOTS]; if s.who.compare_exchange(0, me, SeqCst, Relaxed).is_ok() { s.nth.fetch_add(1, SeqCst); s.end.store(end, SeqCst); slot = Some(s); break; } }
     static FINE: AtomicU32 = AtomicU32::new(0); if FINE.swap(1, SeqCst) == 0 { let mut o = 0; NtSetTimerResolution(5000, 1, &mut o); }
     let was = WAITS.replace(true); let r = loop { let left = end - now(); if left <= 0 { break turn(0); } let again = w.again.load(Acquire) != 0; if let Some(r) = turn(if again { left.min(300_000) } else { left }) { break Some(r); } }; WAITS.set(was);
-    let t = TICKS.load(Acquire); if !t.is_null() && (*t).count.load(Relaxed) != 0 { (*t).show(w.lag.load(Acquire)); } if let Some(s) = slot { s.end.store(0, SeqCst); s.who.store(0, SeqCst); } r
+    show(w); if let Some(s) = slot { s.end.store(0, SeqCst); s.who.store(0, SeqCst); } r
 }
 /// Its own page with the clock, for whoever reads that one and asks nobody.
 static TICKS: AtomicPtr<Ticks> = AtomicPtr::new(std::ptr::null_mut());
@@ -284,7 +286,7 @@ unsafe fn place_of(h: H) -> Option<String> {
 fn systems_own(p: &str) -> bool { static HOME: std::sync::OnceLock<String> = std::sync::OnceLock::new(); let h = HOME.get_or_init(|| { let mut b = [0u16; 300]; let n = unsafe { GetWindowsDirectoryW(b.as_mut_ptr(), 300) } as usize; String::from_utf16_lossy(&b[..n]).to_lowercase() + "\\" }); p.get(..h.len()).is_some_and(|a| a.eq_ignore_ascii_case(h)) }
 unsafe fn path_of(h: H) -> Option<String> { let p = place_of(h).or_else(|| { let mut b = [0u16; 2048]; let n = GetFinalPathNameByHandleW(h, b.as_mut_ptr(), 2048, 0) as usize; if n == 0 || n >= 2048 { return None; } plain(&String::from_utf16_lossy(&b[..n])) })?; if world().is_some() && p.contains("\\midair-") { if let Some(q) = ask(&format!("back {p}")).filter(|q| !q.is_empty()) { return Some(q); } } Some(p) }
 /// Where a file really is for this life of the program: midair knows. `how` says what becomes of it, as in midair itself. Says nothing if it is where it seems to be.
-unsafe fn place(p: &str, how: char) -> Option<String> { let w = world()?; if how == 'r' && (w.again.load(Acquire) == 0 || w.kept.load(Acquire) == 0 || !p.contains('~') && !w.marked(p.replace('\\', "/").to_lowercase().as_bytes(), false)) { return None; } if p.contains('\n') { return None; } ask(&format!("file {how} {p}")).filter(|q| q != "=") }
+unsafe fn place(p: &str, how: char) -> Option<String> { let w = world()?; if how == 'r' && (w.again.load(Acquire) == 0 || w.kept.load(Acquire) == 0 || !p.contains('~') && !w.marked(p.replace('\\', "/").to_lowercase().as_bytes(), false)) { return None; } if p.contains('\n') { return None; } if how == 'r' { if let Some(q) = w.room(p.as_bytes(), false) { return String::from_utf8(q).ok(); } } ask(&format!("file {how} {p}")).filter(|q| q != "=") }
 /// The name of something as the system is asked for it, with another path in it.
 struct Asked { _name: Vec<u16>, _text: Box<Text>, a: Attributes }
 unsafe fn elsewhere(o: *const Attributes, q: &str) -> Asked { let mut n: Vec<u16> = format!(r"\??\{q}").encode_utf16().collect(); let mut t = Box::new(Text { n: n.len() as u16 * 2, max: n.len() as u16 * 2, p: n.as_mut_ptr() }); let a = Attributes { n: (*o).n, root: std::ptr::null_mut(), name: &mut *t, flags: (*o).flags, safe: (*o).safe, how: (*o).how }; Asked { _name: n, _text: t, a } }

@@ -73,7 +73,9 @@ pub fn dial(to: &SocketAddr, from: impl FnOnce(u16)) -> io::Result<TcpStream> { 
 pub const REFUSED: i32 = ECONNREFUSED; pub const DENIED: i32 = EACCES; pub const IN_USE: i32 = EADDRINUSE;
 /// Where the program's processes reach midair.
 pub type Voice = std::os::unix::net::UnixStream; pub struct Ear(std::os::unix::net::UnixListener);
-impl Ear { pub fn new(dir: &Path) -> io::Result<Ear> { std::os::unix::net::UnixListener::bind(dir.join("hub")).map(Ear) } pub fn each(self, f: fn(Voice)) { for s in self.0.incoming().flatten() { std::thread::spawn(move || f(s)); } } }
+impl Ear { pub fn new(dir: &Path) -> io::Result<Ear> { std::os::unix::net::UnixListener::bind(dir.join("hub")).map(Ear) } pub fn each(self, f: fn(Voice)) { more(std::sync::Arc::new((self.0, std::sync::atomic::AtomicUsize::new(1))), f); } }
+/// Some always listen: there are more of them when many ask at the same time, or when an answer takes long.
+fn more(e: std::sync::Arc<(std::os::unix::net::UnixListener, std::sync::atomic::AtomicUsize)>, f: fn(Voice)) { std::thread::spawn(move || { loop { let Ok((s, _)) = e.0.accept() else { std::thread::sleep(std::time::Duration::from_millis(1)); continue }; if e.1.fetch_sub(1, SeqCst) == 1 { e.1.fetch_add(1, SeqCst); more(e.clone(), f); } f(s); if e.1.fetch_add(1, SeqCst) >= 16 { e.1.fetch_sub(1, SeqCst); return; } } }); }
 /// The one way in which a path is written.
 pub fn path(p: std::path::PathBuf) -> std::path::PathBuf { p }
 /// A path as the program's processes name it.

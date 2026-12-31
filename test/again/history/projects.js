@@ -52,6 +52,17 @@ export const projects = {
     },
   },
   /* A whole backend in one Go program, with a database of its own. */
+  gogs: {
+    // Keeps what people do in real Git repositories, and has Git itself work for it. Its own pages come from a tool of their own, so this asks for the rest.
+    from: 'gogs/gogs', only: ['internal', 'cmd', 'conf', 'templates', 'go.mod'], build: 'go build -o gogs ./cmd/gogs', made: ['gogs'], drawn: /[0-9a-f]{40}\b|(?<=avatars\/\d+\?v=)\d+/g,
+    before: () => `mkdir -p custom/conf && printf '%s\n' 'BRAND_NAME = Shop' "RUN_USER = $(id -un)" 'RUN_MODE = prod' '[server]' 'HTTP_ADDR = 127.0.0.1' 'DISABLE_SSH = true' '[database]' 'TYPE = sqlite3' 'PATH = data/gogs.db' '[repository]' 'ROOT = repos' '[security]' 'INSTALL_LOCK = true' 'SECRET_KEY = no-secret' '[log]' 'MODE = console' 'LEVEL = Error' > custom/conf/app.ini; export USER=$(id -un); ./gogs web --port 24899 > /dev/null 2>&1 & p=$!; for i in $(seq 100); do sleep .1; ./gogs admin create-user --name ann --password secret-pass-1 --email ann@example.org --admin 2>&1 | grep -q successfully && break; done; kill $p; wait $p; true`,
+    start: (port) => ['sh', '-c', `USER=$(id -un) exec ./gogs web --port ${port}`],
+    async use(web, n, me) {
+      if (!me.in) me.in = (await web('/api/v1/users/ann/tokens', json({ name: 'here' }, 'POST', { authorization: 'Basic ' + Buffer.from('ann:secret-pass-1').toString('base64') }))).json?.sha1; const as = { authorization: `token ${me.in}` }, get = (at) => web('/api/v1' + at, { headers: as }), put = (at, o, how = 'POST') => web('/api/v1' + at, json(o, how, as)), r = `/repos/ann/things${n}`;
+      await put('/user/repos', { name: `things${n}`, description: `Things ${n}`, auto_init: true, readme: 'Default' }); await get(r); await get(r + '/branches'); await get(r + '/contents/README.md'); await get(r + '/commits'); await web(`/ann/things${n}/raw/main/README.md`); await web(`/ann/things${n}.git/info/refs?service=git-upload-pack`);
+      await put(r + '/issues', { title: `Thing ${n}`, body: `It is *${n}*.` }); await put(r + '/issues/1/comments', { body: 'Yes.' }); await put(r + '/issues/1', { state: 'closed' }, 'PATCH'); await get(r + '/issues?state=closed'); await put(r + '/labels', { name: 'good', color: '#00aa00' }); await get(r + '/labels'); await put('/admin/users', { username: `user${n}`, email: `u${n}@example.org`, password: 'secret-pass-2' }); await get(`/users/user${n}`); await get('/repos/search?q=things'); if (n % 3 === 2) await web('/api/v1' + r, { method: 'DELETE', headers: as }); await get('/user/repos'); await get('/nothing');
+    },
+  },
   pocketbase: {
     from: 'pocketbase/pocketbase', only: ['apis', 'cmd', 'core', 'daos', 'examples/base', 'forms', 'mails', 'migrations', 'plugins', 'tools', 'go.mod', 'pocketbase.go'], build: 'go build -o pb ./examples/base', made: ['pb'], before: () => './pb superuser upsert ann@example.org secret-pass-1 --dir data', drawn: /eyJ[\w-]+\.[\w-]+\.[\w-]+|\b[a-z0-9]{15}\b/g, start: (port) => ['./pb', 'serve', `--http=127.0.0.1:${port}`, '--dir', 'data'],
     async use(web, n, me) {

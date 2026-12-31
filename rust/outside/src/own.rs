@@ -2,7 +2,7 @@
 
 /// What the library asks is answered here, as ever. The system hands midair the few questions that matter if they come from anywhere else.
 mod own { use super::*; #[allow(dead_code)] mod questions { use libc::*; #[allow(unused_imports)] use crate::*; include!("questions.rs"); pub(super) fn those(hidden: bool, told: u32, l: &[(u64, u64)]) -> Vec<sock_filter> { filter(hidden, told, l) } }
-    pub unsafe fn ways() { if env(c"MIDAIR_RAW").is_some() || ask("own").as_deref() != Some("1") { return; }
+    pub unsafe fn ways() { if env(c"MIDAIR_RAW").is_some() || !kind(c"/proc/self/exe".as_ptr(), 2, || ask("own").filter(|a| !a.is_empty()).map(|a| a == "1")) { return; }
         extern "C" fn each(i: *mut dl_phdr_info, _: size_t, l: *mut c_void) -> c_int { unsafe { let (i, l) = (&*i, &mut *(l as *mut Vec<(u64, u64)>)); let n = if i.dlpi_name.is_null() { b"" } else { std::ffi::CStr::from_ptr(i.dlpi_name).to_bytes() }; let n = &n[n.iter().rposition(|c| *c == b'/').map_or(0, |i| i + 1)..]; let me = ways as *const () as u64;
             let all: Vec<(u64, u64)> = (0..i.dlpi_phnum as usize).map(|k| &*i.dlpi_phdr.add(k)).filter(|p| p.p_type == PT_LOAD && p.p_flags & PF_X != 0).map(|p| (i.dlpi_addr + p.p_vaddr, i.dlpi_addr + p.p_vaddr + p.p_memsz)).collect(); if [&b"libc.so"[..], b"libc-", b"ld-", b"libpthread", b"libresolv", b"librt."].iter().any(|x| n.starts_with(x)) || all.iter().any(|(a, b)| (*a..*b).contains(&me)) { l.extend(all); } } 0 }
         let mut l: Vec<(u64, u64)> = vec![]; dl_iterate_phdr(Some(each), &mut l as *mut _ as _); if l.is_empty() || l.iter().any(|(a, b)| a >> 32 != (b - 1) >> 32) { return; }

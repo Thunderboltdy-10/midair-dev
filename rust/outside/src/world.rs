@@ -16,7 +16,11 @@ pub const SLOTS: usize = 1024; pub const PORTS: usize = 256;
     /** Which threads deal with somebody else in ways that the system does not count. */ pub hands: [AtomicU64; 64],
     /** Which threads are asking for something that is neither on a disk nor the system's own, so that it may take as long as it likes. */ pub outside: [AtomicU32; 64],
     /** Which processes are about to end: they have stopped, and whoever waits for that does not know yet. */ pub going: [AtomicU32; 64],
+    /** Directories that this life has for itself: whoever wants to read in one of them does not have to ask where it is. */ pub rooms: [Chamber; CHAMBERS],
+    /** What midair has found out about program files, and what it has been told that this life has read: each small program that is started asks the same again. */ pub kinds: [AtomicU64; 512], pub said: [AtomicU64; 8192],
 }
+/// One of these: its name, right after that where it really is, and how long both are. 1: it counts, 2: not any more, and never again.
+#[repr(C)] pub struct Chamber { pub state: AtomicU32, pub name: AtomicU32, pub to: AtomicU32, pub text: Cell<[u8; 500]> } pub const CHAMBERS: usize = 256;
 /// Tells midair where a process keeps what it wants done with a signal.
 #[allow(dead_code)] pub const MARK: u64 = 0x6d69_6461_6972;
 pub const MARKS: usize = 16384;
@@ -26,6 +30,10 @@ impl World {
     #[allow(dead_code)] pub fn mark(&self, p: &[u8]) { let set = |h: u64| { self.marks[(h >> 8) as usize % MARKS].fetch_or(1 << (h & 63), SeqCst); }; marks(p, |h, whole| if whole { set(h); }); let up = p.iter().rposition(|c| *c == b'/').unwrap_or(0).max(1); marks(&p[..up], |h, whole| if whole { set(mix(h, 2)); }); self.kept.store(1, SeqCst); }
     #[allow(dead_code)] pub fn hand(&self, t: u32) { self.hands[t as usize >> 6 & 63].fetch_or(1 << (t & 63), SeqCst); }
     #[allow(dead_code)] pub fn handed(&self, t: u32) -> bool { self.hands[t as usize >> 6 & 63].load(SeqCst) >> (t & 63) & 1 != 0 }
+    /// The place of something that lies in such a directory, or with `back` the name of something at such a place.
+    #[allow(dead_code)] pub fn room(&self, p: &[u8], back: bool) -> Option<Vec<u8>> { let mut best: Option<(usize, &[u8])> = None; for r in &self.rooms { let s = r.state.load(Acquire); if s == 0 { break; } if s != 1 { continue; } let (n, t) = (r.name.load(Relaxed) as usize, r.to.load(Relaxed) as usize); let b = unsafe { std::slice::from_raw_parts(&r.text as *const _ as *const u8, 500) }; let (Some(name), Some(to)) = (b.get(..n), b.get(n..n + t)) else { continue }; let (from, into) = if back { (to, name) } else { (name, to) }; if p.len() > from.len() && p[from.len()] == std::path::MAIN_SEPARATOR as u8 && p.starts_with(from) && best.is_none_or(|b| b.0 < from.len()) { best = Some((from.len(), into)); } } best.map(|(n, into)| [into, &p[n..]].concat()) }
+    #[allow(dead_code)] pub fn give_room(&self, name: &[u8], to: &[u8]) { if name.len() + to.len() > 500 { return; } for r in &self.rooms { let s = r.state.load(Acquire); if s == 0 { let mut b = [0u8; 500]; b[..name.len()].copy_from_slice(name); b[name.len()..name.len() + to.len()].copy_from_slice(to); r.text.put(b); r.name.store(name.len() as u32, Relaxed); r.to.store(to.len() as u32, Relaxed); r.state.store(1, Release); return; } if s == 1 && r.name.load(Relaxed) as usize == name.len() && r.text.get()[..name.len()] == *name { return; } } }
+    #[allow(dead_code)] pub fn end_room(&self, name: &[u8]) { for r in &self.rooms { if r.state.load(Acquire) == 1 && r.name.load(Relaxed) as usize == name.len() && r.text.get()[..name.len()] == *name { r.state.store(2, SeqCst); } } }
     pub fn marked(&self, p: &[u8], list: bool) -> bool { let is = |h: u64| self.marks[(h >> 8) as usize % MARKS].load(SeqCst) >> (h & 63) & 1 != 0; let mut r = false; marks(p, |h, whole| r |= is(h) || list && whole && is(mix(h, 2))); r }
 }
 /// A thread that waits: until when by the program's clock, which thread it is, and how many waits there were in this place.
@@ -59,24 +67,27 @@ pub const PAGES: usize = 1 << 20;
 pub const CLOCK: u32 = u32::MAX; pub const STEADY: u32 = u32::MAX - 1;
 /// What the time that only ever goes on was last, for any thread of this process: whoever asks next never gets less.
 #[allow(dead_code)] static STEADY_AT: AtomicI64 = AtomicI64::new(0);
-#[allow(dead_code)] fn never_back(n: i64) -> i64 { n.max(STEADY_AT.fetch_max(n, SeqCst)) } pub const OFTEN: u64 = 32;
+#[allow(dead_code)] fn never_back(n: i64) -> i64 { n.max(STEADY_AT.fetch_max(n, SeqCst)) } /// Whoever asks for the time all the time does not make anything of every answer: the first ones count, and then fewer and fewer.
+#[allow(dead_code)] pub fn counts_much(k: u64) -> bool { k < 32 || k & ((1 << (59 - k.leading_zeros())) - 1) == 0 }
 impl Books {
     fn put(&self, kind: u32, turn: u64, who: u64, me: u64, nth: u64, a: u64, b: u64) { if self.own.is_null() { return; } let o = unsafe { &*self.own }; if o.count.load(Relaxed) >= PAGES as u64 { return; } let i = o.count.fetch_add(1, SeqCst) as usize; if i >= PAGES { return; } let e = o.list[i].get(); unsafe { (*e).kind = kind; (*e).turn = turn; (*e).who = who; (*e).me = me; (*e).nth = nth; (*e).a = a; (*e).b = b; (*e).ready.store(1, Release); } }
     /// What fits best of what nobody has taken yet: the smaller the rank, the better.
-    fn find<K: Ord>(&self, turn: u64, rank: impl Fn(&Entry) -> Option<K>) -> Option<(u64, u64)> {
+    fn find<K: Ord>(&self, turn: u64, rank: impl Fn(&Entry) -> Option<K>) -> Option<(u64, u64, u64)> {
         if self.old.is_null() || self.own.is_null() { return None; } let (old, own) = unsafe { (&*self.old, &*self.own) }; let end = (old.count.load(SeqCst) as usize).min(PAGES);
         loop { let mut best: Option<(K, usize)> = None; let start = own.from.load(SeqCst) as usize; let mut early = true;
             for i in start..end { let e = unsafe { &*old.list[i].get() }; if e.ready.load(Acquire) == 0 { early = false; continue; } if e.turn + 1 < turn { if early { own.from.fetch_max(i as u64 + 1, SeqCst); } continue; } early = false; if e.turn > turn + 2 { break; } if own.used[i / 64].load(SeqCst) >> (i % 64) & 1 != 0 { continue; } if let Some(k) = rank(e) { if best.as_ref().is_none_or(|b| k < b.0) { best = Some((k, i)); } } }
-            let (_, i) = best?; if own.used[i / 64].fetch_or(1 << (i % 64), SeqCst) >> (i % 64) & 1 == 0 { let e = unsafe { &*old.list[i].get() }; return Some((e.a, e.b)); } }
+            let (_, i) = best?; if own.used[i / 64].fetch_or(1 << (i % 64), SeqCst) >> (i % 64) & 1 == 0 { let e = unsafe { &*old.list[i].get() }; return Some((e.a, e.b, e.me)); } }
     }
     pub fn chance(&self, w: &World, who: u64, me: u64, nth: u64, b: &mut [u8]) {
         let (turn, kind) = (w.turn.load(SeqCst), b.len().min(STEADY as usize - 1) as u32); let then = if w.again.load(SeqCst) != 0 { self.find(turn, |e| (e.kind == kind && e.who == who && e.turn.abs_diff(turn) < 2).then(|| (e.turn != turn, e.me != me))) } else { None };
-        let (k, n) = then.unwrap_or_else(|| (mix(mix(who, me), w.salt.load(SeqCst)), nth)); self.put(kind, turn, who, me, nth, k, n); let seed = w.seed.get();
+        let (k, n) = then.map_or_else(|| (mix(mix(who, me), w.salt.load(SeqCst)), nth), |x| (x.0, x.1)); self.put(kind, turn, who, me, nth, k, n); let seed = w.seed.get();
         for (i, c) in b.chunks_mut(64).enumerate() { let k = block(&seed, i as u32, [k as u32, (k >> 32) as u32 ^ (n >> 32) as u32, n as u32]); c.copy_from_slice(&k[..c.len()]); }
     }
     /// `nth`: how many times this thread asked for the time since the last thing came in.
     pub fn clock(&self, w: &World, kind: u32, who: u64, me: u64, nth: u64, turn: u64, now: i64) -> i64 {
         let near = |e: &Entry| (e.a as i64).abs_diff(now); let then = if w.again.load(SeqCst) != 0 { self.find(turn, |e| (e.kind == kind && e.who == who && e.turn == turn && if e.me == me { e.nth == nth && near(e) < 2_000_000_000 } else { near(e) < 50_000_000 }).then(|| (e.me != me, near(e)))) } else { None };
-        let t = then.map_or(now, |x| x.0 as i64); self.put(kind, turn, who, me, nth, t as u64, 0); t
+        let t = then.map_or(now, |x| x.0 as i64); self.put(kind, turn, who, me, nth, t as u64, 0);
+        // Until the first thing comes in, the whole clock follows what this thread was told back then. Starting may take longer this time, and a program may well do something else because of that.
+        if turn == 0 && then.is_some_and(|x| x.2 == me) && t != now { let _ = w.lag.fetch_update(SeqCst, SeqCst, |l| Some((l + now - t).max(0))); } t
     }
 }
