@@ -14,6 +14,7 @@ pub const SLOTS: usize = 1024; pub const PORTS: usize = 256;
     /** How often somebody was called who waits for a call, by where the call is waited for within a page: that is the same place for every process. */ pub calls: [AtomicU32; 512],
     /** The number that the program has as long as it runs, whichever process is in front, and the one of its first process now. */ pub told: AtomicU32, pub main: AtomicU32, /** Who started it. */ pub over: AtomicU32,
     /** Which threads deal with somebody else in ways that the system does not count. */ pub hands: [AtomicU64; 64],
+    /** Which processes are about to end: they have stopped, and whoever waits for that does not know yet. */ pub going: [AtomicU32; 64],
 }
 /// Tells midair where a process keeps what it wants done with a signal.
 #[allow(dead_code)] pub const MARK: u64 = 0x6d69_6461_6972;
