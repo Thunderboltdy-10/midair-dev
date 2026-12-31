@@ -61,7 +61,7 @@ pub fn enter() -> ! { unsafe {
 
 // ---- Answers
 
-struct Line { life: u32, world: &'static World, f: OwnedFd, hidden: bool, people: Mutex<HashMap<u32, Arc<Proc>>>, waits: Mutex<Vec<Wait>>, /** What is still to be said about directories that somebody goes through. */ dirs: Mutex<HashMap<(u32, u64), Vec<(u8, Vec<u8>)>>> }
+struct Line { life: u32, world: sys::Shared, f: OwnedFd, hidden: bool, people: Mutex<HashMap<u32, Arc<Proc>>>, waits: Mutex<Vec<Wait>>, /** What is still to be said about directories that somebody goes through. */ dirs: Mutex<HashMap<(u32, u64), Vec<(u8, Vec<u8>)>>> }
 /// One process: its memory, a hold on it, who it is, and how often it asked for chance.
 struct Proc { pid: u32, mem: std::fs::File, hold: OwnedFd, who: AtomicU64, asked: AtomicU64, forks: AtomicU64, /** The shortcuts that it does not have for now: where they are, and what they were. */ short: Mutex<Vec<(u64, [u8; 8])>> }
 /// Somebody who waits for a time, or for something to happen before it.
@@ -71,14 +71,14 @@ struct Wait { id: u64, end: i64, slot: Option<usize>, what: What }
 enum Answer { Value(i64), Error(i32), AsUsual, Later }
 static LINES: Mutex<Vec<Arc<Line>>> = Mutex::new(Vec::new());
 /// Whether somebody has asked something that nobody has looked at yet, or waits for something that has come already.
-pub fn unheard(w: &World) -> bool { let lines: Vec<Arc<Line>> = LINES.lock().unwrap().iter().filter(|x| std::ptr::eq(x.world, w)).cloned().collect(); let ready = |f: RawFd| { let mut p = pollfd { fd: f, events: POLLIN, revents: 0 }; (unsafe { poll(&mut p, 1, 0) }) > 0 && p.revents & POLLIN != 0 };
+pub fn unheard(w: &World) -> bool { let lines: Vec<Arc<Line>> = LINES.lock().unwrap().iter().filter(|x| std::ptr::eq(&**x.world, w)).cloned().collect(); let ready = |f: RawFd| { let mut p = pollfd { fd: f, events: POLLIN, revents: 0 }; (unsafe { poll(&mut p, 1, 0) }) > 0 && p.revents & POLLIN != 0 };
     lines.iter().any(|l| ready(l.f.as_raw_fd()) || l.waits.lock().unwrap().iter_mut().any(|x| match &mut x.what { What::Sleep => false, What::Events(f, ..) => ready(f.as_raw_fd()), What::Word(p, at, v) => p.read::<u32>(*at).is_some_and(|n| n != *v), What::Files(_, f, ..) => unsafe { poll(f.as_mut_ptr(), f.len() as _, 0) > 0 } })) }
-pub fn serve(life: u32, world: &'static World, f: OwnedFd) {
-    let l = Arc::new(Line { life, world, hidden: world.again.load(SeqCst) != 0, people: Mutex::default(), waits: Mutex::default(), dirs: Mutex::default(), f }); LINES.lock().unwrap().push(l.clone()); if l.hidden { let l = l.clone(); std::thread::spawn(move || keep_time(&l)); }
+pub fn serve(life: u32, world: sys::Shared, f: OwnedFd) {
+    let l = Arc::new(Line { life, hidden: world.again.load(SeqCst) != 0, world, people: Mutex::default(), waits: Mutex::default(), dirs: Mutex::default(), f }); LINES.lock().unwrap().push(l.clone()); if l.hidden { let l = l.clone(); std::thread::spawn(move || keep_time(&l)); }
     std::thread::spawn(move || { loop {
-        let mut p = pollfd { fd: l.f.as_raw_fd(), events: POLLIN, revents: 0 }; if unsafe { poll(&mut p, 1, -1) } < 0 { continue; } if p.revents & POLLIN == 0 { break; } world.asking.fetch_add(1, SeqCst); let mut a: Ask = unsafe { std::mem::zeroed() }; if unsafe { ioctl(l.f.as_raw_fd(), RECV, &mut a) } != 0 { world.asking.fetch_sub(1, SeqCst); continue; }
+        let mut p = pollfd { fd: l.f.as_raw_fd(), events: POLLIN, revents: 0 }; if unsafe { poll(&mut p, 1, -1) } < 0 { continue; } if p.revents & POLLIN == 0 { break; } l.world.asking.fetch_add(1, SeqCst); let mut a: Ask = unsafe { std::mem::zeroed() }; if unsafe { ioctl(l.f.as_raw_fd(), RECV, &mut a) } != 0 { l.world.asking.fetch_sub(1, SeqCst); continue; }
         // What may take a while must not keep the others waiting.
-        if matches!(a.nr as c_long, SYS_connect | SYS_execve) { let l = l.clone(); std::thread::spawn(move || { hear(&l, &a); l.world.asking.fetch_sub(1, SeqCst); }); } else { hear(&l, &a); world.asking.fetch_sub(1, SeqCst); }
+        if matches!(a.nr as c_long, SYS_connect | SYS_execve) { let l = l.clone(); std::thread::spawn(move || { hear(&l, &a); l.world.asking.fetch_sub(1, SeqCst); }); } else { hear(&l, &a); l.world.asking.fetch_sub(1, SeqCst); }
     } LINES.lock().unwrap().retain(|x| !Arc::ptr_eq(x, &l)); });
 }
 fn hear(l: &Arc<Line>, a: &Ask) { let r = person(l, a.pid).and_then(|p| answer(l, a, &p)).unwrap_or(Answer::AsUsual); match r { Answer::Value(v) => say(l, a.id, v, 0, 0), Answer::Error(e) => say(l, a.id, 0, -e, 0), Answer::AsUsual => say(l, a.id, 0, 0, 1), Answer::Later => {} } }
@@ -119,7 +119,7 @@ fn spec(n: i64) -> timespec { timespec { tv_sec: n.div_euclid(1_000_000_000), tv
 fn nanos(t: timespec) -> i64 { t.tv_sec * 1_000_000_000 + t.tv_nsec }
 
 fn answer(l: &Arc<Line>, a: &Ask, p: &Arc<Proc>) -> Option<Answer> {
-    use Answer::*; let w = l.world; let g = a.args; let now = |c| real(c) - w.lag.load(SeqCst); let hidden = w.again.load(SeqCst) != 0; let ask = |s: String| asked(l.life, p.pid, &s); let wait = |end: i64, what: What| { let slot = w.waits.iter().enumerate().skip(a.pid as usize * 7 % 512).find(|(_, s)| s.who.compare_exchange(0, a.pid, SeqCst, Relaxed).is_ok()).map(|(i, s)| { s.nth.fetch_add(1, SeqCst); s.end.store(end, SeqCst); i }); l.waits.lock().unwrap().push(Wait { id: a.id, end, slot, what }); Later };
+    use Answer::*; let w: &World = &l.world; let g = a.args; let now = |c| real(c) - w.lag.load(SeqCst); let hidden = w.again.load(SeqCst) != 0; let ask = |s: String| asked(l.life, p.pid, &s); let wait = |end: i64, what: What| { let slot = w.waits.iter().enumerate().skip(a.pid as usize * 7 % 512).find(|(_, s)| s.who.compare_exchange(0, a.pid, SeqCst, Relaxed).is_ok()).map(|(i, s)| { s.nth.fetch_add(1, SeqCst); s.end.store(end, SeqCst); i }); l.waits.lock().unwrap().push(Wait { id: a.id, end, slot, what }); Later };
     #[cfg(target_arch = "x86_64")] let (nr, g) = match a.nr as c_long { SYS_inotify_init => (SYS_inotify_init1, [0; 6]), SYS_open => (SYS_openat, [AT_FDCWD as u64, g[0], g[1], g[2], 0, 0]), SYS_unlink => (SYS_unlinkat, [AT_FDCWD as u64, g[0], 0, 0, 0, 0]), SYS_rename => (SYS_renameat2, [AT_FDCWD as u64, g[0], AT_FDCWD as u64, g[1], 0, 0]), SYS_mkdir => (SYS_mkdirat, [AT_FDCWD as u64, g[0], g[1], 0, 0, 0]), SYS_stat => (SYS_newfstatat, [AT_FDCWD as u64, g[0], g[1], 0, 0, 0]), SYS_lstat => (SYS_newfstatat, [AT_FDCWD as u64, g[0], g[1], AT_SYMLINK_NOFOLLOW as u64, 0, 0]), SYS_access => (SYS_faccessat, [AT_FDCWD as u64, g[0], g[1], 0, 0, 0]), SYS_rmdir => (SYS_unlinkat, [AT_FDCWD as u64, g[0], AT_REMOVEDIR as u64, 0, 0, 0]), SYS_symlink => (SYS_symlinkat, [g[0], AT_FDCWD as u64, g[1], 0, 0, 0]), SYS_chmod => (SYS_fchmodat, [AT_FDCWD as u64, g[0], g[1], 0, 0, 0]), SYS_readlink => (SYS_readlinkat, [AT_FDCWD as u64, g[0], g[1], g[2], 0, 0]), n => (n, g) }; #[cfg(not(target_arch = "x86_64"))] let nr = a.nr as c_long;
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))] let nr = if nr == SYS_renameat { SYS_renameat2 } else { nr };
     Some(match nr {
@@ -208,7 +208,7 @@ fn became(l: &Arc<Line>, a: &Ask, p: &Arc<Proc>, file: Option<PathBuf>, args: Ve
     l.people.lock().unwrap().retain(|_, q| q.pid != p.pid); if let Some(q) = person(l, p.pid) { q.short.lock().unwrap().clear(); q.who.store(who.max(1), SeqCst); if stopped { prepare(l, &q); } } if stopped { ptrace(PTRACE_DETACH, p.pid as pid_t, none, none); } else if held { ptrace(PTRACE_INTERRUPT, t, none, none); let mut s = 0; waitpid(t, &mut s, __WALL); ptrace(PTRACE_DETACH, t, none, none); }
 } }
 fn prepare(l: &Line, p: &Proc) {
-    let Ok(v) = std::fs::read(format!("/proc/{}/auxv", p.pid)) else { return }; let get = |k: u64| v.chunks_exact(16).find(|c| c[..8] == k.to_le_bytes()).map(|c| u64::from_le_bytes(c[8..].try_into().unwrap())); if let Some(at) = get(25) { let mut b = [0u8; 16]; p.chance(l.world, &mut b); p.write(at, &b); }
+    let Ok(v) = std::fs::read(format!("/proc/{}/auxv", p.pid)) else { return }; let get = |k: u64| v.chunks_exact(16).find(|c| c[..8] == k.to_le_bytes()).map(|c| u64::from_le_bytes(c[8..].try_into().unwrap())); if let Some(at) = get(25) { let mut b = [0u8; 16]; p.chance(&l.world, &mut b); p.write(at, &b); }
     let Some(base) = get(33) else { return }; let mut b = vec![]; let mut page = [0u8; 4096]; let end = std::fs::read_to_string(format!("/proc/{}/maps", p.pid)).ok().and_then(|m| m.lines().find_map(|l| { let (a, z) = l.split(' ').next()?.split_once('-')?; (u64::from_str_radix(a, 16).ok()? == base).then(|| u64::from_str_radix(z, 16).ok())? })).unwrap_or(base); while base + (b.len() as u64) < end && p.mem.read_exact_at(&mut page, base + b.len() as u64).is_ok() { b.extend_from_slice(&page); }
     let mut names = vec!["getrandom"]; if l.hidden { for (n, nr) in [("clock_gettime", SYS_clock_gettime), ("gettimeofday", SYS_gettimeofday), #[cfg(target_arch = "x86_64")] ("time", SYS_time)] { if !detour(p, base, &mut b, n, nr) { names.push(n); } } }
     for front in ["__vdso_", "__kernel_"] { for n in &names { let k = [front.as_bytes(), n.as_bytes(), b"\0"].concat(); for i in b.windows(k.len()).enumerate().filter(|(_, w)| *w == k).map(|(i, _)| i) { p.write(base + (i + front.len()) as u64, &b'!'); } } }
@@ -224,4 +224,4 @@ fn detour(p: &Proc, base: u64, b: &mut [u8], name: &str, nr: c_long) -> bool {
     if p.mem.write_all_at(&way, base + room as u64).is_err() || p.mem.write_all_at(&to, base + at as u64).is_err() { return false; } b[room..room + way.len()].copy_from_slice(&way); p.short.lock().unwrap().push((base + at as u64, was)); true
 }
 /// A life has caught up: the shortcuts lead where they always did.
-pub fn caught_up(w: &World) { let l: Vec<Arc<Line>> = LINES.lock().unwrap().iter().filter(|l| std::ptr::eq(l.world, w)).cloned().collect(); for l in l { for p in l.people.lock().unwrap().values() { for (at, was) in p.short.lock().unwrap().drain(..) { let _ = p.mem.write_all_at(&was, at); } } } }
+pub fn caught_up(w: &World) { let l: Vec<Arc<Line>> = LINES.lock().unwrap().iter().filter(|l| std::ptr::eq(&**l.world, w)).cloned().collect(); for l in l { for p in l.people.lock().unwrap().values() { for (at, was) in p.short.lock().unwrap().drain(..) { let _ = p.mem.write_all_at(&was, at); } } } }

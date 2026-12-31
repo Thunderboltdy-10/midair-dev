@@ -12,9 +12,12 @@ use std::process::{Child, Command, ExitStatus};
 pub fn now() -> i64 { let mut t: timespec = unsafe { std::mem::zeroed() }; unsafe { clock_gettime(CLOCK_REALTIME, &mut t) }; t.tv_sec * 1_000_000_000 + t.tv_nsec }
 /// Something that nobody can guess.
 pub fn secret() -> [u8; 32] { let mut b = [0u8; 32]; assert_eq!(unsafe { getentropy(b.as_mut_ptr() as _, 32) }, 0, "no chance on this system"); b }
-/// The piece of memory that midair shares with one life of a program.
-pub fn world(dir: &Path) -> io::Result<&'static World> { let f = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(dir.join("world"))?; let n = std::mem::size_of::<World>(); f.set_len(n as u64)?; let p = unsafe { mmap(std::ptr::null_mut(), n, PROT_READ | PROT_WRITE, MAP_SHARED, f.as_raw_fd(), 0) }; if p == MAP_FAILED { return Err(io::Error::last_os_error()); } Ok(unsafe { &*(p as *const World) }) }
-pub fn forget(w: &'static World) { unsafe { munmap(w as *const _ as _, std::mem::size_of::<World>()); } }
+/// The piece of memory that midair shares with one life of a program. It is there until nobody in midair looks at it any more.
+pub struct Ground(*const World); unsafe impl Send for Ground {} unsafe impl Sync for Ground {}
+impl std::ops::Deref for Ground { type Target = World; fn deref(&self) -> &World { unsafe { &*self.0 } } }
+impl Drop for Ground { fn drop(&mut self) { unsafe { munmap(self.0 as _, std::mem::size_of::<World>()); } } }
+pub type Shared = std::sync::Arc<Ground>;
+pub fn world(dir: &Path) -> io::Result<Shared> { let f = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(dir.join("world"))?; let n = std::mem::size_of::<World>(); f.set_len(n as u64)?; let p = unsafe { mmap(std::ptr::null_mut(), n, PROT_READ | PROT_WRITE, MAP_SHARED, f.as_raw_fd(), 0) }; if p == MAP_FAILED { return Err(io::Error::last_os_error()); } Ok(std::sync::Arc::new(Ground(p as *const World))) }
 #[cfg(target_os = "macos")] const LET_IN: &str = "DYLD_INSERT_LIBRARIES"; #[cfg(not(target_os = "macos"))] const LET_IN: &str = "LD_PRELOAD";
 /// Has a program start with `outside` between it and the system, in a group of its own.
 /// Every life of it finds its memory at the same places, because some programs draw their luck from there.
@@ -52,7 +55,7 @@ pub fn hear(s: &std::os::unix::net::UnixStream) -> Option<(String, Option<std::o
     let n = unsafe { recvmsg(s.as_raw_fd(), &mut m, 0) }; if n < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted { continue; } if n <= 0 { return None; } unsafe { let h = CMSG_FIRSTHDR(&m); if !h.is_null() && (*h).cmsg_level == SOL_SOCKET && (*h).cmsg_type == SCM_RIGHTS { let x = std::ptr::read_unaligned(CMSG_DATA(h) as *const c_int); fcntl(x, F_SETFD, FD_CLOEXEC); f = Some(std::os::fd::OwnedFd::from_raw_fd(x)); } } o.extend_from_slice(&b[..n as usize]); if o.last() == Some(&b'\n') { o.pop(); return Some((String::from_utf8(o).ok()?, f)); } } }
 #[cfg(target_os = "linux")] pub fn tell(s: &std::os::unix::net::UnixStream, t: &str, f: c_int) { let mut c = [0u64; 8]; let mut v = iovec { iov_base: t.as_ptr() as _, iov_len: t.len() }; unsafe { let mut m: msghdr = std::mem::zeroed(); m.msg_iov = &mut v; m.msg_iovlen = 1; m.msg_control = c.as_mut_ptr() as _; m.msg_controllen = CMSG_SPACE(4) as _; let h = CMSG_FIRSTHDR(&m); (*h).cmsg_level = SOL_SOCKET; (*h).cmsg_type = SCM_RIGHTS; (*h).cmsg_len = CMSG_LEN(4) as _; std::ptr::write_unaligned(CMSG_DATA(h) as *mut c_int, f); sendmsg(s.as_raw_fd(), &m, 0); } }
 /// What a process shares with midair, from its side.
-#[cfg(target_os = "linux")] pub fn peek(dir: &Path) -> Option<&'static World> { let f = std::fs::File::open(dir.join("world")).ok()?; let p = unsafe { mmap(std::ptr::null_mut(), std::mem::size_of::<World>(), PROT_READ, MAP_SHARED, f.as_raw_fd(), 0) }; (p != MAP_FAILED).then(|| unsafe { &*(p as *const World) }) }
+#[cfg(target_os = "linux")] pub fn peek(dir: &Path) -> Option<Ground> { let f = std::fs::File::open(dir.join("world")).ok()?; let p = unsafe { mmap(std::ptr::null_mut(), std::mem::size_of::<World>(), PROT_READ, MAP_SHARED, f.as_raw_fd(), 0) }; (p != MAP_FAILED).then(|| Ground(p as *const World)) }
 /// Waits until a process has ended.
 pub fn ended(c: &Child) { #[cfg(target_os = "linux")] unsafe { let f = syscall(SYS_pidfd_open, c.id(), 0) as c_int; if f >= 0 { let mut p = pollfd { fd: f, events: POLLIN, revents: 0 }; while poll(&mut p, 1, -1) < 0 {} close(f); } } #[cfg(not(target_os = "linux"))] let _ = c; }
 
