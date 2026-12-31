@@ -104,7 +104,9 @@ unsafe fn take(module: &str, at: H) { let kernel = module.eq_ignore_ascii_case("
 /// Where somebody who was already here leads to.
 unsafe fn turn_back(f: *const u8) -> Option<*const c_void> { if cfg!(target_arch = "x86_64") { let b = std::slice::from_raw_parts(f, 16); if b[..6] == [0xff, 0x25, 0, 0, 0, 0] { return Some(usize::from_le_bytes(b[6..14].try_into().unwrap()) as _); } } None }
 /// Says something where everybody can see it.
-fn tell_all(m: &str) { let m = format!("{m}\n"); let mut n = 0; unsafe { WriteFile(GetStdHandle(-12i32 as u32), m.as_ptr() as _, m.len() as u32, &mut n, std::ptr::null_mut()); } }
+/// Where that goes: what the program says of itself, or a file of this process in the directory `MIDAIR_TELL`.
+fn told_to() -> usize { static TO: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new(); TO.get_or_init(|| std::env::var_os("MIDAIR_TELL").and_then(|d| unsafe { open(&format!("{}\\{:08}", d.to_string_lossy(), pid()), 4, true, 0) }.ok()).map(|h| h as usize)).unwrap_or_else(|| unsafe { GetStdHandle(-12i32 as u32) } as usize) }
+fn tell_all(m: &str) { let m = format!("{m}\n"); let mut n = 0; unsafe { WriteFile(told_to() as H, m.as_ptr() as _, m.len() as u32, &mut n, std::ptr::null_mut()); } }
 unsafe fn turn_for(f: *const c_void, p: &Place) -> *const c_void { let w = turn(f, p.to); if !w.is_null() { p.was.store(w as _, SeqCst); } w }
 
 // ---- Clocks
@@ -235,7 +237,7 @@ unsafe fn me() -> (u64, u64, u64) { let t = THREAD.get(); if t.0 != 0 { return t
 /// Falls the way it fell the last time. Nobody else can know how, since the seed is a secret of this run.
 unsafe fn chance(p: *mut u8, n: usize) -> bool { let Some(w) = world() else { return false }; if ours() || p.is_null() { if doubt() { within(|| tell_all(&format!("chance: {n} of midair's own from {}", callers()))); } return false; } let (me, kids, k) = me(); THREAD.set((me, kids, k + 1)); let who = who(); within(|| { let b = std::slice::from_raw_parts_mut(p, n); books().chance(w, who, me, k + 1, b); if doubt() { tell_all(&format!("chance: {n} for {who:x}/{me:x}, the {}th: {:02x?} from {}", k + 1, &b[..n.min(4)], callers())); } }); true }
 fn callers() -> String { let mut a = [0usize; 24]; let n = unsafe { RtlCaptureStackBackTrace(1, 24, a.as_mut_ptr(), std::ptr::null_mut()) } as usize; a[..n].iter().map(|a| unsafe { let mut m = std::ptr::null_mut(); RtlPcToFileHeader(*a, &mut m); let mut b = [0u16; 512]; let k = GetModuleFileNameW(m, b.as_mut_ptr(), 512) as usize; format!("{}+{:x}", String::from_utf16_lossy(&b[..k]).rsplit('\\').next().unwrap_or(""), a - m as usize) }).collect::<Vec<_>>().join(" ") }
-fn doubt() -> bool { static D: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *D.get_or_init(|| std::env::var_os("MIDAIR_HIDDEN").is_some()) }
+fn doubt() -> bool { static D: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *D.get_or_init(|| std::env::var_os("MIDAIR_HIDDEN").or_else(|| std::env::var_os("MIDAIR_TELL")).is_some()) }
 static WHO: AtomicU64 = AtomicU64::new(0);
 /// Which process of the program this is: what it was started as and which one of those.
 fn who() -> u64 { let w = WHO.load(SeqCst); if w != 0 { return w; } let h = unsafe { within(|| std::env::args_os().fold(7, |h, a| a.as_encoded_bytes().iter().fold(mix(h, 1), |h, b| mix(h, *b as u64)))) }; let w = ask(&format!("who {h}")).and_then(|s| s.parse().ok()).unwrap_or(h).max(1); WHO.store(w, SeqCst); w }
