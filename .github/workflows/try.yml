@@ -15,6 +15,5 @@ jobs:
           Set-ExecutionPolicy RemoteSigned -Scope CurrentUser -Force; irm get.scoop.sh -OutFile s.ps1; ./s.ps1 -RunAsAdmin | Out-Null; foreach ($p in "racket") { "$HOME\scoop\shims\scoop install $p"; & "$HOME\scoop\shims\scoop.cmd" install $p | Select-Object -Last 1; "$HOME\scoop\apps\$p\current\bin", "$HOME\scoop\apps\$p\current" | ForEach-Object { if (Test-Path $_) { $_ >> $env:GITHUB_PATH } } }
       - run: |
           $v = 1
-          node test/again/run.js csharp java node; node test/again/run.js csharp java node
-          cd test/again; mkdir D:\a\tell | Out-Null; $env:MIDAIR_TELL = "D:\a\tell"; $env:PORT = 5577; $p = Start-Process -PassThru -NoNewWindow ../../rust/target/release/midair.exe "racket","more/shop.rkt"; Start-Sleep 8; Get-Process racket* | ForEach-Object { "$($_.Id) $($_.CPU) $($_.Path)"; $_.Threads | ForEach-Object { "  $($_.Id) $($_.ThreadState) $($_.WaitReason) $($_.TotalProcessorTime)" } }; Get-ChildItem D:\a\tell | ForEach-Object { "== $($_.Name)"; Get-Content $_ | Select-Object -Last 15 }; exit 0
-        env: { PATIENCE: 20000, MIDAIR_VERBOSE: 1, MIDAIR_DOUBT: 1 }
+          cd test/again; $env:PORT = 5577; $p = Start-Process -PassThru -NoNewWindow ../../rust/target/release/midair.exe "racket","more/shop.rkt"; Start-Sleep 8; Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe" | Format-List Name; Get-Process racket* | ForEach-Object { & "C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe" -pv -p $_.Id -c "~*kP;qd" }; exit 0
+        env: { PATIENCE: 20000, MIDAIR_VERBOSE: 1 }
