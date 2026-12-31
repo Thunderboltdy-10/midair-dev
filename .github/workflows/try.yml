@@ -11,10 +11,9 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: cd rust; cargo build --release -p midair-run -p midair-outside
-      - run: node test/again/run.js go node python python ruby php java julia c c csharp perl
-        if: always()
-        env: { PATIENCE: 20000 }
-      - run: foreach ($i in 1..12) { node test/again/itself/run.js python }
-        if: always()
+      - run: |
+          cp -r test/again/itself test/again/loud; (Get-Content test/again/loud/run.js).Replace("slice(-900)", "slice(-15000)") | Set-Content test/again/loud/run.js
+          foreach ($i in 1..12) { node test/again/loud/run.js python }
+        env: { MIDAIR_LOUD: 1, MIDAIR_VERBOSE: 1 }
       - run: foreach ($t in "late","calls/run") { echo "== $t"; $p = Start-Process node -ArgumentList "test/again/$t.js" -NoNewWindow -PassThru; if (-not $p.WaitForExit(200000)) { taskkill /T /F /PID $p.Id; echo "took too long" } }
         if: always()

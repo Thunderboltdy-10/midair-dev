@@ -69,10 +69,16 @@ static LOOSE: std::sync::Mutex<Vec<(PathBuf, PathBuf)>> = std::sync::Mutex::new(
 pub fn mapped(p: &str, dir: &Path) { loosen(Path::new(p), dir); }
 /// What something that went out of the way is called.
 pub fn loose(p: &Path) -> Option<PathBuf> { LOOSE.lock().unwrap().iter().find(|l| l.0 == p).map(|l| l.1.clone()) }
+/// Whether somebody listens there. That the address is taken says little: it is as long as anything is left of an old connection.
+pub fn listens(a: &SocketAddr) -> bool {
+    #[link(name = "iphlpapi")] extern "system" { fn GetExtendedTcpTable(t: *mut c_void, n: *mut u32, order: i32, family: u32, class: u32, z: u32) -> u32; }
+    let (family, row, at) = if a.is_ipv4() { (2, 6, 2) } else { (23, 14, 5) }; let mut n = 1u32 << 14; let mut b = vec![]; loop { b.resize(n as usize / 4 + 1, 0u32); match unsafe { GetExtendedTcpTable(b.as_mut_ptr() as _, &mut n, 0, family, 3, 0) } { 0 => break, 122 => n += 1 << 12, _ => return !free(a) } }
+    b[1..].chunks_exact(row).take(b[0] as usize).any(|r| (r[at] as u16).swap_bytes() == a.port())
+}
 /// Whether something is still on its way to the other side.
 pub fn underway(s: &TcpStream) -> bool { travels(s).is_some_and(|t| t.1 != 0) }
 /// How much has left in all, and how much of it has not arrived.
-fn travels(s: &TcpStream) -> Option<(u64, u64)> { let (mut i, mut n) = ([0u64; 32], 0u32); let v = 0u32; let r = unsafe { WSAIoctl(s.as_raw_socket() as usize, 0xd800_0027, &v as *const _ as _, 4, i.as_mut_ptr() as _, 256, &mut n, std::ptr::null_mut(), std::ptr::null_mut()) }; (r == 0 && n >= 56).then_some((i[6], i[3] >> 32)) }
+fn travels(s: &TcpStream) -> Option<(u64, u64)> { let (mut i, mut n) = ([0u64; 32], 0u32); let v = 0u32; let r = unsafe { WSAIoctl(s.as_raw_socket() as usize, 0xd800_0027, &v as *const _ as _, 4, i.as_mut_ptr() as _, 256, &mut n, std::ptr::null_mut(), std::ptr::null_mut()) }; /* What was sent to somebody who is gone never arrives. */ (r == 0 && n >= 56 && matches!(i[0] as u32, 4..=9)).then_some((i[6], i[3] >> 32)) }
 /// Sends something on its way, which here may begin a little later.
 pub fn hand(s: &TcpStream, b: &[u8]) -> bool { use std::io::Write; let was = travels(s); if (&*s).write_all(b).is_err() { return false; } if let Some((was, _)) = was { let t = std::time::Instant::now(); while travels(s).is_some_and(|t| t.0 < was + b.len() as u64) && t.elapsed() < std::time::Duration::from_millis(5) { std::hint::spin_loop(); } } true }
 pub fn code(s: ExitStatus) -> i32 { s.code().unwrap_or(1) }
