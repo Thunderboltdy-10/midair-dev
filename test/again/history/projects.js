@@ -38,7 +38,7 @@ export const projects = {
   },
   /* A chat in Rails, with Redis beside it. It wants Ruby 4. */
   campfire: {
-    from: 'basecamp/once-campfire', only: ['app', 'lib', 'config', 'db', 'bin', 'public', 'vendor', 'script', 'config.ru', 'Rakefile', 'Gemfile', 'Gemfile.lock', '.ruby-version'], needs: ['Gemfile.lock', 'Gemfile', '.ruby-version'], ready: 'BUNDLE_PATH=gems bundle install -j4', parts: ['gems'], drawn: /(?<=\/(join|qr_code)\/)[\w-]+|(?<=(csrf-token" content|authenticity_token" value|[a-z-]+-session-value|nonce)=")[^"]*|(?<=(signed-stream-name|data-direct-upload-url|data-[a-z-]*(sgid|token)[a-z-]*)=")[^"]*/g,
+    from: 'basecamp/once-campfire', only: ['app', 'lib', 'config', 'db', 'bin', 'public', 'vendor', 'script', 'config.ru', 'Rakefile', 'Gemfile', 'Gemfile.lock', '.ruby-version'], needs: ['Gemfile.lock', 'Gemfile', '.ruby-version'], ready: 'BUNDLE_PATH=gems bundle install -j4', parts: ['gems'], drawn: /eyJ[\w%+=]+--[0-9a-f]{40,64}|(?<=\/(join|qr_code)\/)[\w-]+|(?<=(csrf-token" content|authenticity_token" value|[a-z-]+-session-value|nonce)=")[^"]*|(?<=(signed-stream-name|data-direct-upload-url|data-[a-z-]*(sgid|token)[a-z-]*)=")[^"]*/g,
     before: () => 'mkdir -p tmp storage/db log && REDIS_URL=redis://localhost:1 BUNDLE_PATH=gems bin/rails db:prepare',
     start: (port) => ['sh', '-c', `redis-server --port ${+port + 1} --save "" > /dev/null & BUNDLE_PATH=gems REDIS_URL=redis://localhost:${+port + 1} PORT=${port} WEB_CONCURRENCY=0 JOB_CONCURRENCY=0 SECRET_KEY_BASE=${'5'.repeat(64)} exec bin/rails server`],
     async use(web, n, me) {
@@ -46,6 +46,24 @@ export const projects = {
       if (!me.in) { me.token = token(await web('/first_run')); await web('/first_run', form({ 'user[name]': 'Ann', 'user[email_address]': 'ann@example.org', 'user[password]': 'secret-pass-1' })); me.in = true; } me.token = token(await web('/rooms/1'));
       const r = await web('/rooms/1/messages', form({ 'message[body]': `<div>words ${n} and <strong>more</strong></div>`, 'message[client_message_id]': `c${n}` })), id = /messages\/(\d+)/.exec(r.text)?.[1] ?? 0; await web(`/rooms/1/messages/${id}`); await web(`/rooms/1/messages/${id}`, form({ 'message[body]': `<div>changed ${n}</div>` }, 'PATCH')); await web(`/messages/${id}/boosts`, form({ 'boost[content]': '👍' }));
       if (n % 3 === 2) await web(`/rooms/1/messages/${id}`, form({}, 'DELETE')); if (n % 3 === 1) await web('/rooms/opens', form({ 'room[name]': `Room ${n}` })); await web('/rooms/1/messages'); await web('/searches?q=words'); await web('/users/me/sidebar'); await web('/users/me/profile'); await web('/account/edit'); await web('/nothing');
+    },
+  },
+  /* A whole backend in one Go program, with a database of its own. */
+  pocketbase: {
+    from: 'pocketbase/pocketbase', only: ['apis', 'cmd', 'core', 'daos', 'examples/base', 'forms', 'mails', 'migrations', 'plugins', 'tools', 'go.mod', 'pocketbase.go'], build: 'go build -o pb ./examples/base', made: ['pb'], before: () => './pb superuser upsert ann@example.org secret-pass-1 --dir data', drawn: /eyJ[\w-]+\.[\w-]+\.[\w-]+|\b[a-z0-9]{15}\b/g, start: (port) => ['./pb', 'serve', `--http=127.0.0.1:${port}`, '--dir', 'data'],
+    async use(web, n, me) {
+      if (!me.in) { me.in = (await web('/api/collections/_superusers/auth-with-password', json({ identity: 'ann@example.org', password: 'secret-pass-1' }))).json?.token; await web('/api/collections', json({ name: 'things', type: 'base', listRule: '', viewRule: '', createRule: '', updateRule: '', deleteRule: '', fields: [{ name: 'title', type: 'text', required: true }, { name: 'price', type: 'number' }, { name: 'more', type: 'json' }] }, 'POST', { authorization: me.in })); }
+      const { json: t } = await web('/api/collections/things/records', json({ title: `thing ${n}`, price: n * 3, more: { a: [n] } })); await web(`/api/collections/things/records/${t?.id}`, json({ price: n * 5 }, 'PATCH')); await web(`/api/collections/things/records/${t?.id}`); await web('/api/collections/things/records?sort=-price&filter=(price>5)&perPage=5'); await web('/api/collections/things/records', json({ price: 'x' })); await web('/api/collections/users/records', json({ email: `u${n}@example.org`, password: 'secret-pass-2', passwordConfirm: 'secret-pass-2' })); await web('/api/collections/users/auth-with-password', json({ identity: `u${n}@example.org`, password: 'secret-pass-2' }));
+      if (n % 3 === 2) await web(`/api/collections/things/records/${t?.id}`, { method: 'DELETE' }); await web('/api/health'); await web('/api/settings', { headers: { authorization: me.in } }); await web('/api/collections', { headers: { authorization: me.in } }); await web('/nothing');
+    },
+  },
+  /* Programs that people draw, and that Node-RED runs. */
+  'node-red': {
+    from: 'node-red/node-red', only: ['packages', 'package.json', '.npmrc'], needs: ['package.json'], ready: 'npm install --no-audit --no-fund --ignore-scripts --omit=dev', drawn: /(?<="rev":")[0-9a-f]+/g, files: { 'settings.js': "module.exports = { flowFile: 'flows.json', credentialSecret: 'x', disableEditor: true, telemetry: { enabled: false }, uiHost: '127.0.0.1', functionExternalModules: false, logging: { console: { level: 'info', metrics: false, audit: false } } };\n" },
+    before: () => 'mkdir -p data', start: (port) => ['node', 'packages/node_modules/node-red/red.js', '-u', 'data', '-p', port, '-s', 'settings.js'],
+    async use(web, n) {
+      const z = 't1', flow = (n) => [{ id: z, type: 'tab', label: 'one' }, { id: 'i1', z, type: 'http in', url: '/count', method: 'get', wires: [['f1']] }, { id: 'f1', z, type: 'function', func: `const c = (flow.get('c') || 0) + 1; flow.set('c', c); msg.payload = { c, step: ${n}, q: msg.req.query }; return msg;`, outputs: 1, wires: [['s1']] }, { id: 's1', z, type: 'switch', property: 'payload.c', rules: [{ t: 'lt', v: '1000', vt: 'num' }], wires: [['c1']] }, { id: 'c1', z, type: 'change', rules: [{ t: 'set', p: 'payload.seen', to: 'true', tot: 'bool' }], wires: [['r1']] }, { id: 'r1', z, type: 'http response', wires: [] }, { id: 'j1', z, type: 'inject', repeat: '0.5', props: [{ p: 'payload' }], payload: '1', payloadType: 'num', wires: [['g1']] }, { id: 'g1', z, type: 'function', func: "flow.set('ticks', (flow.get('ticks') || 0) + 1);", wires: [[]] }];
+      await web('/flows', json(flow(n))); /* It answers before what was drawn is running. */ await new Promise((r) => setTimeout(r, 200)); await web('/count?a=1'); await web('/count'); await web('/flows'); await web('/flow/t1'); await web('/nodes', { headers: { accept: 'application/json' } }); await web('/context/flow/t1/c'); await web('/settings'); await web('/count?b=2'); await web('/nothing');
     },
   },
   kanboard: {
