@@ -12,8 +12,9 @@ jobs:
         with: { node-version: 22 }
       - run: cd rust; cargo build --release -p midair-run -p midair-outside; rustup target add x86_64-pc-windows-msvc; cargo build --release -p midair-run -p midair-outside --target x86_64-pc-windows-msvc; mkdir target/release/x64; cp target/x86_64-pc-windows-msvc/release/midair.exe, target/x86_64-pc-windows-msvc/release/midair_outside.dll target/release/x64/
       - run: |
-          Set-ExecutionPolicy RemoteSigned -Scope CurrentUser -Force; irm get.scoop.sh -OutFile s.ps1; ./s.ps1 -RunAsAdmin | Out-Null; foreach ($p in "erlang", "elixir", "racket") { "$HOME\scoop\shims\scoop install $p"; & "$HOME\scoop\shims\scoop.cmd" install $p | Select-Object -Last 1; "$HOME\scoop\apps\$p\current\bin", "$HOME\scoop\apps\$p\current" | ForEach-Object { if (Test-Path $_) { $_ >> $env:GITHUB_PATH } } }
+          Set-ExecutionPolicy RemoteSigned -Scope CurrentUser -Force; irm get.scoop.sh -OutFile s.ps1; ./s.ps1 -RunAsAdmin | Out-Null; foreach ($p in "racket") { "$HOME\scoop\shims\scoop install $p"; & "$HOME\scoop\shims\scoop.cmd" install $p | Select-Object -Last 1; "$HOME\scoop\apps\$p\current\bin", "$HOME\scoop\apps\$p\current" | ForEach-Object { if (Test-Path $_) { $_ >> $env:GITHUB_PATH } } }
       - run: |
           $v = 1
-          mkdir D:\a\tell | Out-Null; $env:MIDAIR_TELL = "D:\a\tell"; foreach ($t in "erlang", "erlang", "elixir") { node test/again/run.js $t; Get-ChildItem D:\a\tell | ForEach-Object { "== $($_.Name)"; $all = Get-Content $_; $at = [array]::FindIndex($all, [Predicate[string]]{ param($x) $x.StartsWith("chance") }); if ($at -ge 0) { $all[($at - 12)..($at + 14)] }  } }
-        env: { PATIENCE: 20000, MIDAIR_VERBOSE: 1, LINES_SHOWN: 1 }
+          cd test/again; node windows/ask.mjs racket more/shop.rkt
+          $env:MIDAIR_LOUD = 1; $v = Get-Content run.js; $v.Replace('console.log(`${name}: ${n} sales', 'console.log(said); console.log(`${name}: ${n} sales') | Set-Content loud.js; node loud.js csharp java
+        env: { PATIENCE: 20000, MIDAIR_VERBOSE: 1 }
