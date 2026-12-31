@@ -8,5 +8,5 @@ description = "Runs any program, in any language, and lets it take on new versio
 name = "midair"
 path = "src/main.rs"
 
-[dependencies]
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"

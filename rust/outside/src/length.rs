@@ -1,5 +1,7 @@
 /// How long an instruction of this processor is. None where there cannot be one.
-pub fn length(b: &[u8]) -> Option<usize> {
+pub fn length(b: &[u8]) -> Option<usize> { laid(b).map(|p| p.0) }
+/// The same, and where in it the distance to a place stands that is given as seen from here, if there is one.
+pub fn laid(b: &[u8]) -> Option<(usize, Option<usize>)> { let mut near = None;
     let at = |i: usize| b.get(i).copied(); let (mut i, mut short, mut wide) = (0, false, false);
     loop { match at(i)? { 0x66 => short = true, 0x26 | 0x2e | 0x36 | 0x3e | 0x64 | 0x65 | 0x67 | 0xf0 | 0xf2 | 0xf3 => {} _ => break } i += 1; if i > 14 { return None; } }
     if at(i)? & 0xf0 == 0x40 { wide = at(i)? & 8 != 0; i += 1; } let number = if short && !wide { 2 } else { 4 }; let op = at(i)?; i += 1;
@@ -14,6 +16,6 @@ pub fn length(b: &[u8]) -> Option<usize> {
         0x63 | 0x84..=0x8f | 0xd0..=0xd3 | 0xd8..=0xdf | 0xfe | 0xff => (true, 0), 0x68 | 0xa9 => (false, number), 0x69 | 0x81 | 0xc7 => (true, number), 0x6b | 0x80 | 0x83 | 0xc0 | 0xc1 | 0xc6 => (true, 1),
         0x6a | 0x70..=0x7f | 0xa8 | 0xb0..=0xb7 | 0xcd | 0xe0..=0xe7 | 0xeb => (false, 1), 0xa0..=0xa3 => (false, 8), 0xb8..=0xbf => (false, if wide { 8 } else { number }), 0xc2 | 0xca => (false, 2), 0xc8 => (false, 3), 0xe8 | 0xe9 => (false, 4),
         0xf6 | 0xf7 => (true, if at(i)? >> 3 & 7 < 2 { if op == 0xf6 { 1 } else { number } } else { 0 }), _ => return None };
-    if place { let m = at(i)?; i += 1; let (how, on) = (m >> 6, m & 7); if how != 3 && on == 4 { if how == 0 && at(i)? & 7 == 5 { rest += 4; } i += 1; } match how { 0 if on == 5 => rest += 4, 1 => rest += 1, 2 => rest += 4, _ => {} } place = false; } let _ = place;
-    if i + rest <= b.len() && i + rest <= 15 { Some(i + rest) } else { None }
+    if place { let m = at(i)?; i += 1; let (how, on) = (m >> 6, m & 7); if how != 3 && on == 4 { if how == 0 && at(i)? & 7 == 5 { rest += 4; } i += 1; } match how { 0 if on == 5 => { near = Some(i); rest += 4 } 1 => rest += 1, 2 => rest += 4, _ => {} } place = false; } let _ = place;
+    if i + rest <= b.len() && i + rest <= 15 { Some((i + rest, near)) } else { None }
 }

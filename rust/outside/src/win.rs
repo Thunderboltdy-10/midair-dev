@@ -1,0 +1,243 @@
+// The part for Windows. Every program there, whatever it is written in, asks the system through the same few doors: the functions of ntdll that go to the
+// system itself, the clocks, the sources of chance, and the sockets. Midair stands right behind those doors.
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicI64, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
+
+type H = *mut c_void; type P = *mut c_void; type St = i32;
+include!("world.rs"); include!("inject.rs"); include!("length.rs");
+
+#[link(name = "kernel32")] extern "system" {
+    fn GetEnvironmentVariableW(n: *const u16, b: *mut u16, k: u32) -> u32; fn CreateFileW(n: *const u16, a: u32, s: u32, p: P, c: u32, f: u32, t: H) -> H; fn ReadFile(f: H, b: P, n: u32, r: *mut u32, o: P) -> i32; fn WriteFile(f: H, b: *const c_void, n: u32, w: *mut u32, o: P) -> i32; fn WaitNamedPipeW(n: *const u16, t: u32) -> i32;
+    fn CreateFileMappingW(f: H, a: P, g: u32, hi: u32, lo: u32, n: *const u16) -> H; fn MapViewOfFile(m: H, a: u32, hi: u32, lo: u32, n: usize) -> P; fn GetLastError() -> u32; fn SetLastError(e: u32); fn GetCurrentThreadId() -> u32; fn GetCurrentProcessId() -> u32; fn GetThreadId(t: H) -> u32; fn VirtualAlloc(a: P, n: usize, t: u32, g: u32) -> P; fn VirtualProtect(a: P, n: usize, g: u32, o: *mut u32) -> i32;
+    #[cfg_attr(target_arch = "x86_64", allow(dead_code))] fn FlushInstructionCache(p: H, a: P, n: usize) -> i32; fn GetModuleFileNameW(m: H, b: *mut u16, n: u32) -> u32; fn GetFinalPathNameByHandleW(f: H, b: *mut u16, n: u32, g: u32) -> u32; fn GetFileType(f: H) -> u32; fn ResumeThread(t: H) -> u32; fn FileTimeToSystemTime(f: *const u64, s: P) -> i32; fn SystemTimeToTzSpecificLocalTime(z: P, a: P, b: P) -> i32; fn GetFileInformationByHandle(f: H, b: P) -> i32; fn CreateThread(a: P, n: usize, f: unsafe extern "system" fn(P) -> u32, p: P, g: u32, i: *mut u32) -> H;
+}
+#[link(name = "ntdll")] extern "system" { fn RtlGetSystemTimePrecise() -> i64; fn NtSetTimerResolution(n: u32, on: u8, was: *mut u32) -> St; fn LdrRegisterDllNotification(f: u32, c: unsafe extern "system" fn(u32, *const Loaded, P), x: P, k: *mut P) -> St; }
+#[repr(C)] struct Text { n: u16, max: u16, p: *mut u16 }
+#[repr(C)] struct Loaded { flags: u32, full: *const Text, base: *const Text, at: H, size: u32 }
+#[repr(C)] struct Attributes { n: u32, root: H, name: *mut Text, flags: u32, safe: P, how: P }
+const SEC: i64 = 1_000_000_000; const TIMEOUT: St = 0x102; const EPOCH: i64 = 116_444_736_000_000_000;
+
+// ---- The world
+
+static WORLD: AtomicPtr<World> = AtomicPtr::new(std::ptr::null_mut()); static OWN: AtomicPtr<Book> = AtomicPtr::new(std::ptr::null_mut()); static OLD: AtomicPtr<Book> = AtomicPtr::new(std::ptr::null_mut());
+static LIFE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+fn books() -> Books { Books { own: OWN.load(Relaxed), old: OLD.load(Relaxed) } }
+#[inline] fn world() -> Option<&'static World> { let p = WORLD.load(Acquire); (!p.is_null()).then(|| unsafe { &*p }) }
+/// The world, while the program is living through something again.
+#[inline] fn again() -> Option<&'static World> { world().filter(|w| w.again.load(Acquire) != 0) }
+unsafe fn map(f: &std::path::Path, write: bool, n: usize) -> P { let n_ = wide(f.as_os_str()); let h = CreateFileW(n_.as_ptr(), if write { 0xc000_0000 } else { 0x8000_0000 }, 7, std::ptr::null_mut(), 3, 0, std::ptr::null_mut()); if h as isize == -1 { return std::ptr::null_mut(); } let m = CreateFileMappingW(h, std::ptr::null_mut(), if write { 4 } else { 2 }, 0, 0, std::ptr::null()); CloseHandle(h); if m.is_null() { return m; } let p = MapViewOfFile(m, if write { 6 } else { 4 }, 0, 0, n); CloseHandle(m); p }
+
+std::thread_local! {
+    /** Set while midair itself is at work in this thread. */ static IN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /** Which thread this is, how many it began itself, and how many times it asked for chance. */ static THREAD: std::cell::Cell<(u64, u64, u64)> = const { std::cell::Cell::new((0, 0, 0)) };
+}
+/// Runs something of midair's own: whatever it asks the system for is not the program's business.
+unsafe fn within<R>(f: impl FnOnce() -> R) -> R { let e = GetLastError(); let was = IN.replace(true); let r = f(); IN.set(was); SetLastError(e); r }
+fn ours() -> bool { IN.get() }
+/// Asks midair something, and waits for the answer.
+fn ask(what: &str) -> Option<String> { let w = world()?; w.asking.fetch_add(1, SeqCst); let r = unsafe { within(|| put(what)) }; w.asking.fetch_sub(1, SeqCst); r }
+unsafe fn put(what: &str) -> Option<String> {
+    let d = LIFE.get()?; let hub = wide(format!(r"\\.\pipe\{}", d.parent()?.file_name()?.to_string_lossy()).as_ref()); let m = format!("{} {} {what}\n", d.file_name()?.to_string_lossy(), GetCurrentProcessId());
+    let mut h; let mut k = 0; loop { h = CreateFileW(hub.as_ptr(), 0xc000_0000, 0, std::ptr::null_mut(), 3, 0, std::ptr::null_mut()); if h as isize != -1 { break; } k += 1; if k > 2000 || !matches!(GetLastError(), 231 | 2) { return None; } if GetLastError() == 2 { doze(1_000_000); } else { WaitNamedPipeW(hub.as_ptr(), 1000); } }
+    let mut n = 0; let mut o = vec![]; if WriteFile(h, m.as_ptr() as _, m.len() as u32, &mut n, std::ptr::null_mut()) != 0 { let mut b = [0u8; 1024]; while ReadFile(h, b.as_mut_ptr() as _, 1024, &mut n, std::ptr::null_mut()) != 0 && n > 0 { o.extend_from_slice(&b[..n as usize]); if o.last() == Some(&b'\n') { break; } } } CloseHandle(h); if o.pop() != Some(b'\n') { return None; } String::from_utf8(o).ok()
+}
+
+// ---- Taking the place of a function
+
+/// Has everybody who calls the function at `at` come to `to` instead. What was there goes on to work from another place, which is what this gives back.
+unsafe fn turn(at: *const c_void, to: *const c_void) -> *const c_void {
+    static ROOM: AtomicUsize = AtomicUsize::new(0); static USED: AtomicUsize = AtomicUsize::new(0); let at = at as usize; let far = |a: usize, b: usize| a.abs_diff(b) > 0x7000_0000;
+    // A place for what was there, near enough for a short jump.
+    let mut room = ROOM.load(SeqCst); if room == 0 || far(room, at) || USED.load(SeqCst) > 0xff00 { room = 0; let mut a = at & !0xffff; for _ in 0..0x6000 { a = a.wrapping_sub(0x10000); let p = VirtualAlloc(a as P, 0x10000, 0x3000, 0x40) as usize; if p != 0 { room = p; break; } } if room == 0 { return std::ptr::null(); } ROOM.store(room, SeqCst); USED.store(0, SeqCst); }
+    let here = room + USED.fetch_add(80, SeqCst); let code = std::slice::from_raw_parts(at as *const u8, 40);
+    #[cfg(target_arch = "x86_64")] { let mut n = 0; let mut o = vec![]; while n < 5 { let Some((l, near)) = laid(&code[n..]) else { return std::ptr::null() }; let one = &code[n..n + l]; if matches!(one[0], 0x70..=0x7f | 0xe0..=0xe3 | 0xe8 | 0xe9 | 0xeb) || one[0] == 0x0f && one[1] & 0xf0 == 0x80 { return std::ptr::null(); }
+            let k = o.len(); o.extend_from_slice(one); if let Some(i) = near { let d = i32::from_le_bytes(one[i..i + 4].try_into().unwrap()) as i64 + (at + n) as i64 - (here + k) as i64; let Ok(d) = i32::try_from(d) else { return std::ptr::null() }; o[k + i..k + i + 4].copy_from_slice(&d.to_le_bytes()); } n += l; }
+        let far_jump = |t: usize| -> Vec<u8> { [&[0xff, 0x25, 0, 0, 0, 0][..], &t.to_le_bytes()].concat() }; o.extend(far_jump(at + n)); let door = here + 48; std::ptr::copy_nonoverlapping(o.as_ptr(), here as *mut u8, o.len().min(48)); let j = far_jump(to as usize); std::ptr::copy_nonoverlapping(j.as_ptr(), door as *mut u8, j.len());
+        let mut new = [0x90u8; 8]; new.copy_from_slice(&code[..8]); new[0] = 0xe9; new[1..5].copy_from_slice(&((door as i64 - (at + 5) as i64) as i32).to_le_bytes()); let mut was = 0; if o.len() > 48 || VirtualProtect(at as P, 8, 0x40, &mut was) == 0 { return std::ptr::null(); } if at % 8 == 0 { (*(at as *const AtomicU64)).store(u64::from_le_bytes(new), SeqCst); } else { std::ptr::copy_nonoverlapping(new.as_ptr(), at as *mut u8, 5); } VirtualProtect(at as P, 8, was, &mut was); }
+    #[cfg(target_arch = "aarch64")] { let i = u32::from_le_bytes(code[..4].try_into().unwrap()); /* Whatever says where something is as seen from here cannot go elsewhere. */ if i & 0x1f00_0000 == 0x1000_0000 || i & 0x3b00_0000 == 0x1800_0000 || i & 0x7c00_0000 == 0x1400_0000 || i & 0x7e00_0000 == 0x3400_0000 || i & 0x7e00_0000 == 0x3600_0000 || i & 0xff00_0000 == 0x5400_0000 { return std::ptr::null(); }
+        let far_jump = |t: usize| -> [u32; 4] { [0x5800_0050, 0xd61f_0200, t as u32, (t >> 32) as u32] }; let o = here as *mut u32; *o = i; for (k, w) in far_jump(at + 4).into_iter().enumerate() { *o.add(1 + k) = w; } let door = here + 48; for (k, w) in far_jump(to as usize).into_iter().enumerate() { *(door as *mut u32).add(k) = w; }
+        let d = door as i64 - at as i64; if d.abs() >= 1 << 27 { return std::ptr::null(); } let mut was = 0; if VirtualProtect(at as P, 4, 0x40, &mut was) == 0 { return std::ptr::null(); } (*(at as *const AtomicU32)).store(0x1400_0000 | (d >> 2) as u32 & 0x03ff_ffff, SeqCst); VirtualProtect(at as P, 4, was, &mut was); FlushInstructionCache(GetCurrentProcess(), here as P, 80); FlushInstructionCache(GetCurrentProcess(), at as P, 4); }
+    here as *const c_void
+}
+/// Many functions only lead on to another one.
+unsafe fn led(mut p: *const u8) -> *const u8 { for _ in 0..8 { let b = std::slice::from_raw_parts(p, 7); let d = |i: usize| i32::from_le_bytes(b[i..i + 4].try_into().unwrap()) as isize; if cfg!(target_arch = "aarch64") { let w = |i: usize| u32::from_le_bytes(std::slice::from_raw_parts(p.add(i * 4), 4).try_into().unwrap()); let i = w(0); if i >> 26 == 5 { p = p.offset((((i << 6) as i32) >> 4) as isize); continue; }
+        // adrp x16; ldr x16, [x16, …]; br x16
+        if i & 0x9f00_001f == 0x9000_0010 && w(1) & 0xffc0_03ff == 0xf940_0210 && w(2) == 0xd61f_0200 { let page = (p as isize & !0xfff) + ((((i >> 5 & 0x7ffff) << 2 | i >> 29 & 3) << 11) as i32 as isize >> 11 << 12); p = *((page + ((w(1) >> 10 & 0xfff) * 8) as isize) as *const *const u8); continue; } return p; }
+    p = match b { [0xe9, ..] => p.offset(5 + d(1)), [0xeb, ..] => p.offset(2 + b[1] as i8 as isize), [0xff, 0x25, ..] => *(p.offset(6 + d(2)) as *const *const u8), [0x48, 0xff, 0x25, ..] => *(p.offset(7 + d(3)) as *const *const u8), _ => return p }; } p }
+/// The functions whose place is taken: for each the module, its name, what comes instead, and where what was there is now.
+struct Place { of: &'static str, name: &'static std::ffi::CStr, to: *const c_void, was: &'static AtomicPtr<c_void> } unsafe impl Sync for Place {}
+macro_rules! places { ($($m:literal $n:ident($($a:ident: $t:ty),*) -> $r:ty $b:block)*) => {
+    #[allow(non_snake_case)] mod was { use super::*; $(pub static $n: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());)* }
+    #[allow(non_snake_case)] mod real { use super::*; $(#[allow(dead_code, clippy::too_many_arguments)] #[inline] pub unsafe fn $n($($a: $t),*) -> $r { std::mem::transmute::<*mut c_void, unsafe extern "system" fn($($t),*) -> $r>(super::was::$n.load(Relaxed))($($a),*) })* }
+    #[allow(non_snake_case)] mod mine { use super::*; $(#[allow(clippy::too_many_arguments)] pub unsafe extern "system" fn $n($($a: $t),*) -> $r $b)* }
+    static PLACES: &[Place] = &[$(Place { of: $m, name: match std::ffi::CStr::from_bytes_with_nul(concat!(stringify!($n), "\0").as_bytes()) { Ok(s) => s, Err(_) => panic!() }, to: mine::$n as *const c_void, was: &was::$n }),*];
+} }
+/// Takes all places in a module that is there now.
+unsafe fn take(module: &str, at: H) { for p in PLACES.iter().filter(|p| p.of.eq_ignore_ascii_case(module)) { let f = GetProcAddress(at, p.name.as_ptr() as _) as *const u8; if f.is_null() { continue; } let f = led(f); if !p.was.load(SeqCst).is_null() || f == p.to as *const u8 { continue; } /* Until it is known where the real one is, nobody may come here. */ let w = turn_for(f as _, p); if w.is_null() { if std::env::var_os("MIDAIR_DOUBT").is_some() { eprintln!("midair could not take the place of {:?}: {:02x?}", p.name, std::slice::from_raw_parts(f, 16)); } } } }
+unsafe fn turn_for(f: *const c_void, p: &Place) -> *const c_void { let w = turn(f, p.to); if !w.is_null() { p.was.store(w as _, SeqCst); } w }
+
+// ---- Clocks
+
+/// The real time, in nanoseconds since 1970.
+unsafe fn real_now() -> i64 { (RtlGetSystemTimePrecise() - EPOCH) * 100 }
+fn lag() -> i64 { world().map_or(0, |w| w.lag.load(Acquire)) }
+/// What the program's clock says.
+unsafe fn now() -> i64 { real_now() - lag() }
+/// The time of day as the program is told it. Whoever asks for it all the time does not make anything of every answer.
+unsafe fn day() -> i64 { let n = now(); let Some(w) = world() else { return n }; if ours() { return n; } std::thread_local! { static T: std::cell::Cell<(u64, u64, i64)> = const { std::cell::Cell::new((0, 0, 0)) }; } let turn = w.turn.load(SeqCst); let (was, k, last) = T.get(); let k = if was == turn { k } else { 0 }; let n = if k < OFTEN { let me = me().0; books().clock(w, who(), me, k, turn, n) } else { n }.max(if (last - n).abs() < 2 * SEC { last } else { 0 }); T.set((turn, k + 1, n)); n }
+fn filetime(n: i64) -> i64 { n / 100 + EPOCH }
+/// The system keeps the time since it was started on a page that everybody can read, in tenths of microseconds.
+unsafe fn since_start(at: usize) -> i64 { let p = at as *const AtomicU32; loop { let hi = (*p.add(1)).load(Acquire); let lo = (*p).load(Acquire); if (*p.add(2)).load(Acquire) == hi { return (hi as i64) << 32 | lo as i64; } } }
+unsafe fn ticks() -> i64 { since_start(0x7ffe_0008) - lag() / 100 }
+
+// ---- Waiting
+
+unsafe fn doze(n: i64) { let t = -(n / 100).max(1); real::NtDelayExecution(0, &t); }
+/// Waits until `end` by the program's clock, a little at a time, since that clock may jump. `turn` waits for that long and says what came, if anything did.
+unsafe fn wait<R>(w: &World, end: i64, mut turn: impl FnMut(i64) -> Option<R>) -> Option<R> {
+    let me = GetCurrentThreadId(); let first = (me as usize * 7) % SLOTS; let mut slot = None; for i in 0..SLOTS { let s = &w.waits[(first + i) % SLOTS]; if s.who.compare_exchange(0, me, SeqCst, Relaxed).is_ok() { s.nth.fetch_add(1, SeqCst); s.end.store(end, SeqCst); slot = Some(s); break; } }
+    static FINE: AtomicU32 = AtomicU32::new(0); if FINE.swap(1, SeqCst) == 0 { let mut o = 0; NtSetTimerResolution(5000, 1, &mut o); }
+    let r = loop { let left = end - now(); if left <= 0 { break turn(0); } let again = w.again.load(Acquire) != 0; if let Some(r) = turn(if again { left.min(300_000) } else { left }) { break Some(r); } };
+    if let Some(s) = slot { s.end.store(0, SeqCst); s.who.store(0, SeqCst); } r
+}
+/// Something that waits for a time or until something happens, as the system has it: less than nothing is from now on, more is a time of day.
+unsafe fn until(t: *const i64, f: impl Fn(*const i64) -> St) -> St { if t.is_null() { return f(t); } let d = *t; let Some(w) = again() else { return f(t) }; if d == 0 || d == i64::MIN || ours() { return f(t); } let end = if d < 0 { now().saturating_add(d.saturating_neg().saturating_mul(100)) } else { (d - EPOCH).saturating_mul(100) }; wait(w, end, |k| { let t = -(k / 100); let r = f(&t); (r != TIMEOUT).then_some(r) }).unwrap_or(TIMEOUT) }
+
+/// The program's timers, while its clock jumps: when each goes off next by that clock, how often after that, and how to have the system do it.
+struct Timer { at: usize, end: i64, every: i64, set: Box<dyn Fn(i64) + Send> }
+static TIMERS: std::sync::Mutex<Vec<Timer>> = std::sync::Mutex::new(vec![]); static NEWS: AtomicU32 = AtomicU32::new(0); static KEEPER: AtomicU32 = AtomicU32::new(0);
+/// A timer is set. `set` sets the real one to some time from now.
+unsafe fn timer(h: H, due: i64, every: i64, set: impl Fn(i64) -> St + Send + 'static) -> Option<St> {
+    again()?; if ours() { return None; } let end = if due < 0 { now() - due * 100 } else { (due - EPOCH) * 100 }; let r = set(-(100 * 86_400 * SEC / 100)); if r < 0 { return Some(r); } within(|| { let mut l = TIMERS.lock().unwrap(); l.retain(|t| t.at != h as usize); l.push(Timer { at: h as usize, end, every, set: Box::new(move |t| { set(t); }) }); NEWS.fetch_add(1, SeqCst); if KEEPER.swap(1, SeqCst) == 0 { drop(l); let t = CreateThread(std::ptr::null_mut(), 1 << 16, keep, std::ptr::null_mut(), 0, std::ptr::null_mut()); if !t.is_null() { CloseHandle(t); } } }); Some(r)
+}
+unsafe fn no_timer(h: H) { if KEEPER.load(SeqCst) != 0 && !ours() { within(|| TIMERS.lock().unwrap().retain(|t| t.at != h as usize)); } }
+/// Has the timers go off when the program's clock says so, and leaves them to the system once that clock is the real one.
+unsafe extern "system" fn keep(_: P) -> u32 { IN.set(true); loop { let news = NEWS.load(SeqCst); let Some(w) = again() else { let mut l = TIMERS.lock().unwrap(); let n = now(); for t in l.drain(..) { (t.set)(-((t.end - n).max(100) / 100)); } KEEPER.store(0, SeqCst); return 0; };
+    let next = TIMERS.lock().unwrap().iter().map(|t| t.end).min(); wait(w, next.unwrap_or(i64::MAX), |k| { if k > 0 { doze(k); } (NEWS.load(SeqCst) != news || again().is_none()).then_some(()) });
+    let n = now(); let mut l = TIMERS.lock().unwrap(); for t in l.iter_mut().filter(|t| t.end <= n) { (t.set)(-1); t.end = if t.every > 0 { t.end + t.every * ((n - t.end) / t.every + 1) } else { i64::MAX }; } l.retain(|t| t.end != i64::MAX); } }
+
+// ---- Chance
+
+/// Which threads the program began, by which one of which thread's they are.
+static BORN: std::sync::Mutex<Vec<(u32, u64)>> = std::sync::Mutex::new(vec![]); static STRAY: AtomicU64 = AtomicU64::new(0);
+unsafe fn me() -> (u64, u64, u64) { let t = THREAD.get(); if t.0 != 0 { return t; } let id = GetCurrentThreadId(); let born = within(|| { let mut l = BORN.lock().unwrap(); l.iter().position(|x| x.0 == id).map(|i| l.swap_remove(i).1) }); let t = (born.unwrap_or_else(|| mix(5, STRAY.fetch_add(1, SeqCst)) | 1), t.1, t.2); THREAD.set(t); t }
+/// Falls the way it fell the last time. Nobody else can know how, since the seed is a secret of this run.
+unsafe fn chance(p: *mut u8, n: usize) -> bool { let Some(w) = world() else { return false }; if ours() || p.is_null() { return false; } let (me, kids, k) = me(); THREAD.set((me, kids, k + 1)); let who = who(); within(|| books().chance(w, who, me, k + 1, std::slice::from_raw_parts_mut(p, n))); true }
+static WHO: AtomicU64 = AtomicU64::new(0);
+/// Which process of the program this is: what it was started as and which one of those.
+fn who() -> u64 { let w = WHO.load(SeqCst); if w != 0 { return w; } let h = unsafe { within(|| std::env::args_os().fold(7, |h, a| a.as_encoded_bytes().iter().fold(mix(h, 1), |h, b| mix(h, *b as u64)))) }; let w = ask(&format!("who {h}")).and_then(|s| s.parse().ok()).unwrap_or(h).max(1); WHO.store(w, SeqCst); w }
+
+// ---- Files
+
+/// Tells midair which file was read: when it changes, there is a new version of the program. What the program itself writes says nothing.
+unsafe fn note(kind: u8, path: &str, like: Option<(u64, u64, u32)>) {
+    static TO: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut()); static DONE: [AtomicU64; 8192] = [const { AtomicU64::new(0) }; 8192]; if path.contains('\n') { return; } let h = path.bytes().fold(mix(kind as u64, like.map_or(0, |l| mix(l.0, l.1 ^ l.2 as u64))), |h, c| (h ^ c as u64).wrapping_mul(0x100000001b3)) | 1; if DONE[(h >> 13) as usize % 8192].swap(h, Relaxed) == h { return; }
+    let mut f = TO.load(SeqCst); if f.is_null() { let Some(d) = LIFE.get() else { return }; f = CreateFileW(wide(d.join("files").as_os_str()).as_ptr(), 4 | 0x10_0000, 7, std::ptr::null_mut(), 4, 0, std::ptr::null_mut()); if f as isize == -1 { return; } TO.store(f, SeqCst); }
+    let mut m = format!("{}{path}", kind as char); if let Some((n, s, ns)) = like { m += &format!("\t{n} {s} {ns}"); } m.push('\n'); let mut n = 0; WriteFile(f, m.as_ptr() as _, m.len() as u32, &mut n, std::ptr::null_mut());
+}
+/// How a path is written here, if it leads to a disk.
+fn plain(p: &str) -> Option<String> { let p = p.strip_prefix(r"\??\").or_else(|| p.strip_prefix(r"\\?\")).unwrap_or(p); let b = p.as_bytes(); if b.len() < 3 || b[1] != b':' || b[2] != b'\\' { return None; } let mut p = p.to_string(); p[..1].make_ascii_uppercase(); while p.len() > 3 && p.ends_with('\\') { p.pop(); } Some(p) }
+unsafe fn path_of(h: H) -> Option<String> { let mut b = [0u16; 2048]; let n = GetFinalPathNameByHandleW(h, b.as_mut_ptr(), 2048, 0) as usize; if n == 0 || n >= 2048 { return None; } plain(&String::from_utf16_lossy(&b[..n])) }
+/// What a program asks for by name.
+unsafe fn named(a: *const Attributes) -> Option<String> { if a.is_null() || (*a).name.is_null() { return None; } let t = &*(*a).name; let s = if t.p.is_null() { String::new() } else { String::from_utf16_lossy(std::slice::from_raw_parts(t.p, t.n as usize / 2)) }; if (*a).root.is_null() { plain(&s) } else { let d = path_of((*a).root)?; Some(if s.is_empty() { d } else { format!("{}\\{s}", d.trim_end_matches('\\')) }) } }
+/// A file was opened, or was not there.
+unsafe fn opened(h: *mut H, a: *const Attributes, access: u32, options: u32, new: bool, r: St) { if ours() || world().is_none() { return; } within(|| {
+    let missing = r == 0xC000_0034u32 as i32 || r == 0xC000_003Au32 as i32; if r != 0 && !missing { return; } let Some(p) = named(a) else { return }; if missing { note(b'l', &p, None); return; }
+    let write = access & (2 | 4 | 0x4000_0000 | 0x1000_0000 | 0x1_0000) != 0 || new || options & 0x1000 != 0; if write { if options & 1 == 0 { note(b'w', &p, None); } return; }
+    let mut i = [0u32; 13]; if GetFileType(*h) != 1 || GetFileInformationByHandle(*h, i.as_mut_ptr() as _) == 0 { return; } let dir = i[0] & 0x10 != 0; if dir { note(b'l', &p, None); return; } if access & (1 | 0x20 | 0x8000_0000) == 0 { note(b'l', &p, None); return; }
+    let t = (i[6] as i64) << 32 | i[5] as i64; let t = t - EPOCH; note(b'r', &p, Some(((i[8] as u64) << 32 | i[9] as u64, (t / 10_000_000) as u64, (t % 10_000_000 * 100) as u32)));
+}); }
+
+// ---- Ports
+
+/// Address and port of a socket address, if it is one that has those.
+unsafe fn read_addr(a: *const u8) -> Option<Peer> { if a.is_null() { return None; } let port = u16::from_be_bytes([*a.add(2), *a.add(3)]); let mut b = [0u8; 16]; match *(a as *const u16) { 2 => { std::ptr::copy_nonoverlapping(a.add(4), b.as_mut_ptr(), 4); Some(Peer { family: 4, port, addr: b }) } 23 => { std::ptr::copy_nonoverlapping(a.add(8), b.as_mut_ptr(), 16); Some(Peer { family: 6, port, addr: b }) } _ => None } }
+/// Writes one over another, and keeps the kind that the program expects.
+unsafe fn write_addr(a: *mut u8, p: &Peer) { let q = p.port.to_be_bytes(); match *(a as *const u16) { 2 if p.family == 4 => { *a.add(2) = q[0]; *a.add(3) = q[1]; std::ptr::copy_nonoverlapping(p.addr.as_ptr(), a.add(4), 4); } 23 => { *a.add(2) = q[0]; *a.add(3) = q[1]; let mut b = p.addr; if p.family == 4 { b = [0; 16]; b[10] = 255; b[11] = 255; b[12..].copy_from_slice(&p.addr[..4]); } std::ptr::copy_nonoverlapping(b.as_ptr(), a.add(8), 16); } _ => {} } }
+unsafe fn copied(a: *const u8, n: i32) -> [u64; 16] { let mut b = [0u64; 16]; std::ptr::copy_nonoverlapping(a, b.as_mut_ptr() as *mut u8, (n as usize).min(128)); b }
+#[link(name = "ws2_32")] extern "system" { fn getsockopt(s: usize, l: i32, o: i32, v: *mut u8, n: *mut i32) -> i32; fn setsockopt(s: usize, l: i32, o: i32, v: *const u8, n: i32) -> i32; fn WSASetLastError(e: i32); }
+unsafe fn option(s: usize, l: i32, o: i32) -> i32 { let (mut v, mut n) = (0i32, 4); getsockopt(s, l, o, &mut v as *mut _ as _, &mut n); v }
+unsafe fn stream(s: usize) -> bool { option(s, 0xffff, 0x1008) == 1 }
+unsafe fn prompt(s: usize) { let on = 1i32; setsockopt(s, 6, 1, &on as *const _ as _, 4); }
+unsafe fn lost(e: i32) -> i32 { WSASetLastError(e); -1 }
+fn hex(p: &Peer) -> String { p.addr.iter().map(|b| format!("{b:02x}")).collect() }
+fn home(family: u16, port: u16) -> Peer { let mut p = Peer { family, port, addr: [0; 16] }; if family == 4 { p.addr[0] = 127; p.addr[3] = 1; } else { p.addr[15] = 1; } p }
+/// Whoever is at the other end is not midair, but whoever is behind it.
+unsafe fn behind(a: *mut u8) { if let (Some(w), Some(p)) = (world(), read_addr(a)) { let q = w.peers[p.port as usize].get(); if q.family != 0 && (p.addr[..4] == [127, 0, 0, 1] || p.addr[15] == 1) { write_addr(a, &q); } } }
+/// Where a call really goes. What a program sends to itself does not go through midair: living through it again, it will send it again. Everybody else is
+/// called by midair, which writes down what is said.
+unsafe fn way(s: usize, a: *const u8, n: i32, wait: bool) -> Result<Option<[u64; 16]>, i32> {
+    if ours() { return Ok(None); } let (Some(w), Some(p)) = (world(), read_addr(a)) else { return Ok(None) }; let near = if p.family == 4 { p.addr[0] == 127 || p.addr[..4] == [0; 4] } else { p.addr[..15] == [0; 15] }; let mut b = copied(a, n); let at = b.as_mut_ptr() as *mut u8;
+    if near { for x in &w.ports { let x = x.load(Acquire); if x != 0 && (x & 0xffff) as u16 == p.port { write_addr(at, &home(p.family, (x >> 16) as u16)); return Ok(Some(b)); } } } if p.port == 0 || !stream(s) { return Ok(None); }
+    let r = ask(&format!("call {} {} {} {}", wait as u8, p.family, hex(&p), p.port)).ok_or(10061)?; match r.split_once(' ') { Some(("0", way)) => { prompt(s); write_addr(at, &home(p.family, way.parse().unwrap_or(0))); Ok(Some(b)) } _ => Err(r.parse().unwrap_or(10061)) }
+}
+type Connect = unsafe extern "system" fn(usize, *const u8, i32, P, u32, P, P) -> i32; static CONNECT_EX: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+/// Calls without waiting: this one a program has to ask for by hand.
+unsafe extern "system" fn connect_ex(s: usize, a: *const u8, n: i32, b: P, k: u32, d: P, o: P) -> i32 { let f: Connect = std::mem::transmute(CONNECT_EX.load(SeqCst)); match way(s, a, n, false) { Ok(None) => f(s, a, n, b, k, d, o), Ok(Some(to)) => f(s, to.as_ptr() as _, n, b, k, d, o), Err(e) => { WSASetLastError(e); 0 } } }
+
+places! {
+    "ntdll.dll" NtDelayExecution(a: u8, t: *const i64) -> St { until(t, |t| { let r = real::NtDelayExecution(a, t); if r == 0 { TIMEOUT } else { r } }).min_time() }
+    "ntdll.dll" NtWaitForSingleObject(h: H, a: u8, t: *const i64) -> St { until(t, |t| real::NtWaitForSingleObject(h, a, t)) }
+    "ntdll.dll" NtWaitForMultipleObjects(n: u32, h: *const H, k: u32, a: u8, t: *const i64) -> St { until(t, |t| real::NtWaitForMultipleObjects(n, h, k, a, t)) }
+    "ntdll.dll" NtWaitForAlertByThreadId(a: P, t: *const i64) -> St { until(t, |t| real::NtWaitForAlertByThreadId(a, t)) }
+    "ntdll.dll" NtWaitForKeyedEvent(h: H, k: P, a: u8, t: *const i64) -> St { until(t, |t| real::NtWaitForKeyedEvent(h, k, a, t)) }
+    "ntdll.dll" NtRemoveIoCompletion(h: H, k: P, v: P, s: P, t: *const i64) -> St { until(t, |t| real::NtRemoveIoCompletion(h, k, v, s, t)) }
+    "ntdll.dll" NtRemoveIoCompletionEx(h: H, i: P, n: u32, r: P, t: *const i64, a: u8) -> St { until(t, |t| real::NtRemoveIoCompletionEx(h, i, n, r, t, a)) }
+    "ntdll.dll" NtSetTimer(h: H, d: *const i64, f: P, x: P, r: u8, e: i32, p: *mut u8) -> St { if !d.is_null() && f.is_null() { let (a, b) = (h as usize, r); if let Some(s) = timer(h, *d, e as i64 * 1_000_000, move |t| { let mut p = 0; real::NtSetTimer(a as H, &t, std::ptr::null_mut(), std::ptr::null_mut(), b, 0, &mut p) }) { if !p.is_null() { *p = 0; } return s; } } real::NtSetTimer(h, d, f, x, r, e, p) }
+    "ntdll.dll" NtSetTimerEx(h: H, c: u32, i: P, n: u32) -> St { /* When, what then, for whom, why, how often, how late it may be. */ if c == 0 && !i.is_null() && n >= 40 { let q = i as *const usize; let (due, f, why) = (*(i as *const i64), *q.add(1), *q.add(3)); let (every, slack) = (*(q.add(4) as *const u32), *(q.add(4) as *const u32).add(1)); if f == 0 && why == 0 { let a = h as usize; if let Some(s) = timer(h, due, every as i64 * 1_000_000, move |t| { let b = [t as usize, 0, 0, 0, (slack as usize) << 32, 0]; real::NtSetTimerEx(a as H, 0, b.as_ptr() as P, 48) }) { return s; } } } real::NtSetTimerEx(h, c, i, n) }
+    "ntdll.dll" NtSetTimer2(h: H, d: *const i64, e: *const i64, p: P) -> St { if !d.is_null() { let a = h as usize; let more = if p.is_null() { None } else { Some(std::ptr::read(p as *const [u64; 2])) }; let every = if e.is_null() { 0 } else { *e * 100 }; if let Some(s) = timer(h, *d, every, move |t| { let mut m = more.unwrap_or([0; 2]); real::NtSetTimer2(a as H, &t, std::ptr::null(), if more.is_some() { m.as_mut_ptr() as P } else { std::ptr::null_mut() }) }) { return s; } } real::NtSetTimer2(h, d, e, p) }
+    "ntdll.dll" NtCancelTimer(h: H, s: *mut u8) -> St { no_timer(h); real::NtCancelTimer(h, s) }
+    "ntdll.dll" NtCancelTimer2(h: H, p: P) -> St { no_timer(h); real::NtCancelTimer2(h, p) }
+    "ntdll.dll" NtCreateThreadEx(h: *mut H, a: u32, o: P, p: H, f: P, x: P, g: u32, z: usize, s: usize, m: usize, l: P) -> St { if world().is_none() || ours() || p as isize != -1 { return real::NtCreateThreadEx(h, a, o, p, f, x, g, z, s, m, l); } let r = real::NtCreateThreadEx(h, a | 0x0800 | 2, o, p, f, x, g | 1, z, s, m, l); if r >= 0 { let (who, kids, k) = me(); THREAD.set((who, kids + 1, k)); let t = *h; within(|| { BORN.lock().unwrap().push((GetThreadId(t), mix(who, kids + 1) | 1)); if g & 1 == 0 { ResumeThread(t); } }); } r }
+    "ntdll.dll" NtCreateFile(h: *mut H, a: u32, o: *mut Attributes, i: P, z: P, f: u32, s: u32, d: u32, c: u32, e: P, n: u32) -> St { let r = real::NtCreateFile(h, a, o, i, z, f, s, d, c, e, n); opened(h, o, a, c, d != 1, r); r }
+    "ntdll.dll" NtOpenFile(h: *mut H, a: u32, o: *mut Attributes, i: P, s: u32, c: u32) -> St { let r = real::NtOpenFile(h, a, o, i, s, c); opened(h, o, a, c, false, r); r }
+    "ntdll.dll" NtQueryAttributesFile(o: *mut Attributes, b: P) -> St { let r = real::NtQueryAttributesFile(o, b); looked(o, r); r }
+    "ntdll.dll" NtQueryFullAttributesFile(o: *mut Attributes, b: P) -> St { let r = real::NtQueryFullAttributesFile(o, b); looked(o, r); r }
+    "ntdll.dll" NtQueryInformationByName(o: *mut Attributes, i: P, b: P, n: u32, c: u32) -> St { let r = real::NtQueryInformationByName(o, i, b, n, c); looked(o, r); r }
+    "ntdll.dll" RtlQueryPerformanceCounter(p: *mut i64) -> i32 { let r = real::RtlQueryPerformanceCounter(p); let l = lag(); if l != 0 && !ours() { *p -= (l as i128 * since_start_rate() as i128 / SEC as i128) as i64; } r }
+    "ntdll.dll" NtQueryPerformanceCounter(p: *mut i64, f: *mut i64) -> St { let r = real::NtQueryPerformanceCounter(p, f); let l = lag(); if r >= 0 && l != 0 && !ours() { *p -= (l as i128 * since_start_rate() as i128 / SEC as i128) as i64; } r }
+    "ntdll.dll" NtQuerySystemTime(p: *mut i64) -> St { *p = filetime(day()); 0 }
+    "kernelbase.dll" GetSystemTimeAsFileTime(p: *mut i64) -> () { std::ptr::write_unaligned(p, filetime(day())); }
+    "kernelbase.dll" GetSystemTimePreciseAsFileTime(p: *mut i64) -> () { std::ptr::write_unaligned(p, filetime(day())); }
+    "kernelbase.dll" GetSystemTime(p: P) -> () { let t = filetime(day()) as u64; FileTimeToSystemTime(&t, p); }
+    "kernelbase.dll" GetLocalTime(p: P) -> () { let t = filetime(day()) as u64; let mut u = [0u16; 8]; FileTimeToSystemTime(&t, u.as_mut_ptr() as _); SystemTimeToTzSpecificLocalTime(std::ptr::null_mut(), u.as_mut_ptr() as _, p); }
+    "kernelbase.dll" GetTickCount() -> u32 { (ticks() / 10_000) as u32 }
+    "kernelbase.dll" GetTickCount64() -> u64 { (ticks() / 10_000) as u64 }
+    "kernelbase.dll" QueryInterruptTime(p: *mut i64) -> () { *p = ticks(); }
+    "kernelbase.dll" QueryUnbiasedInterruptTime(p: *mut i64) -> i32 { *p = ticks() - *(0x7ffe_03b0 as *const i64); 1 }
+    "winmm.dll" timeGetTime() -> u32 { (ticks() / 10_000) as u32 }
+    "kernelbase.dll" CreateProcessInternalW(k: H, a: *const u16, c: *mut u16, s: P, t: P, i: i32, f: u32, e: P, d: *const u16, u: P, p: *mut [usize; 3], n: P) -> i32 { if world().is_none() || ours() { return real::CreateProcessInternalW(k, a, c, s, t, i, f, e, d, u, p, n); } let r = real::CreateProcessInternalW(k, a, c, s, t, i, f | 4, e, d, u, p, n); if r != 0 { let [h, m, _] = *p; within(|| { let mut b = [0u16; 1024]; GetModuleFileNameW(ITSELF.load(SeqCst), b.as_mut_ptr(), 1024); inject(h as H, &b); if f & 4 == 0 { ResumeThread(m as H); } }); } r }
+    "bcryptprimitives.dll" ProcessPrng(p: *mut u8, n: usize) -> i32 { if chance(p, n) { return 1; } real::ProcessPrng(p, n) }
+    "bcrypt.dll" BCryptGenRandom(a: H, p: *mut u8, n: u32, f: u32) -> St { if chance(p, n as usize) { return 0; } real::BCryptGenRandom(a, p, n, f) }
+    "cryptbase.dll" SystemFunction036(p: *mut u8, n: u32) -> u8 { if chance(p, n as usize) { return 1; } real::SystemFunction036(p, n) }
+    "ws2_32.dll" bind(s: usize, a: *const u8, n: i32) -> i32 { let Some(p) = read_addr(a).filter(|_| world().is_some() && !ours()) else { return real::bind(s, a, n) }; if !stream(s) { return real::bind(s, a, n); }
+        // Midair has the port that the program asks for; the program gets one that only midair knows.
+        let only = if p.family == 6 { option(s, 41, 27) } else { 0 }; let mut b = copied(a, n); let at = b.as_mut_ptr() as *mut u8; write_addr(at, &home(p.family, 0)); if real::bind(s, at, n) != 0 { return real::bind(s, a, n); } let mut m = 128; real::getsockname(s, at, &mut m); let private = read_addr(at).map_or(0, |p| p.port);
+        match ask(&format!("bind {} {} {} {private} {only} 0", p.family, hex(&p), p.port)).and_then(|s| s.parse::<i32>().ok()) { Some(0) => { prompt(s); 0 } Some(e) => lost(e), None => lost(10049) } }
+    "ws2_32.dll" listen(s: usize, n: i32) -> i32 { let r = real::listen(s, n); if r == 0 && world().is_some() && !ours() && stream(s) { let mut b = [0u64; 16]; let mut m = 128; real::getsockname(s, b.as_mut_ptr() as _, &mut m); if let Some(p) = read_addr(b.as_ptr() as _) { ask(&format!("listen {}", p.port)); } } r }
+    "ws2_32.dll" getsockname(s: usize, a: *mut u8, n: *mut i32) -> i32 { let r = real::getsockname(s, a, n); if r == 0 { if let (Some(w), Some(p)) = (world(), read_addr(a)) { if p.port != 0 { if let Some(i) = w.ports.iter().position(|x| x.load(Acquire) >> 16 == p.port as u64) { write_addr(a, &w.homes[i].get()); } } } } r }
+    "ws2_32.dll" getpeername(s: usize, a: *mut u8, n: *mut i32) -> i32 { let r = real::getpeername(s, a, n); if r == 0 { behind(a); } r }
+    "ws2_32.dll" accept(s: usize, a: *mut u8, n: *mut i32) -> usize { let r = real::accept(s, a, n); if r as isize != -1 { behind(a); } r }
+    "ws2_32.dll" WSAAccept(s: usize, a: *mut u8, n: *mut i32, f: P, x: usize) -> usize { let r = real::WSAAccept(s, a, n, f, x); if r as isize != -1 { behind(a); } r }
+    "ws2_32.dll" connect(s: usize, a: *const u8, n: i32) -> i32 { match way(s, a, n, true) { Ok(None) => real::connect(s, a, n), Ok(Some(b)) => real::connect(s, b.as_ptr() as _, n), Err(e) => lost(e) } }
+    "ws2_32.dll" WSAConnect(s: usize, a: *const u8, n: i32, c: P, d: P, q: P, g: P) -> i32 { match way(s, a, n, true) { Ok(None) => real::WSAConnect(s, a, n, c, d, q, g), Ok(Some(b)) => real::WSAConnect(s, b.as_ptr() as _, n, c, d, q, g), Err(e) => lost(e) } }
+    "ws2_32.dll" WSAIoctl(s: usize, c: u32, i: P, n: u32, o: P, m: u32, k: P, v: P, f: P) -> i32 { let r = real::WSAIoctl(s, c, i, n, o, m, k, v, f); if r == 0 && c == 0xc800_0006 && n >= 16 && m >= 8 && !ours() && std::ptr::read_unaligned(i as *const [u32; 4]) == [0x25a2_07b9, 0x4660_ddf3, 0xe576_e98e, 0x3e06_748c] { let p = o as *mut *mut c_void; if *p != connect_ex as *mut c_void { CONNECT_EX.store(*p, SeqCst); *p = connect_ex as *mut c_void; } } r }
+    "ws2_32.dll" select(n: i32, r: *mut [u64; 65], w: *mut [u64; 65], e: *mut [u64; 65], t: *const [i32; 2]) -> i32 { let Some(v) = again().filter(|_| !t.is_null() && *t != [0, 0] && !ours()) else { return real::select(n, r, w, e, t) }; let end = now() + (*t)[0] as i64 * SEC + (*t)[1] as i64 * 1000; let keep = |p: *mut [u64; 65]| (!p.is_null()).then(|| *p); let was = [keep(r), keep(w), keep(e)];
+        wait(v, end, |k| { for (p, o) in [r, w, e].into_iter().zip(&was) { if let Some(o) = o { *p = *o; } } let t = [(k / SEC) as i32, (k % SEC / 1000) as i32]; let x = real::select(n, r, w, e, &t); (x != 0).then_some(x) }).unwrap_or(0) }
+    "ws2_32.dll" WSAPoll(p: P, n: u32, t: i32) -> i32 { let Some(v) = again().filter(|_| t > 0 && !ours()) else { return real::WSAPoll(p, n, t) }; wait(v, now() + t as i64 * 1_000_000, |k| { let x = real::WSAPoll(p, n, (k / 1_000_000) as i32); if x == 0 && k > 0 && k < 1_000_000 { doze(k); } (x != 0).then_some(x) }).unwrap_or(0) }
+}
+trait Time { fn min_time(self) -> Self; } impl Time for St { /** Sleeping until the time is over is no failure. */ fn min_time(self) -> St { if self == TIMEOUT { 0 } else { self } } }
+/// How often the finest clock ticks in a second.
+fn since_start_rate() -> i64 { static R: AtomicI64 = AtomicI64::new(0); let r = R.load(Relaxed); if r != 0 { return r; } let (mut a, mut f) = (0, 0); unsafe { real::NtQueryPerformanceCounter(&mut a, &mut f); } R.store(f.max(1), Relaxed); f.max(1) }
+/// The program only looked at a file, or looked for it in vain.
+unsafe fn looked(a: *const Attributes, r: St) { if ours() || world().is_none() || r != 0 && r != 0xC000_0034u32 as i32 && r != 0xC000_003Au32 as i32 { return; } within(|| if let Some(p) = named(a) { note(b'l', &p, None); }); }
+
+// ---- The beginning
+
+static ITSELF: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+unsafe extern "system" fn loaded(why: u32, m: *const Loaded, _: P) { if why != 1 || m.is_null() || (*m).base.is_null() { return; } let t = &*(*m).base; let n = String::from_utf16_lossy(std::slice::from_raw_parts(t.p, t.n as usize / 2)); within(|| take(&n, (*m).at)); }
+#[no_mangle] pub unsafe extern "system" fn DllMain(m: H, why: u32, _: P) -> i32 { if why != 1 || !ITSELF.load(SeqCst).is_null() { return 1; } ITSELF.store(m, SeqCst); let mut b = [0u16; 1024]; let n = GetEnvironmentVariableW(wide("MIDAIR_LIFE".as_ref()).as_ptr(), b.as_mut_ptr(), 1024) as usize; if n == 0 || n >= 1024 { return 1; } let d: std::path::PathBuf = <std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(&b[..n]).into();
+    let w = map(&d.join("world"), true, std::mem::size_of::<World>()); if w.is_null() { return 1; } OWN.store(map(&d.join("asked"), true, std::mem::size_of::<Book>()) as _, SeqCst); OLD.store(map(&d.join("before"), false, std::mem::size_of::<Book>()) as _, SeqCst); LIFE.set(d).ok(); IN.set(true);
+    for n in ["ntdll.dll", "kernelbase.dll", "winmm.dll", "bcryptprimitives.dll", "bcrypt.dll", "cryptbase.dll", "ws2_32.dll"] { let h = GetModuleHandleW(wide(n.as_ref()).as_ptr()); if !h.is_null() { take(n, h); } } let mut k = std::ptr::null_mut(); LdrRegisterDllNotification(0, loaded, std::ptr::null_mut(), &mut k);
+    // The first thread of the program is not the one that this runs in.
+    STRAY.store(1, SeqCst); let n = GetModuleFileNameW(std::ptr::null_mut(), b.as_mut_ptr(), 1024) as usize; WORLD.store(w as _, SeqCst); if let Some(p) = plain(&String::from_utf16_lossy(&b[..n])) { note(b'r', &p, None); } IN.set(false); 1 }

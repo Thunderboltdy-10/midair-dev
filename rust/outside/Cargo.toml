@@ -7,5 +7,5 @@ description = "Stands between any program and its system: clocks, chance, waitin
 [lib]
 crate-type = ["cdylib"]
 
-[dependencies]
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -53,10 +53,9 @@ pub fn find(name: &std::ffi::OsStr) -> Option<std::path::PathBuf> { if std::os::
 pub fn begin(c: &mut Command, outside: &Path) -> io::Result<Child> { #[cfg(target_os = "linux")] if let Some(p) = find(c.get_program()).filter(|p| crate::raw::alone(p)) { let mut d = Command::new(std::env::current_exe()?); d.arg("--raw").arg(p).arg(c.get_program()).args(c.get_args()); for (k, v) in c.get_envs() { if let Some(v) = v { d.env(k, v); } } d.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()); *c = d; } let mut l = outside.as_os_str().to_owned(); if let Some(x) = std::env::var_os(LET_IN).filter(|x| !x.is_empty()) { l.push(":"); l.push(x); } #[cfg(target_os = "macos")] let file = through(c); c.env(LET_IN, l).process_group(0); #[cfg(target_os = "macos")] steady(c, file); #[cfg(target_os = "linux")] unsafe { c.pre_exec(|| { let p = personality(0xffff_ffff); if p >= 0 { personality(p as c_ulong | ADDR_NO_RANDOMIZE as c_ulong); } Ok(()) }); } c.spawn() }
 pub fn code(s: ExitStatus) -> i32 { s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0)) }
 
+include!("address.rs");
 /// Whether a file can get from one directory to the other without being copied, so that whoever has it open still has it.
 pub fn same_disk(a: &Path, b: &Path) -> bool { use std::os::unix::fs::MetadataExt; let d = |p: &Path| std::fs::metadata(p).ok().map(|m| m.dev()); d(a).is_some() && d(a) == d(b) }
-pub fn addr(p: &Peer) -> SocketAddr { SocketAddr::new(if p.family == 4 { IpAddr::V4(Ipv4Addr::new(p.addr[0], p.addr[1], p.addr[2], p.addr[3])) } else { IpAddr::V6(Ipv6Addr::from(p.addr)) }, p.port) }
-pub fn peer(a: &SocketAddr) -> Peer { let mut addr = [0; 16]; match a.ip() { IpAddr::V4(x) => addr[..4].copy_from_slice(&x.octets()), IpAddr::V6(x) => addr = x.octets() } Peer { family: if a.is_ipv4() { 4 } else { 6 }, port: a.port(), addr } }
 pub fn raw(a: &SocketAddr) -> (sockaddr_storage, socklen_t) { let mut s: sockaddr_storage = unsafe { std::mem::zeroed() }; let n = match a { SocketAddr::V4(x) => { let t = unsafe { &mut *(&mut s as *mut _ as *mut sockaddr_in) }; t.sin_family = AF_INET as _; t.sin_port = x.port().to_be(); t.sin_addr.s_addr = u32::from_ne_bytes(x.ip().octets()); std::mem::size_of::<sockaddr_in>() } SocketAddr::V6(x) => { let t = unsafe { &mut *(&mut s as *mut _ as *mut sockaddr_in6) }; t.sin6_family = AF_INET6 as _; t.sin6_port = x.port().to_be(); t.sin6_addr.s6_addr = x.ip().octets(); std::mem::size_of::<sockaddr_in6>() } }; (s, n as _) }
 fn open(a: &SocketAddr) -> io::Result<c_int> { let s = unsafe { socket(if a.is_ipv4() { AF_INET } else { AF_INET6 }, SOCK_STREAM, 0) }; if s < 0 { return Err(io::Error::last_os_error()); } unsafe { fcntl(s, F_SETFD, FD_CLOEXEC); } Ok(s) }
 fn set(s: c_int, l: c_int, o: c_int, v: c_int) { unsafe { setsockopt(s, l, o, &v as *const _ as _, 4); } }
@@ -68,6 +67,22 @@ pub fn naps() { #[cfg(target_os = "linux")] unsafe { prctl(PR_SET_TIMERSLACK, 1 
 pub fn free(a: &SocketAddr) -> bool { /* Connections that are over may still be on record there for a while. */ let Ok(s) = open(a) else { return false }; set(s, SOL_SOCKET, SO_REUSEADDR, 1); let (b, n) = raw(a); let r = unsafe { bind(s, &b as *const _ as _, n) } == 0; unsafe { close(s); } r }
 /// Connects to a program. `from` is told the port this comes from before the program can see it.
 pub fn dial(to: &SocketAddr, from: impl FnOnce(u16)) -> io::Result<TcpStream> { let s = open(to)?; let t = unsafe { TcpStream::from_raw_fd(s) }; let near = if to.is_ipv4() { SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 0) } else { SocketAddr::new(Ipv6Addr::LOCALHOST.into(), 0) }; let (b, n) = raw(&near); if unsafe { bind(s, &b as *const _ as _, n) } != 0 { return Err(io::Error::last_os_error()); } from(t.local_addr()?.port()); let (b, n) = raw(to); if unsafe { connect(s, &b as *const _ as _, n) } != 0 { return Err(io::Error::last_os_error()); } t.set_nodelay(true)?; Ok(t) }
+
+/// Why something could not be done, as this system says it.
+pub const REFUSED: i32 = ECONNREFUSED; pub const DENIED: i32 = EACCES; pub const IN_USE: i32 = EADDRINUSE;
+/// Where the program's processes reach midair.
+pub type Voice = std::os::unix::net::UnixStream; pub struct Ear(std::os::unix::net::UnixListener);
+impl Ear { pub fn new(dir: &Path) -> io::Result<Ear> { std::os::unix::net::UnixListener::bind(dir.join("hub")).map(Ear) } pub fn each(self, f: fn(Voice)) { for s in self.0.incoming().flatten() { std::thread::spawn(move || f(s)); } } }
+/// A path as the program's processes name it.
+pub fn path_bytes(p: &Path) -> std::borrow::Cow<'_, [u8]> { std::os::unix::ffi::OsStrExt::as_bytes(p.as_os_str()).into() }
+/// Whether everybody may put something into this directory, and nobody may take away what others have put there.
+pub fn for_all(d: &Path) -> bool { use std::os::unix::fs::PermissionsExt; std::fs::metadata(d).is_ok_and(|m| m.permissions().mode() & 0o1002 == 0o1002) }
+/// Who started midair.
+pub fn over() -> u32 { std::os::unix::process::parent_id() }
+pub fn link(to: &Path, at: &Path) -> io::Result<()> { std::os::unix::fs::symlink(to, at) }
+pub fn private_dir(d: &Path) -> io::Result<()> { use std::os::unix::fs::DirBuilderExt; std::fs::DirBuilder::new().mode(0o700).create(d) }
+/// The name of midair's part in a program.
+pub const OUTSIDE: &str = if cfg!(target_os = "macos") { "libmidair_outside.dylib" } else { "libmidair_outside.so" };
 
 /// Waits until there is something to read, or nothing will come any more.
 pub fn wait_for(s: &TcpStream) { let mut p = pollfd { fd: s.as_raw_fd(), events: POLLIN, revents: 0 }; while unsafe { poll(&mut p, 1, -1) } < 0 {} }
@@ -90,8 +105,6 @@ pub fn hear(s: &std::os::unix::net::UnixStream) -> Option<(String, Option<std::o
 /// Waits until a process has ended.
 pub fn ended(c: &Child) { #[cfg(target_os = "linux")] unsafe { let f = syscall(SYS_pidfd_open, c.id(), 0) as c_int; if f >= 0 { let mut p = pollfd { fd: f, events: POLLIN, revents: 0 }; while poll(&mut p, 1, -1) < 0 {} close(f); } } #[cfg(not(target_os = "linux"))] let _ = c; }
 
-/// Where a call goes: `4 <address in hex> <port>`, `6 …`, or `u <path>`.
-pub fn peer_of(to: &str) -> Option<Peer> { let w: Vec<&str> = to.split(' ').collect(); let [f @ ("4" | "6"), a, p] = w[..] else { return None }; let mut addr = [0u8; 16]; for (i, b) in addr.iter_mut().enumerate() { *b = u8::from_str_radix(a.get(i * 2..i * 2 + 2)?, 16).ok()?; } Some(Peer { family: f.parse().ok()?, port: p.parse().ok()?, addr }) }
 /// A place where the program comes to for one call, of the same kind as the place that it wanted to call; and what it is called.
 pub fn door(to: &str, dir: &Path) -> io::Result<(std::os::fd::OwnedFd, String)> {
     if to.starts_with("u ") { static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0); let p = dir.join(format!("call-{}", N.fetch_add(1, SeqCst))); let l = std::os::unix::net::UnixListener::bind(&p)?; return Ok((l.into(), p.to_string_lossy().into_owned())); }
