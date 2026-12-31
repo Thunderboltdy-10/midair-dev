@@ -105,5 +105,9 @@ jobs:
           curl -sSfL --retry 3 https://github.com/leanprover/lean4/releases/download/v4.24.0/lean-4.24.0-linux.tar.zst -o /tmp/lean.tar.zst
           echo "b14f5e5159219dd1a1956c3b806813319f5e94ccd5bdfd56f54520609a5bb5ec  /tmp/lean.tar.zst" | sha256sum -c
           mkdir /tmp/lean && tar -I zstd -xf /tmp/lean.tar.zst -C /tmp/lean --strip-components 1
-      - run: cat <(/tmp/lean/bin/lean proofs/Promise.lean) <(/tmp/lean/bin/lean proofs/Map.lean) | tee /tmp/said && ! grep -q 'sorryAx\|error' /tmp/said && grep -q Map.complete /tmp/said && grep -q Map.always_mapped /tmp/said
+      # Every proof has to go through, and rest on nothing but Lean's own three axioms.
+      - run: |
+          set -e; cd proofs; for f in *.lean; do /tmp/lean/bin/lean $f | tee -a /tmp/said; done
+          ! grep -q 'sorry\|error\|ofReduceBool\|trustCompiler' /tmp/said
+          for t in Midair.promise Map.complete Map.always_mapped Life.as_if_always Life.all_of_it Life.one_voice Life.nobody_late; do grep -q "$t'" /tmp/said || { echo "$t was not proven"; exit 1; }; done
         shell: bash
