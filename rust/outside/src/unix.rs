@@ -425,8 +425,14 @@ unsafe fn called(s: c_int, to: &str) -> Result<String, c_int> { let wait = fcntl
 /// The same for places in the file system. Those that the program made itself are its own business.
 unsafe fn path_of(a: *const sockaddr, n: socklen_t) -> Option<std::ffi::CString> { if a.is_null() || (*a).sa_family as c_int != AF_UNIX { return None; } let u = a as *const sockaddr_un; let at = (&(*u).sun_path as *const _ as usize) - a as usize; let b = std::slice::from_raw_parts((a as *const u8).add(at), (n as usize).saturating_sub(at)); let b = b.split(|c| *c == 0).next()?; if b.is_empty() || b.contains(&b'\n') { None } else { std::ffi::CString::new(b).ok() } }
 unsafe fn at_path(p: &[u8]) -> Option<sockaddr_un> { let mut u: sockaddr_un = std::mem::zeroed(); u.sun_family = AF_UNIX as _; if p.len() >= u.sun_path.len() { return None; } for (x, y) in u.sun_path.iter_mut().zip(p) { *x = *y as _; } Some(u) }
+/// Whether it is the system's own library that calls, and not the program: to find out about a name, it asks a service of the system. On other systems its
+/// inner calls do not come by here at all. Such a service may be handed files along with the question, which only the system can do.
+#[cfg(target_os = "macos")] unsafe fn system_asks() -> bool {
+    let at = |p: *const c_void| { let mut i: Dl_info = std::mem::zeroed(); (dladdr(p, &mut i) != 0 && !i.dli_fname.is_null()).then_some(i) }; let Some(own) = at(system_asks as *const () as _) else { return false };
+    let mut l = [std::ptr::null_mut::<c_void>(); 12]; let n = backtrace(l.as_mut_ptr(), 12).max(0) as usize; l[..n].iter().filter_map(|p| at(*p)).find(|i| i.dli_fbase != own.dli_fbase).is_some_and(|i| std::ffi::CStr::from_ptr(i.dli_fname).to_bytes().starts_with(b"/usr/lib/system/"))
+}
 unsafe fn connect_path(s: c_int, a: *const sockaddr, n: socklen_t, p: &std::ffi::CStr) -> Option<c_int> {
-    let f: Bind = real!(connect(c_int, *const sockaddr, socklen_t) -> c_int); let go = |p: &[u8]| at_path(p).map(|u| f(s, &u as *const _ as _, std::mem::size_of::<sockaddr_un>() as _)); let b = p.to_bytes(); if !stream(s) || b.starts_with(b"/tmp/.X11") || env(c"XDG_RUNTIME_DIR").is_some_and(|d| b.starts_with(d.to_bytes())) { return Some(f(s, a, n)); }
+    let f: Bind = real!(connect(c_int, *const sockaddr, socklen_t) -> c_int); let go = |p: &[u8]| at_path(p).map(|u| f(s, &u as *const _ as _, std::mem::size_of::<sockaddr_un>() as _)); let b = p.to_bytes(); #[cfg(target_os = "macos")] if system_asks() { return Some(f(s, a, n)); } if !stream(s) || b.starts_with(b"/tmp/.X11") || env(c"XDG_RUNTIME_DIR").is_some_and(|d| b.starts_with(d.to_bytes())) { return Some(f(s, a, n)); }
     let mut c = [0u8; 4200]; let n = canon(HERE, p.as_ptr(), &mut c)?; let full = std::str::from_utf8(&c[..n]).ok()?; if ask(&format!("mine {full}"))? == "1" { let q = place(HERE, p.as_ptr(), 'r'); return go(q.as_ref().map_or(b, |q| q.to_bytes())); }
     Some(match called(s, &format!("u {full}")) { Err(e) => fail(e), Ok(way) => go(way.as_bytes())? })
 }

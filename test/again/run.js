@@ -1,7 +1,7 @@
 // One small shop, in many languages. While it runs, prices go from euros to cents. Afterwards it has to be what it would have been had the new
 // version run all along: every sale counted, every amount in cents, in memory and on disk, the same tokens, and nobody's connection lost.
 //   node test/again/run.js [language…]
-import { spawn, execSync } from 'node:child_process'; import { cpSync, existsSync, mkdtempSync, readFileSync, writeFileSync, renameSync, rmSync, readdirSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { basename, dirname, join } from 'node:path'; import net from 'node:net'; import { fileURLToPath } from 'node:url';
+import { away } from './away.js'; import { spawn, execSync } from 'node:child_process'; import { cpSync, existsSync, mkdtempSync, readFileSync, writeFileSync, renameSync, rmSync, readdirSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { basename, dirname, join } from 'node:path'; import net from 'node:net'; import { fileURLToPath } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url)), midair = process.env.MIDAIR ?? join(here, '../../rust/target/release/midair'), wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const shops = { node: ['shop.js', 'node shop.js'], python: ['shop.py', 'python3 shop.py'], ruby: ['shop.rb', 'ruby shop.rb'], php: ['shop.php', 'php shop.php'], perl: ['shop.pl', 'perl shop.pl'], java: ['Shop.java', 'java Shop.java'], c: ['shop.c', './shop', 'cc -O1 -pthread shop.c -o shop.new'], rust: ['shop.rs', './shop', 'rustc -O shop.rs -o shop.new'], go: ['shop.go', './shop', 'go build -o shop.new shop.go'],
   // Nothing was ever written for these: they show what a new language gets.
