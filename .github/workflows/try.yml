@@ -1,0 +1,17 @@
+name: try
+on: { push: { branches: [main], paths: [".github/workflows/try.yml", "rust/**", "test/again/**"] } }
+concurrency: { group: try, cancel-in-progress: true }
+permissions: { contents: read }
+jobs:
+  windows:
+    runs-on: windows-11-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: cd rust; cargo build --release -p midair-run; cargo rustc --release -p midair-outside --crate-type cdylib -- -C link-arg=/MAP:D:\a\map.txt; dir target/release/*.dll
+      - run: |
+          foreach ($i in 1..4) { node test/again/files/run.js node 2>&1 | Out-File -Append -Encoding utf8 D:\a\out.txt }; node test/again/run.js python ruby java go csharp 2>&1 | Out-File -Append -Encoding utf8 D:\a\out.txt
+          node test/again/windows/named.js D:\a\map.txt D:\a\out.txt
+        env: { PATIENCE: 20000, MIDAIR_HIDDEN: 1, LINES_SHOWN: 100000 }
