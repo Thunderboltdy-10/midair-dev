@@ -277,13 +277,15 @@ fn said(l: &mut Vec<Said>, b: &[u8]) { if let Some(Said::Out(o)) = l.last_mut() 
 fn hear_out(id: u32, conn: u64, k: &mut Link) { let mut b = [0u8; 1 << 14]; while let Some(n) = if k.over { None } else { sys::take(&k.to, &mut b) } { if n == 0 { k.over = true; } journal::said(id, conn, &b[..n]); k.since.extend_from_slice(&b[..n]); if k.since.len() > 1 << 30 { break; } } }
 fn drain(l: &mut Life) { let id = l.id; l.links.iter_mut().for_each(|(c, k)| hear_out(id, *c, k)); }
 
+/// Whether something that a life was given has not reached it yet. To be asked before looking whether it is at rest: it may arrive in between.
+fn on_the_way(h: &Hub, id: u32) -> bool { cfg!(windows) && h.lives.get(&id).is_some_and(|l| l.links.values().any(|k| !k.over && sys::underway(&k.to))) }
 /// Lets a life go on until everything in it waits for something from outside, or for a time after `until`, or until it is at rest and `enough` says so.
 /// Its clock skips the waiting.
 fn settle(id: u32, until: i64, stop: &dyn Fn() -> bool, enough: &dyn Fn() -> bool, mut near: Option<(&mut sys::Hands, usize, &[u64])>) -> Result<(), String> {
     let (world, pid) = { let h = hub(); let Some(l) = h.lives.get(&id) else { return Err("it is gone".into()) }; (l.world.clone(), l.pid) }; let (mut late, mut ghost): (Option<Instant>, Option<Instant>) = (None, None); let mut said = Instant::now(); let mut from = Instant::now(); loop {
         if said.elapsed() > Duration::from_secs(5) { said = Instant::now(); say(&format!("the new version is still catching up. Not at rest: {}", sys::busy(pid, &world))); }
         if stop() { return Err(String::new()); } { let h = hub(); if let Some(c) = h.lives.get(&id).and_then(|l| l.ended) { return Err(format!("it ended with {c}")); } }
-        let rest = sys::rest(pid, &world); let quiet = rest == Some(0); if quiet && hub().lives.get(&id).is_some_and(|l| l.links.values().any(|k| !k.over && sys::underway(&k.to))) { std::thread::sleep(Duration::from_micros(50)); continue; }
+        let coming = on_the_way(&hub(), id); let rest = sys::rest(pid, &world); let quiet = rest == Some(0); if quiet && coming { std::thread::sleep(Duration::from_micros(50)); continue; }
         // The next thing may come if the old one had not more time either, has not said more, and nobody is at work who has to do with it.
         let nearly = !quiet && sys::now() - world.lag.load(SeqCst) >= until && near.as_mut().is_some_and(|(k, i, heard)| { let mut h = hub(); let Hub { lives, names, .. } = &mut *h; lives.get_mut(&id).is_some_and(|l| heard.iter().all(|c| l.links.get_mut(c).is_none_or(|x| { hear_out(id, *c, x); x.over || x.since.len().min(LONG) >= names.long(*c, x.nth).max(1) }))) && { drop(h); sys::nearly(pid, &world, k, *i) } });
         // Whoever has asked somebody outside the same as back then gets the answer at once, whatever else is still going on, as long as nobody waits for a time before that.
@@ -318,7 +320,7 @@ fn again(stop: &dyn Fn() -> bool) -> Result<String, String> {
 }
 /// The moment between two moments: nothing comes in or goes out, both lives wait, and from now on the new one is the program.
 fn take_over(id: u32, i: usize, dumb: &HashSet<u64>) -> bool {
-    let from = Instant::now(); let mut h = hub(); loop { if h.log.len() > i { return false; } let old = h.lives.get(&h.front).filter(|l| l.ended.is_none()).map(|l| (l.pid, l.world.clone())); let Some(new) = h.lives.get(&id) else { return true }; let new = sys::quiet(new.pid, &new.world); if new && (old.is_none_or(|(p, w)| sys::quiet(p, &w)) || from.elapsed() > Duration::from_secs(5)) { break; } if from.elapsed() > Duration::from_secs(5) { return false; } h = me().news.wait_timeout(h, Duration::from_micros(200)).unwrap_or_else(|e| e.into_inner()).0; }
+    let from = Instant::now(); let mut h = hub(); loop { if h.log.len() > i { return false; } let old = h.lives.get(&h.front).filter(|l| l.ended.is_none()).map(|l| (l.pid, l.world.clone())); let Some(new) = h.lives.get(&id) else { return true }; let new = !on_the_way(&h, id) && sys::quiet(new.pid, &new.world); if new && (old.is_none_or(|(p, w)| sys::quiet(p, &w)) || from.elapsed() > Duration::from_secs(5)) { break; } if from.elapsed() > Duration::from_secs(5) { return false; } h = me().news.wait_timeout(h, Duration::from_micros(200)).unwrap_or_else(|e| e.into_inner()).0; }
     // Whoever has an answer from the old one must not get one to the same from the new one later on, and take it for the answer to the next thing.
     let was = h.front; let to: Vec<u64> = h.lives.get(&was).map_or(vec![], |l| l.links.keys().copied().collect()); for c in to { if !h.calls.contains_key(&c) { hear_front(&mut h, c); } }
     { let Hub { lives, conns, calls, heard, .. } = &mut *h; if let Some(new) = lives.get_mut(&id) { drain(new); let late: Vec<u64> = conns.iter().filter(|(c, x)| x.only.is_none() && !x.told.head.is_empty() && !dumb.contains(c) && !calls.contains_key(c) && new.links.get(c).is_some_and(|k| k.since.is_empty() && !k.over)).map(|(c, _)| *c).collect(); if !late.is_empty() { for c in late { if !heard.contains(&c) { heard.push(c); } } return false; } } }

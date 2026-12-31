@@ -7,7 +7,7 @@ use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-#[cfg(target_os = "linux")] use std::path::PathBuf;
+use std::path::PathBuf;
 use std::path::Path;
 pub use std::process::Child; use std::process::{Command, ExitStatus};
 

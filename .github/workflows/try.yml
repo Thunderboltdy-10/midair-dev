@@ -11,7 +11,8 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: cd rust; cargo build --release -p midair-run -p midair-outside
-      - run: node test/again/run.js fsharp fsharp csharp c c cpp cpp go rust julia julia python php haskell
+      - run: cabal update; cabal install --lib network bytestring directory time random; node test/again/run.js haskell
         env: { PATIENCE: 20000 }
-      - run: ls C:/ghcup/bin; ghc-pkg list; cabal --version
+      - run: node test/again/run.js c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c cpp cpp julia julia julia julia julia julia
         if: always()
+        env: { PATIENCE: 20000 }
