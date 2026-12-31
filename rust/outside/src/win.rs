@@ -147,7 +147,7 @@ unsafe extern "system" fn keep(_: P) -> u32 { IN.set(true); loop { let news = NE
 #[cfg(target_arch = "x86_64")] fn mine_at(k: usize) -> u32 { let r: u64; unsafe { std::arch::asm!("mov {}, gs:[{}]", out(reg) r, in(reg) k, options(nostack, readonly, preserves_flags)); } r as u32 }
 #[cfg(target_arch = "aarch64")] fn mine_at(k: usize) -> u32 { let r: u64; unsafe { std::arch::asm!("ldr {}, [x18, {}]", out(reg) r, in(reg) k, options(nostack, readonly, preserves_flags)); } r as u32 }
 fn pid() -> u32 { mine_at(0x40) } fn tid() -> u32 { mine_at(0x48) }
-#[link(name = "ntdll", kind = "raw-dylib")] extern "system" { #[link_name = "NtQueryInformationThread"] fn ask_thread(t: H, c: u32, b: P, n: u32, r: *mut u32) -> St; fn RtlPcToFileHeader(p: usize, b: *mut H) -> H; }
+#[link(name = "ntdll", kind = "raw-dylib")] extern "system" { #[link_name = "NtQueryInformationThread"] fn ask_thread(t: H, c: u32, b: P, n: u32, r: *mut u32) -> St; fn RtlPcToFileHeader(p: usize, b: *mut H) -> H; fn RtlCaptureStackBackTrace(k: u32, n: u32, a: *mut usize, h: P) -> u16; }
 /// The system's own parts in a program go by the real numbers: they talk with the rest of the system about them. Those that a program has its language's
 /// everyday things from only pass on what it asks. For each stretch of memory: where it is, and whether it is one of the system's.
 static STRETCHES: [AtomicUsize; 4096] = [const { AtomicUsize::new(0) }; 4096];
@@ -178,7 +178,8 @@ fn over(p: u32) -> u32 { match (numbers(), world()) { (Some((t, _)), Some(w)) if
 static BORN: std::sync::Mutex<Vec<(u32, u64)>> = std::sync::Mutex::new(vec![]); static STRAY: AtomicU64 = AtomicU64::new(0);
 unsafe fn me() -> (u64, u64, u64) { let t = THREAD.get(); if t.0 != 0 { return t; } let id = tid(); let born = within(|| { let mut l = BORN.lock().unwrap(); l.iter().position(|x| x.0 == id).map(|i| l.swap_remove(i).1) }); let t = (born.unwrap_or_else(|| mix(5, STRAY.fetch_add(1, SeqCst)) | 1), t.1, t.2); THREAD.set(t); t }
 /// Falls the way it fell the last time. Nobody else can know how, since the seed is a secret of this run.
-unsafe fn chance(p: *mut u8, n: usize) -> bool { let Some(w) = world() else { return false }; if ours() || p.is_null() { return false; } let (me, kids, k) = me(); THREAD.set((me, kids, k + 1)); let who = who(); within(|| { let b = std::slice::from_raw_parts_mut(p, n); books().chance(w, who, me, k + 1, b); if doubt() { tell_all(&format!("chance: {n} for {who:x}/{me:x}, the {}th: {:02x?}", k + 1, &b[..n.min(4)])); } }); true }
+unsafe fn chance(p: *mut u8, n: usize) -> bool { let Some(w) = world() else { return false }; if ours() || p.is_null() { return false; } let (me, kids, k) = me(); THREAD.set((me, kids, k + 1)); let who = who(); within(|| { let b = std::slice::from_raw_parts_mut(p, n); books().chance(w, who, me, k + 1, b); if doubt() { tell_all(&format!("chance: {n} for {who:x}/{me:x}, the {}th: {:02x?} from {}", k + 1, &b[..n.min(4)], callers())); } }); true }
+fn callers() -> String { let mut a = [0usize; 24]; let n = unsafe { RtlCaptureStackBackTrace(1, 24, a.as_mut_ptr(), std::ptr::null_mut()) } as usize; a[..n].iter().map(|a| unsafe { let mut m = std::ptr::null_mut(); RtlPcToFileHeader(*a, &mut m); let mut b = [0u16; 512]; let k = GetModuleFileNameW(m, b.as_mut_ptr(), 512) as usize; format!("{}+{:x}", String::from_utf16_lossy(&b[..k]).rsplit('\\').next().unwrap_or(""), a - m as usize) }).collect::<Vec<_>>().join(" ") }
 fn doubt() -> bool { static D: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *D.get_or_init(|| std::env::var_os("MIDAIR_HIDDEN").is_some()) }
 static WHO: AtomicU64 = AtomicU64::new(0);
 /// Which process of the program this is: what it was started as and which one of those.
