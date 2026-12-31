@@ -38,7 +38,7 @@ export const projects = {
   },
   /* A chat in Rails, with Redis beside it. It wants Ruby 4. */
   campfire: {
-    from: 'basecamp/once-campfire', only: ['app', 'lib', 'config', 'db', 'bin', 'public', 'vendor', 'script', 'config.ru', 'Rakefile', 'Gemfile', 'Gemfile.lock', '.ruby-version'], needs: ['Gemfile.lock', 'Gemfile', '.ruby-version'], ready: 'BUNDLE_PATH=gems bundle install -j4', parts: ['gems'], drawn: /(?<=(csrf-token" content|authenticity_token" value|[a-z-]+-session-value|nonce)=")[^"]*|(?<=(signed-stream-name|data-direct-upload-url|data-[a-z-]*(sgid|token)[a-z-]*)=")[^"]*/g,
+    from: 'basecamp/once-campfire', only: ['app', 'lib', 'config', 'db', 'bin', 'public', 'vendor', 'script', 'config.ru', 'Rakefile', 'Gemfile', 'Gemfile.lock', '.ruby-version'], needs: ['Gemfile.lock', 'Gemfile', '.ruby-version'], ready: 'BUNDLE_PATH=gems bundle install -j4', parts: ['gems'], drawn: /(?<=\/(join|qr_code)\/)[\w-]+|(?<=(csrf-token" content|authenticity_token" value|[a-z-]+-session-value|nonce)=")[^"]*|(?<=(signed-stream-name|data-direct-upload-url|data-[a-z-]*(sgid|token)[a-z-]*)=")[^"]*/g,
     before: () => 'mkdir -p tmp storage/db log && REDIS_URL=redis://localhost:1 BUNDLE_PATH=gems bin/rails db:prepare',
     start: (port) => ['sh', '-c', `redis-server --port ${+port + 1} --save "" > /dev/null & BUNDLE_PATH=gems REDIS_URL=redis://localhost:${+port + 1} PORT=${port} WEB_CONCURRENCY=0 JOB_CONCURRENCY=0 SECRET_KEY_BASE=${'5'.repeat(64)} exec bin/rails server`],
     async use(web, n, me) {
