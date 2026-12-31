@@ -336,9 +336,11 @@ unsafe fn read_addr(a: *const u8) -> Option<Peer> { if a.is_null() { return None
 /// Writes one over another, and keeps the kind that the program expects.
 unsafe fn write_addr(a: *mut u8, p: &Peer) { let q = p.port.to_be_bytes(); match *(a as *const u16) { 2 if p.family == 4 => { *a.add(2) = q[0]; *a.add(3) = q[1]; std::ptr::copy_nonoverlapping(p.addr.as_ptr(), a.add(4), 4); } 23 => { *a.add(2) = q[0]; *a.add(3) = q[1]; let mut b = p.addr; if p.family == 4 { b = [0; 16]; b[10] = 255; b[11] = 255; b[12..].copy_from_slice(&p.addr[..4]); } std::ptr::copy_nonoverlapping(b.as_ptr(), a.add(8), 16); } _ => {} } }
 unsafe fn copied(a: *const u8, n: i32) -> [u64; 16] { let mut b = [0u64; 16]; std::ptr::copy_nonoverlapping(a, b.as_mut_ptr() as *mut u8, (n as usize).min(128)); b }
-#[link(name = "ws2_32")] extern "system" { fn getsockopt(s: usize, l: i32, o: i32, v: *mut u8, n: *mut i32) -> i32; fn setsockopt(s: usize, l: i32, o: i32, v: *const u8, n: i32) -> i32; fn WSASetLastError(e: i32); }
+#[link(name = "ws2_32")] extern "system" { fn WSAGetLastError() -> i32; fn getsockopt(s: usize, l: i32, o: i32, v: *mut u8, n: *mut i32) -> i32; fn setsockopt(s: usize, l: i32, o: i32, v: *const u8, n: i32) -> i32; fn WSASetLastError(e: i32); }
 unsafe fn option(s: usize, l: i32, o: i32) -> i32 { let (mut v, mut n) = (0i32, 4); getsockopt(s, l, o, &mut v as *mut _ as _, &mut n); v }
 unsafe fn stream(s: usize) -> bool { option(s, 0xffff, 0x1008) == 1 }
+/// Whether somebody is at the other end already.
+unsafe fn on_a_line(s: usize) -> bool { let e = WSAGetLastError(); let (mut b, mut n) = ([0u64; 16], 128); let r = real::getpeername(s, b.as_mut_ptr() as _, &mut n) == 0; WSASetLastError(e); r }
 unsafe fn prompt(s: usize) { let on = 1i32; setsockopt(s, 6, 1, &on as *const _ as _, 4); }
 unsafe fn lost(e: i32) -> i32 { WSASetLastError(e); -1 }
 fn hex(p: &Peer) -> String { p.addr.iter().map(|b| format!("{b:02x}")).collect() }
@@ -349,7 +351,7 @@ unsafe fn behind(a: *mut u8) { if let (Some(w), Some(p)) = (world(), read_addr(a
 /// called by midair, which writes down what is said.
 unsafe fn way(s: usize, a: *const u8, n: i32, wait: bool) -> Result<Option<[u64; 16]>, i32> {
     if ours() { return Ok(None); } let (Some(w), Some(p)) = (world(), read_addr(a)) else { return Ok(None) }; let near = if p.family == 4 { p.addr[0] == 127 || p.addr[..4] == [0; 4] } else { p.addr[..15] == [0; 15] }; let mut b = copied(a, n); let at = b.as_mut_ptr() as *mut u8;
-    if near { for x in &w.ports { let x = x.load(Acquire); if x != 0 && (x & 0xffff) as u16 == p.port { write_addr(at, &home(p.family, (x >> 16) as u16)); return Ok(Some(b)); } } } if p.port == 0 || !stream(s) { return Ok(None); }
+    if near { for x in &w.ports { let x = x.load(Acquire); if x != 0 && (x & 0xffff) as u16 == p.port { write_addr(at, &home(p.family, (x >> 16) as u16)); return Ok(Some(b)); } } } if p.port == 0 || !stream(s) || on_a_line(s) { return Ok(None); }
     let r = ask(&format!("call {} {} {} {}", wait as u8, p.family, hex(&p), p.port)).ok_or(10061)?; match r.split_once(' ') { Some(("0", way)) => { prompt(s); write_addr(at, &home(p.family, way.parse().unwrap_or(0))); Ok(Some(b)) } _ => Err(r.parse().unwrap_or(10061)) }
 }
 type Connect = unsafe extern "system" fn(usize, *const u8, i32, P, u32, P, P) -> i32; static CONNECT_EX: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());

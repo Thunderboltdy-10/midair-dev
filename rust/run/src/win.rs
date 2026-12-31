@@ -26,7 +26,7 @@ pub const REFUSED: i32 = 10061; pub const DENIED: i32 = 10013; pub const IN_USE:
 pub fn now() -> i64 { let mut t = 0; unsafe { GetSystemTimePreciseAsFileTime(&mut t) }; (t - 116_444_736_000_000_000) * 100 }
 pub fn secret() -> [u8; 32] { let mut b = [0u8; 32]; unsafe { ProcessPrng(b.as_mut_ptr(), 32) }; b }
 /// The piece of memory that midair shares with one life of a program. It is there until nobody in midair looks at it any more.
-pub struct Ground(*const World, [*const c_void; 2]); impl Ground { fn ticks(&self) -> Option<&Ticks> { unsafe { (self.1[1] as *const Ticks).as_ref() } } } unsafe impl Send for Ground {} unsafe impl Sync for Ground {}
+pub struct Ground(*const World, [*const c_void; 2]); impl Ground { pub fn books(&self) -> crate::Books { crate::Books { own: self.1[0] as _, old: std::ptr::null() } } fn ticks(&self) -> Option<&Ticks> { unsafe { (self.1[1] as *const Ticks).as_ref() } } } unsafe impl Send for Ground {} unsafe impl Sync for Ground {}
 impl std::ops::Deref for Ground { type Target = World; fn deref(&self) -> &World { unsafe { &*self.0 } } }
 impl Drop for Ground { fn drop(&mut self) { unsafe { UnmapViewOfFile(self.0 as _); for b in self.1 { if !b.is_null() { UnmapViewOfFile(b); } } } } }
 pub type Shared = std::sync::Arc<Ground>;
