@@ -28,6 +28,8 @@ jobs:
       - if: always()
         run: node test/again/store/run.js
       - if: always()
+        run: node test/again/slow.js
+      - if: always()
         run: node test/again/number/run.js python node
         env: { MIDAIR_VERBOSE: 1, MIDAIR_LOUD: 1 }
       - if: always()

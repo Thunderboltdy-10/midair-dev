@@ -47,12 +47,10 @@ static LOOKS: AtomicU64 = AtomicU64::new(0);
 /// Whether the system is finding out about a name for this thread. What its library does for that is between the two of them, as on every other system, where its inner
 /// calls do not come by here at all: it asks a service that lives now, waits for it in real time, and tells it numbers that nobody else may have used.
 pub fn looks() -> bool { unsafe { !libc::pthread_getspecific(LOOKS.load(Relaxed) as _).is_null() } }
-macro_rules! looks { ($($n:ident $f:ident($($a:ident: $t:ty),*) -> $r:ty;)*) => { extern "C" { $(fn $f($($a: $t),*) -> $r;)* } $(unsafe extern "C" fn $n($($a: $t),*) -> $r { let k = LOOKS.load(Relaxed) as libc::pthread_key_t; if !READY.load(Relaxed) || looks() { return $f($($a),*); } libc::pthread_setspecific(k, 1 as _); let r = $f($($a),*); libc::pthread_setspecific(k, std::ptr::null()); r })* } }
-looks! {
-    addrinfo getaddrinfo(n: P8, s: P8, h: *const c_void, o: *mut c_void) -> c_int; nameinfo getnameinfo(a: *const c_void, n: socklen_t, h: *mut c_char, l: socklen_t, s: *mut c_char, m: socklen_t, f: c_int) -> c_int;
-    byname gethostbyname(n: P8) -> *mut c_void; byname2 gethostbyname2(n: P8, f: c_int) -> *mut c_void; byaddr gethostbyaddr(a: *const c_void, n: socklen_t, f: c_int) -> *mut c_void;
-    nodebyname getipnodebyname(n: P8, a: c_int, f: c_int, e: *mut c_int) -> *mut c_void; nodebyaddr getipnodebyaddr(a: *const c_void, n: size_t, f: c_int, e: *mut c_int) -> *mut c_void;
-}
+pub fn looking<R>(f: impl FnOnce() -> R) -> R { if !READY.load(Relaxed) || looks() { return f(); } let k = LOOKS.load(Relaxed) as libc::pthread_key_t; unsafe { libc::pthread_setspecific(k, 1 as _); let r = f(); libc::pthread_setspecific(k, std::ptr::null()); r } }
+extern "C" { fn getipnodebyname(n: P8, a: c_int, f: c_int, e: *mut c_int) -> *mut hostent; fn getipnodebyaddr(a: *const c_void, n: size_t, f: c_int, e: *mut c_int) -> *mut hostent; fn gethostbyname(n: P8) -> *mut hostent; fn gethostbyname2(n: P8, f: c_int) -> *mut hostent; fn gethostbyaddr(a: *const c_void, n: socklen_t, f: c_int) -> *mut hostent; }
+unsafe extern "C" fn nodebyname(n: P8, a: c_int, f: c_int, e: *mut c_int) -> *mut hostent { looking(|| getipnodebyname(n, a, f, e)) }
+unsafe extern "C" fn nodebyaddr(a: *const c_void, n: size_t, f: c_int, e: *mut c_int) -> *mut hostent { looking(|| getipnodebyaddr(a, n, f, e)) }
 
 // ---- Chance
 unsafe extern "C" fn common(p: *mut c_void, n: size_t) -> CCRNGStatus { if world().is_none() { return libc::CCRandomGenerateBytes(p, n); } if n > 0 { chance(std::slice::from_raw_parts_mut(p as *mut u8, n)); } 0 }
@@ -108,7 +106,7 @@ macro_rules! swap { ($($new:path = $old:path $(, $more:literal)*;)*) => { $(cons
     absolute_ = libc::mach_absolute_time; continuous_ = mach_continuous_time; approximate_ = mach_approximate_time; continuous_approximate_ = mach_continuous_approximate_time; nsec_ = clock_gettime_nsec_np; gettime_ = libc::clock_gettime; timeofday_ = libc::gettimeofday; crate::time = libc::time;
     crate::nanosleep = libc::nanosleep, "nanosleep$NOCANCEL"; crate::usleep = libc::usleep, "usleep$NOCANCEL"; crate::sleep = libc::sleep, "sleep$NOCANCEL"; crate::alarm = libc::alarm; crate::setitimer = crate::timers::setitimer; crate::getitimer = crate::timers::getitimer; crate::poll = libc::poll, "poll$NOCANCEL"; crate::select = libc::select, "select$DARWIN_EXTSN", "select$DARWIN_EXTSN$NOCANCEL"; pselect_ = libc::pselect, "pselect$DARWIN_EXTSN", "pselect$DARWIN_EXTSN$NOCANCEL";
     crate::pthread_cond_signal = libc::pthread_cond_signal; crate::pthread_cond_broadcast = libc::pthread_cond_broadcast; crate::pthread_cond_timedwait = libc::pthread_cond_timedwait, "pthread_cond_timedwait$NOCANCEL"; relative = libc::pthread_cond_timedwait_relative_np; kevent_ = libc::kevent; kevent64_ = libc::kevent64; wait_until = mach_wait_until;
-    addrinfo = getaddrinfo; nameinfo = getnameinfo; byname = gethostbyname; byname2 = gethostbyname2; byaddr = gethostbyaddr; nodebyname = getipnodebyname; nodebyaddr = getipnodebyaddr;
+    crate::names::getaddrinfo = libc::getaddrinfo; crate::names::getnameinfo = libc::getnameinfo; crate::names::gethostbyname_ = gethostbyname; crate::names::gethostbyname2_ = gethostbyname2; crate::names::gethostbyaddr_ = gethostbyaddr; nodebyname = getipnodebyname; nodebyaddr = getipnodebyaddr;
     crate::getpid = libc::getpid; crate::getppid = libc::getppid; crate::getpgrp = libc::getpgrp; crate::getpgid = libc::getpgid; crate::getsid = libc::getsid; crate::setsid = libc::setsid; crate::setpgid = libc::setpgid; crate::kill = libc::kill; crate::killpg = libc::killpg; crate::tcgetpgrp = libc::tcgetpgrp; crate::tcsetpgrp = libc::tcsetpgrp; crate::getpriority = libc::getpriority; crate::setpriority = libc::setpriority;
     crate::door::action = libc::sigaction; crate::door::signal = libc::signal; crate::door::threadmask = libc::pthread_sigmask; crate::door::mask = libc::sigprocmask;
 } }

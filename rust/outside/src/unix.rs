@@ -438,6 +438,7 @@ unsafe fn connect_path(s: c_int, a: *const sockaddr, n: socklen_t, p: &std::ffi:
 }
 
 #[cfg(all(target_os = "linux", target_env = "gnu", target_pointer_width = "64"))] include!("bound.rs");
+#[cfg(any(target_env = "gnu", target_os = "macos"))] mod names;
 #[cfg(target_os = "macos")] mod mac;
 #[cfg(target_os = "macos")] mod door;
 #[cfg(target_os = "linux")] include!("ears.rs");
