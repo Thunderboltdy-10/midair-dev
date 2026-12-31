@@ -16,6 +16,6 @@ jobs:
         env: { HOMEBREW_NO_AUTO_UPDATE: 1, HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1 }
       - run: |
           v=1; export PATH="$(brew --prefix)/opt/tcl-tk/bin:$PATH"; which tclsh; echo 'puts [info patchlevel]' | tclsh; file -L $(which tclsh); codesign -dv $(which tclsh) 2>&1 | tail -4
-          for i in $(seq 1 60); do PATIENCE=12000 MIDAIR_LOUD=late node test/again/run.js tcl > o.txt 2>&1; grep -q "the same as if" o.txt && continue; echo "wrong at $i"; cut -c1-260 o.txt | tail -70; break; done
-          for i in $(seq 1 40); do PATIENCE=12000 node test/again/run.js tcl python perl > o.txt 2>&1; [ $(grep -c "the same as if" o.txt) = 3 ] && continue; echo "wrong at $i"; cut -c1-260 o.txt | tail -40; done
+          for i in $(seq 1 60); do PATIENCE=12000 MIDAIR_LOUD=late node test/again/run.js tcl > o.txt 2>&1 || true; grep -q "the same as if" o.txt && continue; echo "wrong at $i"; cut -c1-260 o.txt | tail -70; break; done
+          for i in $(seq 1 40); do PATIENCE=12000 node test/again/run.js tcl python perl > o.txt 2>&1 || true; [ $(grep -c "the same as if" o.txt) = 3 ] && continue; echo "wrong at $i"; cut -c1-260 o.txt | tail -40; done
         env: { MIDAIR_VERBOSE: 1 }
