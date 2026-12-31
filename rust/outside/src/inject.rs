@@ -8,13 +8,16 @@ fn wide(s: &std::ffi::OsStr) -> Vec<u16> { std::os::windows::ffi::OsStrExt::enco
 /// `p` stands still, and nothing in it has run yet. The first thing that runs in it is this.
 unsafe fn inject(p: H, library: &[u16], secret: u32) -> bool {
     let kind = |p: H| { let (mut a, mut b) = (0u16, 0u16); IsWow64Process2(p, &mut a, &mut b); (a, b) }; if kind(p) != kind(GetCurrentProcess()) { return false; }
-    calm(p, secret); let n = library.len() * 2; let at = VirtualAllocEx(p, std::ptr::null_mut(), n, 0x3000, 4); if at.is_null() { return false; } let load = GetProcAddress(GetModuleHandleW(wide("kernel32.dll".as_ref()).as_ptr()), c"LoadLibraryW".as_ptr() as _);
+    one_by_one(p); calm(p, secret); let n = library.len() * 2; let at = VirtualAllocEx(p, std::ptr::null_mut(), n, 0x3000, 4); if at.is_null() { return false; } let load = GetProcAddress(GetModuleHandleW(wide("kernel32.dll".as_ref()).as_ptr()), c"LoadLibraryW".as_ptr() as _);
     let mut done = false; if WriteProcessMemory(p, at, library.as_ptr() as _, n, std::ptr::null_mut()) != 0 { let t = CreateRemoteThread(p, std::ptr::null_mut(), 0, load, at, 0, std::ptr::null_mut()); if !t.is_null() { WaitForSingleObject(t, 30_000); let mut c = 0; GetExitCodeThread(t, &mut c); done = c != 0; CloseHandle(t); } } VirtualFreeEx(p, at, 0, 0x8000); done
 }
 /// The system's own part in every program lays things out in memory by chance, which it asks the processor for. Where things lie goes into other chance, and
 /// whoever lives through something again needs the same. So there the answer is always nothing, before anything runs. That part lies in the same place for
 /// all programs.
-#[cfg(target_arch = "x86_64")] #[link(name = "kernel32")] extern "system" { fn VirtualProtectEx(p: H, a: *mut c_void, n: usize, g: u32, o: *mut u32) -> i32; fn ReadProcessMemory(p: H, a: *const c_void, b: *mut c_void, n: usize, r: *mut usize) -> i32; }
+/// The system puts the parts of a program in place with several threads, so that no two beginnings are alike. One will do.
+unsafe fn one_by_one(p: H) { #[link(name = "ntdll", kind = "raw-dylib")] extern "system" { fn NtQueryInformationProcess(p: H, c: u32, b: *mut c_void, n: u32, r: *mut u32) -> i32; }
+    let mut b = [0usize; 6]; if NtQueryInformationProcess(p, 0, b.as_mut_ptr() as _, 48, std::ptr::null_mut()) < 0 { return; } let (mut at, mut n) = (0usize, 0); if ReadProcessMemory(p, (b[1] + 0x20) as _, &mut at as *mut _ as _, 8, &mut n) == 0 || at == 0 { return; } let mut size = 0u32; if ReadProcessMemory(p, at as _, &mut size as *mut _ as _, 4, &mut n) == 0 || size < 0x410 { return; } WriteProcessMemory(p, (at + 0x40c) as _, &1u32 as *const _ as _, 4, std::ptr::null_mut()); }
+#[link(name = "kernel32")] extern "system" { fn VirtualProtectEx(p: H, a: *mut c_void, n: usize, g: u32, o: *mut u32) -> i32; fn ReadProcessMemory(p: H, a: *const c_void, b: *mut c_void, n: usize, r: *mut usize) -> i32; }
 #[cfg(target_arch = "x86_64")] unsafe fn calm(p: H, secret: u32) { known(p, secret);
     static AT: std::sync::OnceLock<Vec<(usize, Vec<u8>)>> = std::sync::OnceLock::new(); for (a, new) in AT.get_or_init(|| chances(GetModuleHandleW(wide("ntdll.dll".as_ref()).as_ptr()) as usize)) { let mut was = 0; let a = *a as *mut c_void; if VirtualProtectEx(p, a, new.len(), 0x40, &mut was) != 0 { WriteProcessMemory(p, a, new.as_ptr() as _, new.len(), std::ptr::null_mut()); VirtualProtectEx(p, a, new.len(), was, &mut was); } } }
 /// The other chance is a number that the system gives every program. Here it is one of this run.
