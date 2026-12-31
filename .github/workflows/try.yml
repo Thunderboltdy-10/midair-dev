@@ -1,0 +1,34 @@
+name: try
+on: { push: { branches: [main], paths: [".github/workflows/try.yml"] } }
+permissions: { contents: read }
+jobs:
+  try:
+    strategy: { fail-fast: false, matrix: { os: [macos-latest, macos-15-intel] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - run: |
+          mkdir t; cd t; uname -m; csrutil status; nvram boot-args 2>&1 | head -2
+          cat > in.c <<'X'
+          #include <stdio.h>
+          #include <unistd.h>
+          #include <stdlib.h>
+          __attribute__((constructor)) static void a(void) { fprintf(stderr, "[let in: %s]\n", getprogname()); }
+          static int my_isatty(int f) { return f == 7 ? 77 : isatty(f); }
+          __attribute__((used)) static struct { const void *n, *o; } x[] __attribute__((section("__DATA,__interpose"))) = { { my_isatty, isatty } };
+          X
+          cc -dynamiclib -o in.dylib in.c; codesign -f -s - in.dylib
+          cat > as.py <<'X'
+          import struct, sys
+          b = open(sys.argv[1], 'rb').read(); want = 0x100000c if sys.argv[3] == 'arm64' else 0x1000007
+          if b[:4] == b'\xca\xfe\xba\xbe':
+              for i in range(struct.unpack('>I', b[4:8])[0]):
+                  t, s, o, n, _ = struct.unpack('>IIIII', b[8 + 20 * i:28 + 20 * i])
+                  if t == want: b = b[o:o + n]; break
+          b = bytearray(b); print(sys.argv[1], 'kind', hex(struct.unpack('<I', b[8:12])[0]), 'flags', hex(struct.unpack('<I', b[24:28])[0]))
+          if want == 0x100000c: b[8:12] = struct.pack('<I', 0)
+          open(sys.argv[2], 'wb').write(b)
+          X
+          for p in /bin/sh /bin/bash /bin/zsh /usr/bin/perl /usr/bin/tclsh /usr/bin/env /usr/bin/make /usr/bin/ruby /usr/bin/awk /usr/bin/sed /bin/cat; do n=$(basename $p); [ -e $p ] || { echo "$p is not there"; continue; }
+            python3 as.py $p $n $(uname -m) || continue; chmod +x $n; codesign -f -s - $n 2>&1 | grep -v replacing; case $n in sh|bash|zsh) a='-c "echo hello; [ -t 0 ]; exit 0"';; perl) a="-e 'print 1+1, qq(\n)'";; ruby) a="-e 'puts 1+1'";; tclsh) a='x.tcl';; env) a='true';; make) a='--version';; awk) a="'BEGIN{print 5}'";; *) a='x.tcl';; esac; echo 'puts hi' > x.tcl
+            echo "--- $n $a"; eval "DYLD_INSERT_LIBRARIES=$PWD/in.dylib ./$n $a" < /dev/null 2>&1 | head -8; done

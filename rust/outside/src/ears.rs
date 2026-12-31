@@ -12,7 +12,7 @@ unsafe fn number(f: c_int) -> Option<u64> { let e = *errno(); let mut s: stat = 
 unsafe fn ear(f: c_int) -> Option<u64> { if EARS.load(Relaxed) == 0 { return None; } number(f) }
 #[no_mangle] pub unsafe extern "C" fn inotify_add_watch(f: c_int, p: P8, m: u32) -> c_int {
     let Some(i) = ear(f) else { return real!(inotify_add_watch(c_int, P8, u32) -> c_int)(f, p, m) }; let mut b = [0u8; 4200];
-    let q = match canon(HERE, p, &mut b) { Some(n) => String::from_utf8_lossy(&b[..n]).into_owned(), None => { let r = really(p); if r.is_null() { return -1; } let s = std::ffi::CStr::from_ptr(r).to_string_lossy().into_owned(); let k = back(r); free(r as _); k.map_or(s, |k| k.to_string_lossy().into_owned()) } };
+    let q = match canon(HERE, p, &mut b) { Some(n) => String::from_utf8_lossy(&b[..n]).into_owned(), None => { let Some(r) = really(p) else { return -1 }; back(r.as_ptr()).unwrap_or(r).to_string_lossy().into_owned() } };
     match ask(&format!("hear {i} {m} {q}")).and_then(|r| r.parse::<c_int>().ok()) { Some(n) if n >= 0 => n, Some(n) => fail(-n), None => fail(EINVAL) }
 }
 #[no_mangle] pub unsafe extern "C" fn inotify_rm_watch(f: c_int, n: c_int) -> c_int { let Some(i) = ear(f) else { return real!(inotify_rm_watch(c_int, c_int) -> c_int)(f, n) }; match ask(&format!("unhear {i} {n}")).and_then(|r| r.parse::<c_int>().ok()) { Some(0) => 0, Some(n) => fail(-n), None => fail(EINVAL) } }
