@@ -1,0 +1,26 @@
+name: windows
+on:
+  push: { branches: [main], paths: ["rust/**", "test/again/**", ".github/workflows/windows.yml"] }
+  workflow_dispatch:
+concurrency: { group: "${{ github.workflow }}-${{ github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+jobs:
+  windows:
+    strategy: { fail-fast: false, matrix: { include: [{ os: windows-latest, more: deno bun nim erlang elixir racket sbcl groovy scala lua swipl }, { os: windows-11-arm, more: deno }] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: cd rust; cargo build --release -p midair-run -p midair-outside
+      # What takes too long to get is left out, and what is not there is said to be so by the test itself.
+      - run: |
+          Set-ExecutionPolicy RemoteSigned -Scope CurrentUser -Force; irm get.scoop.sh -OutFile s.ps1; ./s.ps1 -RunAsAdmin | Out-Null; $env:PATH += ";$HOME\scoop\shims"; "$HOME\scoop\shims" >> $env:GITHUB_PATH
+          foreach ($p in -split "${{ matrix.more }}") { $j = Start-Job { param($p) scoop install $p 2>&1 } -ArgumentList $p; if (-not (Wait-Job $j -Timeout 150)) { Stop-Job $j; "$p took too long" } else { (Receive-Job $j | Select-Object -Last 1) } }
+          if (Get-Command ghc -ErrorAction SilentlyContinue) { $j = Start-Job { cabal update 2>&1 | Out-Null; cabal install --lib network 2>&1 }; Wait-Job $j -Timeout 240 | Out-Null; Receive-Job $j | Select-Object -Last 1 }
+          exit 0
+      - run: node test/again/run.js
+        env: { PATIENCE: 20000 }
+      - if: always()
+        run: foreach ($t in "calls", "files", "number", "itself", "through") { "== $t"; node test/again/$t/run.js; if ($LASTEXITCODE -ne 0) { $bad = 1 } }; "== late"; node test/again/late.js; if ($LASTEXITCODE -ne 0) { $bad = 1 }; exit [int]$bad

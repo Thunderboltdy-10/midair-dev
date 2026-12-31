@@ -1,5 +1,5 @@
 set name "ONE"; set price 5
-set n 0; set total 0; set f [open /dev/urandom rb]; binary scan [read $f 16] H* token; close $f
+set n 0; set total 0; if {[catch { set f [open /dev/urandom rb]; binary scan [read $f 16] H* token; close $f }]} { set token [expr {rand()}][expr {rand()}] }
 proc come {s host port} { fconfigure $s -blocking 0 -translation crlf -buffering none; fileevent $s readable [list hear $s] }
 proc hear {s} {
   global first; if {[gets $s line] < 0} { if {[eof $s]} { close $s; unset -nocomplain first($s) }; return }

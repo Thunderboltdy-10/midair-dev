@@ -1,5 +1,5 @@
 name <- "ONE"; price <- 5
-n <- 0; total <- 0; token <- paste(readBin("/dev/urandom", "raw", 16), collapse = ""); l <- serverSocket(as.integer(Sys.getenv("PORT"))); all <- list(); later <- list()
+n <- 0; total <- 0; token <- if (file.exists("/dev/urandom")) paste(readBin("/dev/urandom", "raw", 16), collapse = "") else paste(runif(4), collapse = ""); l <- serverSocket(as.integer(Sys.getenv("PORT"))); all <- list(); later <- list()
 answer <- function(s, b) try(writeChar(sprintf("HTTP/1.1 200 OK\r\ncontent-length: %d\r\n\r\n%s", nchar(b), b), s, eos = NULL), silent = TRUE)
 repeat {
   wait <- if (length(later)) max(0, min(sapply(later, function(x) x$at)) - as.numeric(Sys.time())) else NULL

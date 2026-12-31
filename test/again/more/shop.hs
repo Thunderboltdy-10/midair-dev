@@ -3,6 +3,7 @@ import Control.Exception
 import Control.Monad
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString as W
+import Data.Time.Clock.POSIX (getPOSIXTime)
 import Network.Socket
 import Network.Socket.ByteString
 import System.Environment
@@ -14,7 +15,7 @@ price = 5 :: Int
 
 main = do
   port <- getEnv "PORT"
-  token <- concatMap (printf "%02x") . W.unpack <$> withBinaryFile "/dev/urandom" ReadMode (`B.hGet` 16) :: IO String
+  token <- concatMap (printf "%02x") . W.unpack <$> (withBinaryFile "/dev/urandom" ReadMode (`B.hGet` 16) `catch` \e -> const (B.pack . show <$> getPOSIXTime) (e :: IOException)) :: IO String
   state <- newMVar (0, 0)
   l <- socket AF_INET Stream defaultProtocol
   a : _ <- getAddrInfo (Just defaultHints { addrFlags = [AI_PASSIVE], addrFamily = AF_INET, addrSocketType = Stream }) Nothing (Just port)
