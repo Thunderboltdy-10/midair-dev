@@ -6,17 +6,26 @@
 }
 fn wide(s: &std::ffi::OsStr) -> Vec<u16> { std::os::windows::ffi::OsStrExt::encode_wide(s).chain([0]).collect() }
 /// `p` stands still, and nothing in it has run yet. The first thing that runs in it is this.
-unsafe fn inject(p: H, library: &[u16]) -> bool {
+unsafe fn inject(p: H, library: &[u16], secret: u32) -> bool {
     let kind = |p: H| { let (mut a, mut b) = (0u16, 0u16); IsWow64Process2(p, &mut a, &mut b); (a, b) }; if kind(p) != kind(GetCurrentProcess()) { return false; }
-    calm(p); let n = library.len() * 2; let at = VirtualAllocEx(p, std::ptr::null_mut(), n, 0x3000, 4); if at.is_null() { return false; } let load = GetProcAddress(GetModuleHandleW(wide("kernel32.dll".as_ref()).as_ptr()), c"LoadLibraryW".as_ptr() as _);
+    calm(p, secret); let n = library.len() * 2; let at = VirtualAllocEx(p, std::ptr::null_mut(), n, 0x3000, 4); if at.is_null() { return false; } let load = GetProcAddress(GetModuleHandleW(wide("kernel32.dll".as_ref()).as_ptr()), c"LoadLibraryW".as_ptr() as _);
     let mut done = false; if WriteProcessMemory(p, at, library.as_ptr() as _, n, std::ptr::null_mut()) != 0 { let t = CreateRemoteThread(p, std::ptr::null_mut(), 0, load, at, 0, std::ptr::null_mut()); if !t.is_null() { WaitForSingleObject(t, 30_000); let mut c = 0; GetExitCodeThread(t, &mut c); done = c != 0; CloseHandle(t); } } VirtualFreeEx(p, at, 0, 0x8000); done
 }
 /// The system's own part in every program lays things out in memory by chance, which it asks the processor for. Where things lie goes into other chance, and
 /// whoever lives through something again needs the same. So there the answer is always nothing, before anything runs. That part lies in the same place for
 /// all programs.
-#[cfg(target_arch = "x86_64")] unsafe fn calm(p: H) { #[link(name = "kernel32")] extern "system" { fn VirtualProtectEx(p: H, a: *mut c_void, n: usize, g: u32, o: *mut u32) -> i32; }
+#[cfg(target_arch = "x86_64")] #[link(name = "kernel32")] extern "system" { fn VirtualProtectEx(p: H, a: *mut c_void, n: usize, g: u32, o: *mut u32) -> i32; fn ReadProcessMemory(p: H, a: *const c_void, b: *mut c_void, n: usize, r: *mut usize) -> i32; }
+#[cfg(target_arch = "x86_64")] unsafe fn calm(p: H, secret: u32) { known(p, secret);
     static AT: std::sync::OnceLock<Vec<(usize, Vec<u8>)>> = std::sync::OnceLock::new(); for (a, new) in AT.get_or_init(|| chances(GetModuleHandleW(wide("ntdll.dll".as_ref()).as_ptr()) as usize)) { let mut was = 0; let a = *a as *mut c_void; if VirtualProtectEx(p, a, new.len(), 0x40, &mut was) != 0 { WriteProcessMemory(p, a, new.as_ptr() as _, new.len(), std::ptr::null_mut()); VirtualProtectEx(p, a, new.len(), was, &mut was); } } }
+/// The other chance is a number that the system gives every program. Here it is one of this run.
+#[cfg(target_arch = "x86_64")] unsafe fn known(p: H, secret: u32) { let f = GetProcAddress(GetModuleHandleW(wide("ntdll.dll".as_ref()).as_ptr()), c"NtQueryInformationProcess".as_ptr() as _) as usize; if f == 0 { return; } let mut code = [0u8; 8]; let mut n = 0; ReadProcessMemory(p, f as _, code.as_mut_ptr() as _, 8, &mut n); if code[..4] != [0x4c, 0x8b, 0xd1, 0xb8] { return; }
+    let mut room = std::ptr::null_mut(); let mut a = f & !0xffff; for _ in 0..0x6000 { a -= 0x10000; room = VirtualAllocEx(p, a as _, 4096, 0x3000, 0x40); if !room.is_null() { break; } } if room.is_null() { return; }
+    // If it is asked for that number, that is the answer; for everything else it goes on as it did.
+    let mut c: Vec<u8> = vec![0x4c, 0x8b, 0xd1, 0x83, 0xfa, 0x24, 0x75, 26, 0x4d, 0x85, 0xc0, 0x74, 21, 0x41, 0xc7, 0x00]; c.extend(secret.to_le_bytes()); c.extend([0x48, 0x8b, 0x44, 0x24, 0x28, 0x48, 0x85, 0xc0, 0x74, 6, 0xc7, 0, 4, 0, 0, 0]); c.extend([0x31, 0xc0, 0xc3]); let more = c.len(); c[7] = (more - 8) as u8; c[12] = (more - 13) as u8; c.extend(&code[3..8]); c.extend([0xff, 0x25, 0, 0, 0, 0]); c.extend((f + 8).to_le_bytes());
+    WriteProcessMemory(p, room, c.as_ptr() as _, c.len(), std::ptr::null_mut()); let mut new = [0x90u8; 8]; new[0] = 0xe9; new[1..5].copy_from_slice(&((room as i64 - (f as i64 + 5)) as i32).to_le_bytes()); let mut was = 0; if VirtualProtectEx(p, f as _, 8, 0x40, &mut was) != 0 { WriteProcessMemory(p, f as _, new.as_ptr() as _, 8, std::ptr::null_mut()); VirtualProtectEx(p, f as _, 8, was, &mut was); } }
 /// Where the processor is asked for chance, and what to have there instead: nothing in the same place, and that it worked.
 #[cfg(target_arch = "x86_64")] unsafe fn chances(at: usize) -> Vec<(usize, Vec<u8>)> { let n = |k: usize| *((at + k) as *const u32) as usize; let head = n(0x3c); let (table, size) = (n(head + 24 + 112 + 24), n(head + 24 + 112 + 28)); let mut o = vec![];
     for k in 0..size / 12 { let (from, to) = (n(table + 12 * k), n(table + 12 * k + 4)); let b = std::slice::from_raw_parts((at + from) as *const u8, to - from); if !b.windows(3).any(|w| w[..2] == [0x0f, 0xc7] && w[2] >= 0xf0) { continue; } let mut i = 0; while i < b.len() { let Some(l) = length(&b[i..]) else { break }; let c = &b[i..i + l]; if l >= 3 && c[l - 3..l - 1] == [0x0f, 0xc7] && c[l - 1] >= 0xf0 { let r = c[l - 1] & 7; let far = l > 3 && c[l - 4] & 0xf1 == 0x41; let mut new = vec![0x90; l]; if far { new[l - 4] = 0x45; } new[l - 3] = 0x31; new[l - 2] = 0xc0 | r << 3 | r; new[l - 1] = 0xf9; o.push((at + from + i, new)); } i += l; } } if std::env::var_os("MIDAIR_HIDDEN").is_some() { eprintln!("the processor is asked for chance in {} places: {:x?}", o.len(), o.iter().map(|x| x.0 - at).collect::<Vec<_>>()); } o }
-#[cfg(not(target_arch = "x86_64"))] unsafe fn calm(_: H) {}
+#[cfg(not(target_arch = "x86_64"))] unsafe fn calm(_: H, _: u32) {}
+/// A number of this run that no program can tell anything from.
+fn secret_of(seed: &[u8; 32]) -> u32 { let b = block(seed, 0, [0x6d69_6461, 0x6972, 0]); u32::from_le_bytes(b[..4].try_into().unwrap()) | 1 }
