@@ -1,0 +1,17 @@
+// A program keeps a connection to a bank for later and hangs up when it has not needed it for a while. The new version would keep it for longer. It takes
+// a while to start, and meanwhile the old one hangs up, so nobody is at the other end any more, and the new one has to find that out before it asks there.
+//   node idle.js
+import { away } from '../away.js'; import { spawn } from 'node:child_process'; import { mkdtempSync, writeFileSync } from 'node:fs'; import { join } from 'node:path'; import { tmpdir } from 'node:os'; import net from 'node:net'; import http from 'node:http';
+const midair = process.env.MIDAIR ?? join(import.meta.dirname, '../../../rust/target/release/midair'); const wait = (n) => new Promise((r) => setTimeout(r, n)); const dir = mkdtempSync(join(tmpdir(), 'again-')); let bad = 0, asked = 0, called = 0;
+const bank = net.createServer((c) => { called++; c.on('error', () => {}); c.on('data', (d) => { for (const l of String(d).trim().split('\n')) c.write(`${l} is ${++asked}\n`); }); }); await new Promise((r) => bank.listen(0, '127.0.0.1', r));
+const free = () => new Promise((r) => { const s = net.createServer().listen(0, () => { const { port } = s.address(); s.close(() => r(port)); }); }); const port = await free();
+const shop = (name, keep) => `const net = require('net'), http = require('http'); let line, t, wants = []; const again = () => { line = undefined; clearTimeout(t); for (const w of wants.splice(0)) w('nobody'); };
+const say = (q) => new Promise((r) => { if (!line) { const c = line = net.connect(${bank.address().port}, '127.0.0.1'); c.on('data', (d) => wants.shift()?.(String(d).trim())); c.on('error', () => {}); c.on('close', () => { if (line === c) again(); }); } clearTimeout(t); wants.push((a) => { t = setTimeout(() => { const c = line; line = undefined; c?.destroy(); }, ${keep}); r(a); }); line.write(q + '\\n'); });
+http.createServer(async (q, a) => { const r = await say('sale'); a.end('${name} ' + r); }).listen(${port}, '127.0.0.1');`;
+writeFileSync(join(dir, 'shop.js'), shop('ONE', 150)); let said = ''; const p = spawn(midair, [process.execPath, 'shop.js'], { cwd: dir, env: { ...process.env, MIDAIR_VERBOSE: 1 } }); for (const s of [p.stdout, p.stderr]) s.on('data', (d) => said += d);
+const ask = () => new Promise((ok, no) => { const r = http.get({ port, host: '127.0.0.1', agent: false, timeout: 5000 }, (s) => { let b = ''; s.on('data', (d) => b += d); s.on('end', () => ok(b)); }); r.on('timeout', () => r.destroy(new Error('no answer'))); r.on('error', no); });
+try {
+  for (let i = 0; ; i++) { try { await ask(); break; } catch (e) { if (i > 400) throw e; await wait(20); } } const n = asked; for (let i = 0; i < 3; i++) await ask(); if (asked !== n + 3) throw new Error('the bank was asked ' + asked);
+  writeFileSync(join(dir, 'shop.js'), `for (const t = performance.now(); performance.now() < t + 600;); ` + shop('TWO', 60000)); for (let i = 0; !/updated in/.test(said); i++) { if (i > 1000) throw new Error('nothing happened'); await wait(10); }
+  for (let i = 1; i < 4; i++) { const r = await ask(); if (r !== `TWO sale is ${n + 3 + i}`) throw new Error(`it says ${r} instead of ${n + 3 + i}`); } console.log(`idle: the new version knew that nobody was there any more, and called again; ${called} calls`);
+} catch (e) { bad = 1; console.log(e.message, said); } p.kill(); await new Promise((r) => p.on('exit', r)); bank.close(); away(dir); process.exit(bad);
