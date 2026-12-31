@@ -14,9 +14,13 @@ unsafe fn inject(p: H, library: &[u16], secret: u32) -> bool {
 /// The system's own part in every program lays things out in memory by chance, which it asks the processor for. Where things lie goes into other chance, and
 /// whoever lives through something again needs the same. So there the answer is always nothing, before anything runs. That part lies in the same place for
 /// all programs.
+/// Where the system keeps what it tells a program about itself.
+unsafe fn about(p: H) -> Option<usize> { #[link(name = "ntdll", kind = "raw-dylib")] extern "system" { fn NtQueryInformationProcess(p: H, c: u32, b: *mut c_void, n: u32, r: *mut u32) -> i32; } let mut b = [0usize; 6]; (NtQueryInformationProcess(p, 0, b.as_mut_ptr() as _, 48, std::ptr::null_mut()) >= 0).then_some(b[1]) }
+unsafe fn read(p: H, at: usize) -> usize { let (mut v, mut n) = (0usize, 0); ReadProcessMemory(p, at as _, &mut v as *mut _ as _, 8, &mut n); v }
 /// The system puts the parts of a program in place with several threads, so that no two beginnings are alike. One will do.
-unsafe fn one_by_one(p: H) { #[link(name = "ntdll", kind = "raw-dylib")] extern "system" { fn NtQueryInformationProcess(p: H, c: u32, b: *mut c_void, n: u32, r: *mut u32) -> i32; }
-    let mut b = [0usize; 6]; if NtQueryInformationProcess(p, 0, b.as_mut_ptr() as _, 48, std::ptr::null_mut()) < 0 { return; } let (mut at, mut n) = (0usize, 0); if ReadProcessMemory(p, (b[1] + 0x20) as _, &mut at as *mut _ as _, 8, &mut n) == 0 || at == 0 { return; } let mut size = 0u32; if ReadProcessMemory(p, at as _, &mut size as *mut _ as _, 4, &mut n) == 0 || size < 0x410 { return; } WriteProcessMemory(p, (at + 0x40c) as _, &1u32 as *const _ as _, 4, std::ptr::null_mut()); }
+unsafe fn one_by_one(p: H) { let Some(at) = about(p).map(|a| read(p, a + 0x20)).filter(|a| *a != 0) else { return }; if (read(p, at) as u32) < 0x410 { return; } WriteProcessMemory(p, (at + 0x40c) as _, &1u32 as *const _ as _, 4, std::ptr::null_mut()); }
+/// Whether the system has something to look after in a program.
+#[allow(dead_code)] unsafe fn looked_at(p: H) -> bool { about(p).is_some_and(|a| read(p, a + 0x2d8) != 0) }
 #[link(name = "kernel32")] extern "system" { fn VirtualProtectEx(p: H, a: *mut c_void, n: usize, g: u32, o: *mut u32) -> i32; fn ReadProcessMemory(p: H, a: *const c_void, b: *mut c_void, n: usize, r: *mut usize) -> i32; }
 #[cfg(target_arch = "x86_64")] unsafe fn calm(p: H, secret: u32) { known(p, secret);
     static AT: std::sync::OnceLock<Vec<(usize, Vec<u8>)>> = std::sync::OnceLock::new(); for (a, new) in AT.get_or_init(|| chances(GetModuleHandleW(wide("ntdll.dll".as_ref()).as_ptr()) as usize)) { let mut was = 0; let a = *a as *mut c_void; if VirtualProtectEx(p, a, new.len(), 0x40, &mut was) != 0 { WriteProcessMemory(p, a, new.as_ptr() as _, new.len(), std::ptr::null_mut()); VirtualProtectEx(p, a, new.len(), was, &mut was); } } }
