@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio}; use sys::Child;
 use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering::*};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -68,7 +68,7 @@ fn say(s: &str) { eprintln!("\x1b[2mmidair: {s}\x1b[0m"); }
 /// Starts the program: the first time for all to see, and later out of sight.
 fn begin(hidden: bool) -> std::io::Result<u32> {
     static N: AtomicU32 = AtomicU32::new(1); let m = me(); let id = N.fetch_add(1, SeqCst); let dir = m.dir.join(format!("{id:08}")); std::fs::create_dir(&dir)?; let old = { let h = hub(); h.lives.get(&h.front).filter(|_| hidden).map(|l| l.dir.clone()) }; let world = sys::world(&dir, old.as_deref())?; world.seed.put(m.seed); world.told.store(std::process::id(), SeqCst); world.over.store(sys::over(), SeqCst); world.salt.store(if std::env::var_os("MIDAIR_CHANCE").is_some() { 0 } else { id as u64 }, SeqCst); if hidden { world.lag.store(sys::now() - m.began, SeqCst); world.again.store(1, SeqCst); for p in hub().before.keys() { world.mark(&path_bytes(p)); } }
-    let mut c = Command::new(&m.args[0]); c.args(&m.args[1..]).env("MIDAIR_LIFE", &dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()); let mut h = hub(); let mut child = sys::begin(&mut c, &m.outside)?; sys::guarded(child.id(), true);
+    let mut c = Command::new(&m.args[0]); c.args(&m.args[1..]).env("MIDAIR_LIFE", &dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()); let mut h = hub(); let mut child = sys::begin(&mut c, &m.outside, &dir)?; sys::guarded(child.id(), true);
     let (o, e, i) = (child.stdout.take().unwrap(), child.stderr.take().unwrap(), child.stdin.take().unwrap()); if !hidden { h.front = id; } journal::begin(id); h.lives.insert(id, Life { id, dir, world, pid: child.id(), stdin: Some(Arc::new(i)), ended: None, ports: vec![], whos: HashMap::new(), apart: HashMap::new(), auto: 0, links: HashMap::new(), calls: HashMap::new(), at: 0, met: !hidden, said: vec![], names: Names::default(), turn: Turn::new(), gave: HashMap::new(), new: BTreeMap::new(), lent: HashSet::new() }); drop(h);
     let a = std::thread::spawn(move || hear(id, o, false)); let b = std::thread::spawn(move || hear(id, e, true)); std::thread::spawn(move || watch_over(id, child, a, b)); Ok(id)
 }
@@ -106,11 +106,11 @@ fn asked(id: u32, pid: u32, line: &str) -> Option<String> { let w: Vec<&str> = l
         #[cfg(target_os = "linux")] ("polled", [ino]) => { ears::polled(&mut h, ino.parse().ok()?); Some("0".into()) }
         #[cfg(target_os = "linux")] ("told", _) => { ears::all(&mut h, id); Some("0".into()) }
         #[cfg(target_os = "linux")] ("unhear", [ino, n]) => Some(ears::unwatch(&mut h, ino.parse().ok()?, n.parse().ok()?).to_string()),
-        ("list", _) => Some(listed(&h, id, Path::new(line.splitn(2, ' ').nth(1).unwrap_or("")))),
-        ("back", _) => back(&h, id, Path::new(line.splitn(2, ' ').nth(1).unwrap_or(""))).map(|p| p.to_string_lossy().into_owned()),
-        ("mine", _) => Some((h.own.contains(Path::new(line.splitn(2, ' ').nth(1).unwrap_or(""))) as u8).to_string()),
+        ("list", _) => Some(listed(&h, id, &sys::path(line.splitn(2, ' ').nth(1).unwrap_or("").into()))),
+        ("back", _) => back(&h, id, &sys::path(line.splitn(2, ' ').nth(1).unwrap_or("").into())).map(|p| p.to_string_lossy().into_owned()),
+        ("mine", _) => Some((h.own.contains(&sys::path(line.splitn(2, ' ').nth(1).unwrap_or("").into())) as u8).to_string()),
         ("call", [wait, ..]) => { let to = line.splitn(3, ' ').nth(2).unwrap_or("").to_string(); let wait = *wait == "1"; drop(h); return Some(call(id, to, wait)); }
-        ("file", [how, ..]) => { let p = PathBuf::from(line.splitn(3, ' ').nth(2).unwrap_or("")); let r = place(&mut h, id, how, p, pid); #[cfg(target_os = "linux")] if !how.starts_with('r') && h.front != id { ears::moved(&mut h, id); } Some(r) }
+        ("file", [how, ..]) => { let p = sys::path(line.splitn(3, ' ').nth(2).unwrap_or("").into()); let r = place(&mut h, id, how, p, pid); #[cfg(target_os = "linux")] if !how.starts_with('r') && h.front != id { ears::moved(&mut h, id); } Some(r) }
         _ => None,
     }
 }
@@ -359,7 +359,7 @@ impl Watch {
     fn learn(&mut self) {
         let mut h = hub(); let l: Vec<(u32, PathBuf)> = h.lives.values().map(|l| (l.id, l.dir.join("files"))).collect(); self.read.retain(|k, _| l.iter().any(|x| x.0 == *k)); let mut read = vec![]; let mut own = false;
         for (id, f) in l { let at = self.read.entry(id).or_insert(0); let Ok(mut f) = std::fs::File::open(&f) else { continue }; let size = f.metadata().map_or(0, |m| m.len()); if size <= *at { continue; } let mut b = vec![0u8; (size - *at) as usize]; let n = std::io::Seek::seek(&mut f, std::io::SeekFrom::Start(*at)).and_then(|_| f.read(&mut b)).unwrap_or(0); let Some(end) = b[..n].iter().rposition(|c| *c == b'\n') else { continue };
-            for l in b[..end].split(|c| *c == b'\n').filter(|l| l.len() > 1) { let (l, like) = was_like(l); let p = PathBuf::from(unsafe { std::ffi::OsStr::from_encoded_bytes_unchecked(&l[1..]) }); if l[0] == b'w' { own |= h.own.insert(p); } else if l[0] == b'r' || !p.is_dir() { read.push((p, like)); } } *at += end as u64 + 1; }
+            for l in b[..end].split(|c| *c == b'\n').filter(|l| l.len() > 1) { let (l, like) = was_like(l); let p = sys::path(unsafe { std::ffi::OsStr::from_encoded_bytes_unchecked(&l[1..]) }.into()); if l[0] == b'w' { own |= h.own.insert(p); } else if l[0] == b'r' || !p.is_dir() { read.push((p, like)); } } *at += end as u64 + 1; }
         if own { self.seen.retain(|p, _| !h.own.contains(p)); } read.retain(|(p, _)| !h.own.contains(p) && !p.starts_with(&me().dir) && !(foreign(p) && p.is_dir())); drop(h); for (p, like) in read { if self.seen.contains_key(&p) { continue; } self.keep(&p); let s = stamp(&p); if like.is_some() && s != like { self.early.push(p.clone()); } self.seen.insert(p, like.or(s)); }
     }
     /// Has the system tell when something becomes of a path.

@@ -9,7 +9,7 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 #[cfg(target_os = "linux")] use std::path::PathBuf;
 use std::path::Path;
-use std::process::{Child, Command, ExitStatus};
+pub use std::process::Child; use std::process::{Command, ExitStatus};
 
 pub fn now() -> i64 { let mut t: timespec = unsafe { std::mem::zeroed() }; unsafe { clock_gettime(CLOCK_REALTIME, &mut t) }; t.tv_sec * 1_000_000_000 + t.tv_nsec }
 /// Something that nobody can guess.
@@ -50,7 +50,7 @@ pub fn world(dir: &Path, old: Option<&Path>) -> io::Result<Shared> { if let Some
 pub fn find(name: &std::ffi::OsStr) -> Option<std::path::PathBuf> { if std::os::unix::ffi::OsStrExt::as_bytes(name).contains(&b'/') { return Some(name.into()); } std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(name)).find(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file() && std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0)) }
 /// Every life of it finds its memory at the same places, because some programs draw their luck from there.
 /// Has a program start with `outside` between it and the system, in a group of its own.
-pub fn begin(c: &mut Command, outside: &Path) -> io::Result<Child> { #[cfg(target_os = "linux")] if let Some(p) = find(c.get_program()).filter(|p| crate::raw::alone(p)) { let mut d = Command::new(std::env::current_exe()?); d.arg("--raw").arg(p).arg(c.get_program()).args(c.get_args()); for (k, v) in c.get_envs() { if let Some(v) = v { d.env(k, v); } } d.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()); *c = d; } let mut l = outside.as_os_str().to_owned(); if let Some(x) = std::env::var_os(LET_IN).filter(|x| !x.is_empty()) { l.push(":"); l.push(x); } #[cfg(target_os = "macos")] let file = through(c); c.env(LET_IN, l).process_group(0); #[cfg(target_os = "macos")] steady(c, file); #[cfg(target_os = "linux")] unsafe { c.pre_exec(|| { let p = personality(0xffff_ffff); if p >= 0 { personality(p as c_ulong | ADDR_NO_RANDOMIZE as c_ulong); } Ok(()) }); } c.spawn() }
+pub fn begin(c: &mut Command, outside: &Path, _: &Path) -> io::Result<Child> { #[cfg(target_os = "linux")] if let Some(p) = find(c.get_program()).filter(|p| crate::raw::alone(p)) { let mut d = Command::new(std::env::current_exe()?); d.arg("--raw").arg(p).arg(c.get_program()).args(c.get_args()); for (k, v) in c.get_envs() { if let Some(v) = v { d.env(k, v); } } d.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()); *c = d; } let mut l = outside.as_os_str().to_owned(); if let Some(x) = std::env::var_os(LET_IN).filter(|x| !x.is_empty()) { l.push(":"); l.push(x); } #[cfg(target_os = "macos")] let file = through(c); c.env(LET_IN, l).process_group(0); #[cfg(target_os = "macos")] steady(c, file); #[cfg(target_os = "linux")] unsafe { c.pre_exec(|| { let p = personality(0xffff_ffff); if p >= 0 { personality(p as c_ulong | ADDR_NO_RANDOMIZE as c_ulong); } Ok(()) }); } c.spawn() }
 pub fn code(s: ExitStatus) -> i32 { s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0)) }
 
 include!("address.rs");
@@ -73,6 +73,8 @@ pub const REFUSED: i32 = ECONNREFUSED; pub const DENIED: i32 = EACCES; pub const
 /// Where the program's processes reach midair.
 pub type Voice = std::os::unix::net::UnixStream; pub struct Ear(std::os::unix::net::UnixListener);
 impl Ear { pub fn new(dir: &Path) -> io::Result<Ear> { std::os::unix::net::UnixListener::bind(dir.join("hub")).map(Ear) } pub fn each(self, f: fn(Voice)) { for s in self.0.incoming().flatten() { std::thread::spawn(move || f(s)); } } }
+/// The one way in which a path is written.
+pub fn path(p: PathBuf) -> PathBuf { p }
 /// A path as the program's processes name it.
 pub fn path_bytes(p: &Path) -> std::borrow::Cow<'_, [u8]> { std::os::unix::ffi::OsStrExt::as_bytes(p.as_os_str()).into() }
 /// Whether everybody may put something into this directory, and nobody may take away what others have put there.
