@@ -257,17 +257,17 @@ fn drain(l: &mut Life) { let id = l.id; l.links.iter_mut().for_each(|(c, k)| hea
 /// Lets a life go on until everything in it waits for something from outside, or for a time after `until`, or until it is at rest and `enough` says so.
 /// Its clock skips the waiting.
 fn settle(id: u32, until: i64, stop: &dyn Fn() -> bool, enough: &dyn Fn() -> bool, mut near: Option<(&mut sys::Hands, usize, &[u64])>) -> Result<(), String> {
-    let (world, pid) = { let h = hub(); let Some(l) = h.lives.get(&id) else { return Err("it is gone".into()) }; (l.world.clone(), l.pid) }; let (mut late, mut ghost): (Option<Instant>, Option<Instant>) = (None, None); let mut said = Instant::now(); let from = Instant::now(); loop {
+    let (world, pid) = { let h = hub(); let Some(l) = h.lives.get(&id) else { return Err("it is gone".into()) }; (l.world.clone(), l.pid) }; let (mut late, mut ghost): (Option<Instant>, Option<Instant>) = (None, None); let mut said = Instant::now(); let mut from = Instant::now(); loop {
         if said.elapsed() > Duration::from_secs(5) { said = Instant::now(); say(&format!("the new version is still catching up. Not at rest: {}", sys::busy(pid, &world))); }
         if stop() { return Err(String::new()); } { let h = hub(); if let Some(c) = h.lives.get(&id).and_then(|l| l.ended) { return Err(format!("it ended with {c}")); } }
-        let quiet = sys::quiet(pid, &world);
+        let rest = sys::rest(pid, &world); let quiet = rest == Some(0);
         // The next thing may come if the old one had not more time either, has not said more, and nobody is at work who has to do with it.
         let nearly = !quiet && sys::now() - world.lag.load(SeqCst) >= until && near.as_mut().is_some_and(|(k, i, heard)| { let mut h = hub(); let Hub { lives, names, .. } = &mut *h; lives.get_mut(&id).is_some_and(|l| heard.iter().all(|c| l.links.get_mut(c).is_none_or(|x| { hear_out(id, *c, x); x.over || x.since.len().min(LONG) >= names.long(*c, x.nth).max(1) }))) && { drop(h); sys::nearly(pid, &world, k, *i) } });
-        if !quiet && !nearly { if !sys::nobody_asks(pid, &world) { ghost = None; } else if ghost.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(1) { world.asking.store(0, SeqCst); } /* Looking takes the program's time too, so the longer it takes the less often. */ std::thread::sleep((from.elapsed() / 32).clamp(Duration::from_micros(50), Duration::from_millis(2))); continue; } ghost = None; #[cfg(target_os = "linux")] if ears::all(&mut hub(), id) { continue; } if enough() { return Ok(()); }
+        if !quiet && !nearly { if rest.is_none_or(|n| n == 0) { ghost = None; } else if ghost.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(1) { world.asking.store(0, SeqCst); } /* Looking takes the program's time too, so the longer it takes the less often. */ std::thread::sleep((from.elapsed() / 32).clamp(Duration::from_micros(50), Duration::from_millis(2))); continue; } ghost = None; #[cfg(target_os = "linux")] if ears::all(&mut hub(), id) { continue; } if enough() { return Ok(()); }
         let lag = world.lag.load(SeqCst); let now = sys::now() - lag; let waits: Vec<i64> = world.waits.iter().map(|w| w.end.load(SeqCst)).filter(|w| *w != 0).collect();
         // Whoever has waited long enough gets the time to notice. Somebody who was stopped while waiting never will.
         if waits.iter().any(|w| *w <= now) { let t = *late.get_or_insert_with(Instant::now); if t.elapsed() < Duration::from_millis(20) { std::thread::sleep(Duration::from_micros(100)); continue; } } else { late = None; }
-        let heard = hear_calls(&mut hub(), id, now); let Err(call) = heard else { continue }; let next = waits.iter().copied().chain(call).filter(|w| *w > now).min().unwrap_or(i64::MAX); let to = next.min(until); if to > now { world.lag.store((sys::now() - to).max(0), SeqCst); } if next > until { return Ok(()); }
+        let heard = hear_calls(&mut hub(), id, now); let Err(call) = heard else { continue }; let next = waits.iter().copied().chain(call).filter(|w| *w > now).min().unwrap_or(i64::MAX); let to = next.min(until); if to > now { world.lag.store((sys::now() - to).max(0), SeqCst); from = Instant::now(); } if next > until { return Ok(()); }
     }
 }
 /// Starts the new version and lets it live through everything. If it gets to where the old one is, it takes its place.

@@ -7,7 +7,7 @@ use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus};
 
 pub fn now() -> i64 { let mut t: timespec = unsafe { std::mem::zeroed() }; unsafe { clock_gettime(CLOCK_REALTIME, &mut t) }; t.tv_sec * 1_000_000_000 + t.tv_nsec }
@@ -98,20 +98,46 @@ pub fn signal_to(root: u32, s: i32) { unsafe { kill(-(root as i32), s); } }
 /// one may wake another in between. So they are looked at twice: whoever sleeps both times and has not run since slept all along, also at the
 /// moment between the two looks, and that is the same moment for all of them. Whoever waits for a time looks at the clock now and then, which
 /// is no work: it says which wait it is in, and it is the same one as long as nothing came. Whoever waits for midair does not wait for the world.
-pub fn quiet(root: u32, w: &World) -> bool { still(root, w, &HashSet::new()) == Some(0) }
-/// Somebody who was ended in the middle of a question waits for no answer, but still counts.
-pub fn nobody_asks(root: u32, w: &World) -> bool { still(root, w, &HashSet::new()).is_some_and(|n| n > 0) }
+pub fn quiet(root: u32, w: &World) -> bool { rest(root, w) == Some(0) }
+/// And this says how many still wait for midair, if everything waits: somebody who was ended in the middle of a question waits for no answer, but still counts.
+pub fn rest(root: u32, w: &World) -> Option<u32> { still(root, w, &HashSet::new()) }
 /// Whether the system still carries something from one program here to another. Under load it does that a little later, and meanwhile it can be seen
 /// neither at the one who sent it nor at the one who waits for it.
 #[cfg(target_os = "linux")] fn on_its_way() -> bool { std::fs::read_to_string("/proc/net/softnet_stat").is_ok_and(|s| s.lines().any(|l| l.split(' ').nth(11).is_some_and(|n| n.bytes().any(|c| c != b'0')))) }
-/// If everything waits: how many of them for midair.
-#[cfg(target_os = "linux")] fn still(root: u32, w: &World, but: &HashSet<u32>) -> Option<u32> {
-    let waits = || -> std::collections::HashMap<u32, u64> { w.waits.iter().enumerate().filter(|(_, w)| w.end.load(SeqCst) != 0).map(|(i, w)| (w.who.load(SeqCst), (i as u64) << 32 | w.nth.load(SeqCst) as u64)).collect() };
-    let look = || { let mut l = vec![]; let known = waits(); for p in tree(root) { let Ok(d) = std::fs::read_dir(format!("/proc/{p}/task")) else { continue }; for t in d.flatten() {
-        let Some(n) = t.file_name().to_str().and_then(|n| n.parse().ok()) else { continue }; if but.contains(&n) { continue; } let wait = known.get(&n); let mut tries = 0; let state = loop { let Ok(s) = std::fs::read_to_string(t.path().join("stat")) else { return None }; let state = *s.as_bytes().get(s.rfind(')')? + 2)?; if !matches!(state, b'R' | b'D') { break state; } tries += 1; if wait.is_none() || tries > 9 { return None; } std::thread::yield_now(); };
-        if matches!(state, b'Z' | b'X') { continue; } l.push(match wait { Some(k) => (n, true, *k), None => (n, false, runs(&t.path())?) }); } } Some(l) };
-    let a = look()?; let asked = w.asking.load(SeqCst); if crate::raw::unheard(w) || on_its_way() { return None; } let b = look()?; let last = waits(); (a == b && a.iter().all(|x| !x.1 || last.get(&x.0) == Some(&x.2))).then_some(asked)
+/// The threads of a program as they were found last. Whoever has not run since then has not started anybody either, so only those who have are looked at
+/// closely: a program at rest is known at a glance, however many threads it has.
+#[cfg(target_os = "linux")] #[derive(Default)] struct Sight { root: u32, threads: std::collections::BTreeMap<u32, Thread>, sizes: HashMap<u32, u32> }
+/// `at` is when it was looked at closely: how often it had run by then, or which wait it was in.
+#[cfg(target_os = "linux")] struct Thread { of: u32, stat: Page, runs: Page, at: Option<At> }
+#[cfg(target_os = "linux")] #[derive(Clone, Copy, PartialEq)] enum At { Run(u64), Wait(u64) }
+/// Something that the system tells about a thread. Asking again is much cheaper if it stays open.
+#[cfg(target_os = "linux")] struct Page(PathBuf, Option<std::fs::File>);
+#[cfg(target_os = "linux")] impl Page {
+    fn new(p: PathBuf) -> Page { let f = std::fs::File::open(&p).ok(); Page(p, f) }
+    fn read<'a>(&self, b: &'a mut [u8; 1024]) -> Option<&'a str> { use std::os::unix::fs::FileExt; let n = match &self.1 { Some(f) => f.read_at(b, 0).ok()?, None => std::io::Read::read(&mut std::fs::File::open(&self.0).ok()?, b).ok()? }; if n == 0 { return None; } std::str::from_utf8(&b[..n]).ok() }
 }
+#[cfg(target_os = "linux")] thread_local! { static SIGHT: std::cell::RefCell<HashMap<u32, Sight>> = std::cell::RefCell::default(); }
+#[cfg(target_os = "linux")] impl Sight {
+    /// Everybody, if nobody runs: who it is, whether it waits for a time, and what tells this moment of it from any other.
+    fn look(&mut self, w: &World, but: &HashSet<u32>) -> Option<Vec<(u32, At)>> { loop {
+        let known = waits(w); let mut l = Vec::with_capacity(self.threads.len()); let (mut stale, mut now, mut b): (HashSet<u32>, _, _) = (HashSet::new(), vec![], [0u8; 1024]); if self.sizes.is_empty() { stale.insert(self.root); }
+        for (n, t) in &self.threads { let wait = known.get(n); let mut tries = 0; let state = loop { let Some(s) = t.stat.read(&mut b) else { break b'?' }; let mut f = s[s.rfind(')')? + 2..].split(' '); let state = f.next()?.as_bytes()[0]; if f.nth(16)?.parse() != Ok(self.sizes[&t.of]) { stale.insert(t.of); } if !matches!(state, b'R' | b'D') || but.contains(n) { break state; } tries += 1; if wait.is_none() || tries > 9 { return None; } std::thread::yield_now(); };
+            if state == b'?' { stale.insert(t.of); continue; } if matches!(state, b'Z' | b'X') { continue; } let at = match wait { Some(k) => At::Wait(*k), None => match runs(t, &mut b) { Some(n) => At::Run(n), None => { stale.insert(t.of); continue; } } }; if t.at != Some(at) { stale.insert(t.of); now.push((*n, at)); } if !but.contains(n) { l.push((*n, at)); }
+        }
+        if stale.is_empty() { return Some(l); } let new = self.list(stale, &now); for (n, at) in now { if let Some(t) = self.threads.get_mut(&n) { t.at = Some(at); } } if !new { return Some(l); }
+    } }
+    /// Looks at some processes again, and says whether there is anybody new or somebody gone.
+    fn list(&mut self, stale: HashSet<u32>, ran: &[(u32, At)]) -> bool { let ran: HashSet<u32> = ran.iter().map(|x| x.0).collect(); let mut new = false; let mut l: Vec<u32> = stale.into_iter().collect(); while let Some(p) = l.pop() {
+        let Ok(d) = std::fs::read_dir(format!("/proc/{p}/task")) else { new = true; self.sizes.remove(&p); self.threads.retain(|_, t| t.of != p); continue }; let mut here = HashSet::new();
+        for t in d.flatten() { let Some(n) = t.file_name().to_str().and_then(|n| n.parse().ok()) else { continue }; here.insert(n); let at = t.path(); let known = self.threads.contains_key(&n); if !known { new = true; self.threads.insert(n, Thread { of: p, stat: Page::new(at.join("stat")), runs: Page::new(at.join("schedstat")), at: None }); }
+            if !known || ran.contains(&n) { for c in std::fs::read_to_string(at.join("children")).unwrap_or_default().split_whitespace().filter_map(|x| x.parse().ok()) { if !self.sizes.contains_key(&c) { self.sizes.insert(c, 0); l.push(c); } } } }
+        let k = self.threads.len(); self.threads.retain(|n, t| t.of != p || here.contains(n)); new |= self.threads.len() != k; self.sizes.insert(p, here.len() as u32);
+    } new }
+}
+#[cfg(target_os = "linux")] fn waits(w: &World) -> HashMap<u32, u64> { w.waits.iter().enumerate().filter(|(_, w)| w.end.load(SeqCst) != 0).map(|(i, w)| (w.who.load(SeqCst), (i as u64) << 32 | w.nth.load(SeqCst) as u64)).collect() }
+/// If everything waits: how many of them for midair.
+#[cfg(target_os = "linux")] fn still(root: u32, w: &World, but: &HashSet<u32>) -> Option<u32> { SIGHT.with_borrow_mut(|s| { if s.len() > 2 && !s.contains_key(&root) { s.clear(); } let s = s.entry(root).or_insert_with(|| Sight { root, ..Sight::default() });
+    let a = s.look(w, but)?; let asked = w.asking.load(SeqCst); if crate::raw::unheard(w) || on_its_way() { return None; } let b = s.look(w, but)?; let last = waits(w); (a == b && a.iter().all(|x| if let At::Wait(k) = x.1 { last.get(&x.0) == Some(&k) } else { true })).then_some(asked) }) }
 /// What the threads of a life had read and written when they were last found to do so, and when that was.
 #[derive(Default)] pub struct Hands(HashMap<u32, (u64, usize)>);
 /// Whether everybody waits who has to do with anybody else. Who goes on may only work something out for itself, and has not dealt with anything since
@@ -129,7 +155,7 @@ pub fn nobody_asks(root: u32, w: &World) -> bool { still(root, w, &HashSet::new(
 #[cfg(target_os = "linux")] pub fn busy(root: u32, w: &World) -> String { let mut l = vec![]; for p in tree(root) { let Ok(d) = std::fs::read_dir(format!("/proc/{p}/task")) else { continue }; for t in d.flatten() { let get = |n: &str| std::fs::read_to_string(t.path().join(n)).unwrap_or_default().trim().to_string(); let s = get("stat"); let state = s.rfind(')').and_then(|i| s.get(i + 2..i + 3)).unwrap_or("?").to_string(); let n = t.file_name().to_string_lossy().parse().unwrap_or(0); let waits = w.waits.iter().find(|x| x.end.load(SeqCst) != 0 && x.who.load(SeqCst) == n).map(|x| x.end.load(SeqCst)); if state != "S" || waits.is_some() { l.push(format!("{} ({n}) {state}{}", get("comm"), waits.map_or(String::new(), |e| format!(" until {:.3} s from now", (e - now() + w.lag.load(SeqCst)) as f64 / 1e9)))); } } } let k = l.len(); l.truncate(6); format!("{k} of its threads: {}; {} ask midair{}", l.join(", "), w.asking.load(SeqCst), if crate::raw::unheard(w) { ", something is still to be heard" } else { "" }) }
 #[cfg(not(target_os = "linux"))] pub fn busy(_: u32, w: &World) -> String { format!("{} of its threads ask midair", w.asking.load(SeqCst)) }
 /// How many times a thread got a processor.
-#[cfg(target_os = "linux")] fn runs(t: &Path) -> Option<u64> { if let Ok(s) = std::fs::read_to_string(t.join("schedstat")) { return s.split_whitespace().nth(2)?.parse().ok(); } let s = std::fs::read_to_string(t.join("status")).ok()?; Some(s.lines().filter(|l| l.contains("ctxt_switches")).filter_map(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok()).sum()) }
+#[cfg(target_os = "linux")] fn runs(t: &Thread, b: &mut [u8; 1024]) -> Option<u64> { if let Some(s) = t.runs.read(b) { return s.split_whitespace().nth(2)?.parse().ok(); } let s = std::fs::read_to_string(t.runs.0.with_file_name("status")).ok()?; Some(s.lines().filter(|l| l.contains("ctxt_switches")).filter_map(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok()).sum()) }
 #[cfg(target_os = "macos")] fn still(root: u32, w: &World, _: &HashSet<u32>) -> Option<u32> { extern "C" { fn proc_pidinfo(p: i32, f: i32, a: u64, b: *mut u8, n: i32) -> i32; } let asked = w.asking.load(SeqCst); tree(root).iter().all(|p| { let mut b = [0u8; 96]; let n = unsafe { proc_pidinfo(*p as i32, 4, 0, b.as_mut_ptr(), 96) }; n < 96 || i32::from_ne_bytes(b[88..92].try_into().unwrap()) == 0 }).then_some(asked) }
 
 /// Tells when something happens in a directory: which one it is, what the thing in it is called, and whether the directory itself is gone. Without an
