@@ -11,6 +11,7 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: cd rust; cargo build --release -p midair-run -p midair-outside
-      - run: node test/again/windows/locked.js
-      - run: node test/again/run.js csharp csharp fsharp node python php ruby perl typescript go rust java kotlin julia c cpp
+      - run: node test/again/run.js fsharp fsharp csharp c c cpp cpp go rust julia julia python php haskell
         env: { PATIENCE: 20000 }
+      - run: ls C:/ghcup/bin; ghc-pkg list; cabal --version
+        if: always()
