@@ -24,7 +24,8 @@ jobs:
         env: { PATIENCE: 20000 }
       - if: always()
         run: node test/again/through/run.js
-      - run: node test/again/itself/run.js
+      - if: always()
+        run: node test/again/itself/run.js
       - if: always()
         run: node test/again/store/run.js
       - if: always()

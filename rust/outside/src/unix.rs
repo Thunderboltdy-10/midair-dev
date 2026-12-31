@@ -175,7 +175,7 @@ fn val(n: i64) -> timeval { timeval { tv_sec: (n / SEC) as _, tv_usec: (n % SEC 
         match n {
             // This way of asking goes past everybody. Not every system has it, so whoever uses it can do without.
             SYS_io_uring_setup if world().is_some() => fail(ENOSYS) as c_long,
-            SYS_getrandom if world().is_some() => chance(std::slice::from_raw_parts_mut(a as *mut u8, b as usize)) as c_long,
+            SYS_getrandom if world().is_some() => chance(std::slice::from_raw_parts_mut(a as *mut u8, b as usize), 0) as c_long,
             SYS_clock_gettime => super::clock_gettime(a as _, b as _) as c_long, SYS_statx => super::statx(a as _, b as _, c as _, d as _, e as _) as c_long, SYS_openat => super::openat64(a as _, b as _, c as _, d as _) as c_long,
             SYS_futex if d != 0 => { let o = b as c_int & 127; let abs = o == FUTEX_WAIT_BITSET; if o != FUTEX_WAIT && !abs { return f(n, a, b, c, d, e, g); } let Some(w) = again() else { return f(n, a, b, c, d, e, g) }; let t = d as *const timespec; let k = if b as c_int & FUTEX_CLOCK_REALTIME != 0 { CLOCK_REALTIME } else { CLOCK_MONOTONIC }; let end = now(CLOCK_REALTIME) + if abs { nanos(t) - now(k) } else { nanos(t) };
                 wait(w, end, |x| { let t = spec(if abs { real_now(k) + x } else { x }); let r = f(n, a, b, c, &t as *const _ as c_long, e, g); (r == 0 || *errno() != ETIMEDOUT).then_some(r) }).unwrap_or_else(|| fail(ETIMEDOUT) as c_long) }
@@ -187,7 +187,18 @@ fn val(n: i64) -> timeval { timeval { tv_sec: (n / SEC) as _, tv_usec: (n % SEC 
 // ---- Chance
 
 /// Falls the way it fell the last time. Nobody else can know how, since the seed is a secret of this run.
-unsafe fn chance(b: &mut [u8]) -> ssize_t { let Some(w) = world() else { return 0 }; let (me, _, n) = THREAD.get(); let me = if me == 0 { mix(5, STRAY.fetch_add(1, SeqCst)) | 1 } else { me }; THREAD.set((me, THREAD.get().1, n + 1)); books().chance(w, who(), me, n, b); b.len() as ssize_t }
+unsafe fn chance(b: &mut [u8], by: usize) -> ssize_t { let Some(w) = world() else { return 0 }; let (me, _, n) = THREAD.get(); let me = if me == 0 { mix(5, STRAY.fetch_add(1, SeqCst)) | 1 } else { me }; THREAD.set((me, THREAD.get().1, n + 1)); books().chance(w, who(), me, n, (by & 4095) as u32, b); b.len() as ssize_t }
+/// Hands on where it was called from, after what it was called with. Within a page that is the same in every process, wherever the system puts the program's code.
+#[cfg(target_arch = "x86_64")] macro_rules! intel { (0) => { "rdi" }; (1) => { "rsi" }; (2) => { "rdx" }; (3) => { "rcx" }; (4) => { "r8" }; }
+macro_rules! asks { ($($(#[$c:meta])* $n:ident $k:tt ($($a:ident: $t:ty),*) $by:ident -> $r:ty $b:block)*) => { $(
+    $(#[$c])* #[cfg(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "riscv64"))] #[cfg_attr(not(target_os = "macos"), no_mangle)] #[unsafe(naked)] pub unsafe extern "C" fn $n($($a: $t),*) -> $r {
+        #[cfg(target_arch = "x86_64")] std::arch::naked_asm!(concat!("mov ", intel!($k), ", [rsp]"), "jmp {f}", f = sym $n::f);
+        #[cfg(target_arch = "aarch64")] std::arch::naked_asm!(concat!("mov x", $k, ", x30"), "b {f}", f = sym $n::f);
+        #[cfg(target_arch = "riscv64")] std::arch::naked_asm!(concat!("mv a", $k, ", ra"), "tail {f}", f = sym $n::f);
+    }
+    $(#[$c])* mod $n { use super::*; pub unsafe extern "C" fn f($($a: $t,)* $by: usize) -> $r $b }
+    $(#[$c])* #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "riscv64")))] #[no_mangle] pub unsafe extern "C" fn $n($($a: $t),*) -> $r { $n::f($($a,)* 0) }
+)* }; }
 // Which thread this is: which one of those that the same thread began. Then how many it began itself, and how many times it asked for chance.
 thread_local! { static THREAD: std::cell::Cell<(u64, u64, u64)> = const { std::cell::Cell::new((0, 0, 0)) }; }
 static STRAY: AtomicU64 = AtomicU64::new(0);
@@ -201,19 +212,21 @@ static WHO: AtomicU64 = AtomicU64::new(0); static FORKS: AtomicU64 = AtomicU64::
 fn who() -> u64 { let w = WHO.load(SeqCst); if w != 0 { return w; } let h = std::env::args_os().fold(7, |h, a| a.as_encoded_bytes().iter().fold(mix(h, 1), |h, b| mix(h, *b as u64))); let k = if unsafe { env(c"MIDAIR_CHANCE") }.is_some() { 0 } else { h }; let w = world().and_then(|w| w.one_more(k)).map(|n| mix(k, n)).or_else(|| ask(&format!("who {h}")).and_then(|s| s.parse().ok())).unwrap_or(h).max(1); WHO.store(w, SeqCst); w }
 unsafe extern "C" fn forking() { if WHO.load(SeqCst) == 0 && world().is_some() { who(); } FORKS.fetch_add(1, SeqCst); }
 unsafe extern "C" fn forked() { HAND.set(false); TAKEN.store(0, SeqCst); let w = WHO.load(SeqCst); if w != 0 { WHO.store(mix(w, FORKS.load(SeqCst)).max(1), SeqCst); } #[cfg(target_os = "macos")] door::me(); }
-#[cfg_attr(not(target_os = "macos"), no_mangle)] pub unsafe extern "C" fn getentropy(p: *mut c_void, n: size_t) -> c_int { if world().is_none() { return real!(getentropy(*mut c_void, size_t) -> c_int)(p, n); } if n > 256 { return fail(EIO); } chance(std::slice::from_raw_parts_mut(p as *mut u8, n)); 0 }
-#[cfg(target_os = "linux")] #[cfg_attr(not(target_os = "macos"), no_mangle)] pub unsafe extern "C" fn getrandom(p: *mut c_void, n: size_t, f: c_uint) -> ssize_t { if world().is_none() { return real!(getrandom(*mut c_void, size_t, c_uint) -> ssize_t)(p, n, f); } chance(std::slice::from_raw_parts_mut(p as *mut u8, n)) }
-#[cfg_attr(not(target_os = "macos"), no_mangle)] pub unsafe extern "C" fn arc4random_buf(p: *mut c_void, n: size_t) { if n > 0 { for b in std::slice::from_raw_parts_mut(p as *mut u8, n).chunks_mut(256) { getentropy(b.as_mut_ptr() as _, b.len()); } } }
+asks! {
+    getentropy 2 (p: *mut c_void, n: size_t) by -> c_int { if world().is_none() { return real!(getentropy(*mut c_void, size_t) -> c_int)(p, n); } if n > 256 { return fail(EIO); } chance(std::slice::from_raw_parts_mut(p as *mut u8, n), by); 0 }
+    #[cfg(target_os = "linux")] getrandom 3 (p: *mut c_void, n: size_t, f: c_uint) by -> ssize_t { if world().is_none() { return real!(getrandom(*mut c_void, size_t, c_uint) -> ssize_t)(p, n, f); } chance(std::slice::from_raw_parts_mut(p as *mut u8, n), by) }
+    arc4random_buf 2 (p: *mut c_void, n: size_t) by -> () { if n > 0 { for b in std::slice::from_raw_parts_mut(p as *mut u8, n).chunks_mut(256) { getentropy::f(b.as_mut_ptr() as _, b.len(), by); } } }
+    arc4random 0 () by -> u32 { let mut b = [0u8; 4]; getentropy::f(b.as_mut_ptr() as _, 4, by); u32::from_ne_bytes(b) }
+    arc4random_uniform 1 (n: u32) by -> u32 { if n < 2 { return 0; } let low = n.wrapping_neg() % n; loop { let x = arc4random::f(by); if x >= low { return x % n; } } }
+    #[cfg(not(target_os = "macos"))] RAND_bytes 2 (p: *mut u8, n: c_int) by -> c_int { if world().is_none() || n < 0 { return real!(RAND_bytes(*mut u8, c_int) -> c_int)(p, n); } chance(std::slice::from_raw_parts_mut(p, n as usize), by); 1 }
+    #[cfg(not(target_os = "macos"))] RAND_priv_bytes 2 (p: *mut u8, n: c_int) by -> c_int { if world().is_none() || n < 0 { return real!(RAND_priv_bytes(*mut u8, c_int) -> c_int)(p, n); } chance(std::slice::from_raw_parts_mut(p, n as usize), by); 1 }
+    #[cfg(not(target_os = "macos"))] RAND_bytes_ex 4 (c: *mut c_void, p: *mut u8, n: size_t, s: c_uint) by -> c_int { if world().is_none() { return real!(RAND_bytes_ex(*mut c_void, *mut u8, size_t, c_uint) -> c_int)(c, p, n, s); } chance(std::slice::from_raw_parts_mut(p, n), by); 1 }
+    #[cfg(not(target_os = "macos"))] RAND_priv_bytes_ex 4 (c: *mut c_void, p: *mut u8, n: size_t, s: c_uint) by -> c_int { if world().is_none() { return real!(RAND_priv_bytes_ex(*mut c_void, *mut u8, size_t, c_uint) -> c_int)(c, p, n, s); } chance(std::slice::from_raw_parts_mut(p, n), by); 1 }
+}
 // The library that most programs of all kinds have their secrets from keeps some chance in store for every thread. Which thread asks can change.
-#[cfg(not(target_os = "macos"))] #[no_mangle] pub unsafe extern "C" fn RAND_bytes(p: *mut u8, n: c_int) -> c_int { if world().is_none() || n < 0 { return real!(RAND_bytes(*mut u8, c_int) -> c_int)(p, n); } chance(std::slice::from_raw_parts_mut(p, n as usize)); 1 }
-#[cfg(not(target_os = "macos"))] #[no_mangle] pub unsafe extern "C" fn RAND_priv_bytes(p: *mut u8, n: c_int) -> c_int { if world().is_none() || n < 0 { return real!(RAND_priv_bytes(*mut u8, c_int) -> c_int)(p, n); } chance(std::slice::from_raw_parts_mut(p, n as usize)); 1 }
-#[cfg(not(target_os = "macos"))] #[no_mangle] pub unsafe extern "C" fn RAND_bytes_ex(c: *mut c_void, p: *mut u8, n: size_t, s: c_uint) -> c_int { if world().is_none() { return real!(RAND_bytes_ex(*mut c_void, *mut u8, size_t, c_uint) -> c_int)(c, p, n, s); } chance(std::slice::from_raw_parts_mut(p, n)); 1 }
-#[cfg(not(target_os = "macos"))] #[no_mangle] pub unsafe extern "C" fn RAND_priv_bytes_ex(c: *mut c_void, p: *mut u8, n: size_t, s: c_uint) -> c_int { if world().is_none() { return real!(RAND_priv_bytes_ex(*mut c_void, *mut u8, size_t, c_uint) -> c_int)(c, p, n, s); } chance(std::slice::from_raw_parts_mut(p, n)); 1 }
-#[cfg_attr(not(target_os = "macos"), no_mangle)] pub unsafe extern "C" fn arc4random() -> u32 { let mut b = [0u8; 4]; getentropy(b.as_mut_ptr() as _, 4); u32::from_ne_bytes(b) }
-#[cfg_attr(not(target_os = "macos"), no_mangle)] pub unsafe extern "C" fn arc4random_uniform(n: u32) -> u32 { if n < 2 { return 0; } let low = n.wrapping_neg() % n; loop { let x = arc4random(); if x >= low { return x % n; } } }
 unsafe fn is_chance(p: P8) -> bool { !p.is_null() && matches!(std::ffi::CStr::from_ptr(p).to_bytes(), b"/dev/urandom" | b"/dev/random") && world().is_some() }
 /// A file full of chance.
-unsafe fn dice(f: c_int) -> c_int { let mut b = vec![0u8; 1 << 16]; chance(&mut b); let t = tmpfile_(); if t < 0 { return t; } let mut k = 0; while k < b.len() { let n = write(t, b[k..].as_ptr() as _, b.len() - k); if n <= 0 { break; } k += n as usize; } lseek(t, 0, SEEK_SET); if f & O_CLOEXEC != 0 { fcntl(t, F_SETFD, FD_CLOEXEC); } if t < 1024 { DICE[t as usize / 64].fetch_or(1 << (t % 64), SeqCst); } t }
+unsafe fn dice(f: c_int) -> c_int { let mut b = vec![0u8; 1 << 16]; chance(&mut b, 0); let t = tmpfile_(); if t < 0 { return t; } let mut k = 0; while k < b.len() { let n = write(t, b[k..].as_ptr() as _, b.len() - k); if n <= 0 { break; } k += n as usize; } lseek(t, 0, SEEK_SET); if f & O_CLOEXEC != 0 { fcntl(t, F_SETFD, FD_CLOEXEC); } if t < 1024 { DICE[t as usize / 64].fetch_or(1 << (t % 64), SeqCst); } t }
 /// Which files stand for the system's source of chance. Some programs make sure that it is a device, and end if it is not.
 static DICE: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
 fn a_die(f: c_int) -> bool { (0..1024).contains(&f) && DICE[f as usize / 64].load(Relaxed) >> (f % 64) & 1 != 0 }
@@ -335,7 +348,7 @@ unsafe fn named(r: *mut c_char, o: *mut c_char) -> *mut c_char { if r.is_null() 
 #[cfg_attr(not(target_os = "macos"), no_mangle)] pub unsafe extern "C" fn readlinkat(d: c_int, p: P8, o: *mut c_char, n: size_t) -> ssize_t { let q = if p.is_null() || *p == 0 { None } else { place(d, p, 'r') }; let r = real!(readlinkat(c_int, P8, *mut c_char, size_t) -> ssize_t)(d, or(p, &q), o, n); if r <= 0 || !hidden() { return r; } let mut t = std::slice::from_raw_parts(o as *const u8, r as usize).to_vec(); t.push(0); let Some(b) = back(t.as_ptr() as _) else { return r }; let k = b.as_bytes().len().min(n); std::ptr::copy_nonoverlapping(b.as_ptr(), o, k); k as ssize_t }
 #[cfg_attr(not(target_os = "macos"), no_mangle)] pub unsafe extern "C" fn readlink(p: P8, o: *mut c_char, n: size_t) -> ssize_t { readlinkat(HERE, p, o, n) }
 /// Names for new files are chance too, and the files themselves are the program's.
-unsafe fn made(t: *mut c_char, tail: c_int, mut make: impl FnMut(P8) -> c_int) -> c_int { let n = strlen(t); let tail = tail.max(0) as usize; if n < 6 + tail || std::slice::from_raw_parts(t.add(n - tail - 6) as *const u8, 6) != b"XXXXXX" { return fail(EINVAL); } for _ in 0..1000 { let mut b = [0u8; 6]; chance(&mut b); for (i, c) in b.iter().enumerate() { *t.add(n - tail - 6 + i) = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"[*c as usize % 62] as c_char; } let r = make(t); if r >= 0 || *errno() != EEXIST { return r; } } fail(EEXIST) }
+unsafe fn made(t: *mut c_char, tail: c_int, mut make: impl FnMut(P8) -> c_int) -> c_int { let n = strlen(t); let tail = tail.max(0) as usize; if n < 6 + tail || std::slice::from_raw_parts(t.add(n - tail - 6) as *const u8, 6) != b"XXXXXX" { return fail(EINVAL); } for _ in 0..1000 { let mut b = [0u8; 6]; chance(&mut b, 0); for (i, c) in b.iter().enumerate() { *t.add(n - tail - 6 + i) = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"[*c as usize % 62] as c_char; } let r = make(t); if r >= 0 || *errno() != EEXIST { return r; } } fail(EEXIST) }
 #[cfg_attr(not(target_os = "macos"), no_mangle)] pub unsafe extern "C" fn mkostemps(t: *mut c_char, k: c_int, f: c_int) -> c_int { made(t, k, |p| open(p, f & !O_ACCMODE | O_RDWR | O_CREAT | O_EXCL, 0o600)) }
 #[cfg_attr(not(target_os = "macos"), no_mangle)] pub unsafe extern "C" fn mkstemps(t: *mut c_char, k: c_int) -> c_int { mkostemps(t, k, 0) }
 #[cfg_attr(not(target_os = "macos"), no_mangle)] pub unsafe extern "C" fn mkostemp(t: *mut c_char, f: c_int) -> c_int { mkostemps(t, 0, f) }

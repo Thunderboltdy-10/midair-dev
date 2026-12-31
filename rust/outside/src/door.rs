@@ -27,7 +27,7 @@ unsafe fn ours() { let mut a: sigaction = std::mem::zeroed(); a.sa_sigaction = o
 extern "C" fn on(s: c_int, i: *mut siginfo_t, c: *mut c_void) { unsafe {
     let r = &mut (*(*(c as *mut ucontext_t)).uc_mcontext).__ss;
     #[cfg(target_arch = "aarch64")] let (at, asked) = (r.__pc, [r.__x[0], r.__x[1], r.__x[2]]); #[cfg(target_arch = "x86_64")] let (at, asked) = (r.__rip, [r.__rdi, r.__rsi, r.__rdx]);
-    if let Some(x) = AT.iter().find(|x| x.0.load(SeqCst) == at) { let k = x.1.load(SeqCst); let n = if k == 0 { (asked[k + 1] as i32).max(0) as usize } else { asked[k + 1] as usize }; if n > 0 { chance(std::slice::from_raw_parts_mut(asked[k] as *mut u8, n)); }
+    if let Some(x) = AT.iter().find(|x| x.0.load(SeqCst) == at) { let k = x.1.load(SeqCst); let n = if k == 0 { (asked[k + 1] as i32).max(0) as usize } else { asked[k + 1] as usize }; if n > 0 { chance(std::slice::from_raw_parts_mut(asked[k] as *mut u8, n), 0); }
         #[cfg(target_arch = "aarch64")] { r.__x[0] = 1; r.__pc = r.__lr; } #[cfg(target_arch = "x86_64")] { r.__rax = 1; r.__rip = *(r.__rsp as *const u64); r.__rsp += 8; } return; }
     let (to, flags) = (WANTS[0].load(SeqCst) as usize, WANTS[1].load(SeqCst) as c_int); if to == SIG_IGN { return; } if to == SIG_DFL { libc::signal(s, SIG_DFL); raise(s); return; }
     if flags & SA_SIGINFO != 0 { std::mem::transmute::<usize, extern "C" fn(c_int, *mut siginfo_t, *mut c_void)>(to)(s, i, c) } else { std::mem::transmute::<usize, extern "C" fn(c_int)>(to)(s) }

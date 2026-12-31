@@ -100,7 +100,7 @@ impl Proc {
     fn file(&self, f: u64) -> Option<OwnedFd> { let r = unsafe { syscall(SYS_pidfd_getfd, self.hold.as_raw_fd(), f as c_int, 0) } as RawFd; (r >= 0).then(|| unsafe { OwnedFd::from_raw_fd(r) }) }
     /// Where a path leads, without anything that only stands for something else, except for its last part.
     fn path(&self, l: &Line, d: u64, at: u64) -> Option<PathBuf> { let t = self.text(at)?; if t.is_empty() { return None; } let p = Path::new(std::ffi::OsStr::from_bytes(&t)); let full = if p.is_absolute() { p.to_path_buf() } else { let d = std::fs::read_link(if d as i32 == AT_FDCWD { format!("/proc/{}/cwd", self.pid) } else { format!("/proc/{}/fd/{}", self.pid, d as i32) }).ok()?; back(l, self, &d).unwrap_or(d).join(p) }; let steps = own_files(l) && t.split(|c| *c == b'/').any(|x| x == b".." || x == b"."); UP.set(steps && !p.is_absolute()); let q = canon(l, self, &if steps { tidy(&full) } else { full })?; let s = q.to_str()?; if ["/proc/", "/sys/", "/dev/"].iter().any(|x| s.starts_with(x)) || s.contains('\n') { None } else { Some(q) } }
-    fn chance(&self, w: &sys::Ground, b: &mut [u8]) { w.books().chance(w, self.who.load(SeqCst), 0, self.asked.fetch_add(1, SeqCst), b); }
+    fn chance(&self, w: &sys::Ground, b: &mut [u8]) { w.books().chance(w, self.who.load(SeqCst), 0, self.asked.fetch_add(1, SeqCst), 0, b); }
 }
 fn own_files(l: &Line) -> bool { l.world.again.load(SeqCst) != 0 && l.world.kept.load(SeqCst) != 0 }
 /// The name that the program knows something by which midair has put elsewhere.

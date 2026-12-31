@@ -53,13 +53,13 @@ unsafe extern "C" fn nodebyname(n: P8, a: c_int, f: c_int, e: *mut c_int) -> *mu
 unsafe extern "C" fn nodebyaddr(a: *const c_void, n: size_t, f: c_int, e: *mut c_int) -> *mut hostent { looking(|| getipnodebyaddr(a, n, f, e)) }
 
 // ---- Chance
-unsafe extern "C" fn common(p: *mut c_void, n: size_t) -> CCRNGStatus { if world().is_none() { return libc::CCRandomGenerateBytes(p, n); } if n > 0 { chance(std::slice::from_raw_parts_mut(p as *mut u8, n)); } 0 }
+unsafe extern "C" fn common(p: *mut c_void, n: size_t) -> CCRNGStatus { if world().is_none() { return libc::CCRandomGenerateBytes(p, n); } if n > 0 { chance(std::slice::from_raw_parts_mut(p as *mut u8, n), 0); } 0 }
 
 /// The same under the name that the system's own parts call it by.
 unsafe extern "C" fn copied(_: *const c_void, p: *mut c_void, n: size_t) -> c_int { common(p, n) as c_int }
 extern "C" { fn CCRandomCopyBytes(r: *const c_void, p: *mut c_void, n: size_t) -> c_int; }
 /// A name that is made up by chance.
-unsafe extern "C" fn uuid(o: *mut u8) { if world().is_none() { return uuid_generate_random(o); } let b = std::slice::from_raw_parts_mut(o, 16); chance(b); b[6] = b[6] & 15 | 64; b[8] = b[8] & 63 | 128; }
+unsafe extern "C" fn uuid(o: *mut u8) { if world().is_none() { return uuid_generate_random(o); } let b = std::slice::from_raw_parts_mut(o, 16); chance(b, 0); b[6] = b[6] & 15 | 64; b[8] = b[8] & 63 | 128; }
 
 // ---- Files. The system's libraries use one another by the same doors that midair stands in, and midair's part uses them too. Whatever is asked for while
 // something is being answered here goes straight through: it was seen already.
