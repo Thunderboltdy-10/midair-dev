@@ -1,5 +1,5 @@
 name: try
-on: { push: { branches: [main], paths: [".github/workflows/try.yml", "rust/**", "test/again/windows/**"] } }
+on: { push: { branches: [main], paths: [".github/workflows/try.yml", "rust/**", "test/again/**"] } }
 concurrency: { group: try, cancel-in-progress: true }
 permissions: { contents: read }
 jobs:
@@ -11,5 +11,6 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: cd rust; cargo build --release -p midair-run -p midair-outside
-      - run: node test/again/windows/first.js
-        timeout-minutes: 4
+      - run: node test/again/run.js
+        timeout-minutes: 10
+        env: { PATIENCE: 15000, MIDAIR_DOUBT: 1 }
