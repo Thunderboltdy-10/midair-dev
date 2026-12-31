@@ -55,7 +55,7 @@ fn join(d: &[u8], n: &[u8]) -> [u8; 1024] { let mut b = [0u8; 1024]; let k = d.l
 static OWN: AtomicPtr<Book> = AtomicPtr::new(std::ptr::null_mut()); static OLD: AtomicPtr<Book> = AtomicPtr::new(std::ptr::null_mut()); fn books() -> Books { Books { own: OWN.load(Relaxed), old: OLD.load(Relaxed) } }
 unsafe fn book(d: &std::ffi::CStr, n: &[u8], how: c_int) -> *mut Book { let f = real!(open(P8, c_int, c_int) -> c_int)(join(d.to_bytes(), n).as_ptr() as _, if how & PROT_WRITE != 0 { O_RDWR } else { O_RDONLY } | O_CLOEXEC, 0); if f < 0 { return std::ptr::null_mut(); } let p = mmap(std::ptr::null_mut(), std::mem::size_of::<Book>(), how, MAP_SHARED, f, 0); shut(f); if p == MAP_FAILED { std::ptr::null_mut() } else { p as _ } }
 /// The world, or nothing if midair did not start this program.
-fn world() -> Option<&'static World> { #[cfg(target_os = "macos")] if !mac::READY.load(Relaxed) { return None; }
+fn world() -> Option<&'static World> { #[cfg(target_os = "macos")] if !mac::READY.load(Relaxed) || mac::looks() { return None; }
     let p = WORLD.load(Acquire); if !p.is_null() { return Some(unsafe { &*p }); } if OFF.load(Relaxed) == 1 { return None; } if env(c"MIDAIR_RAW").is_some() { OFF.store(1, Relaxed); return None; }
     unsafe { let e = *errno(); let p = env(c"MIDAIR_LIFE").and_then(|d| { let f = real!(open(P8, c_int, c_int) -> c_int)(join(d.to_bytes(), b"/world").as_ptr() as _, O_RDWR | O_CLOEXEC, 0); if f < 0 { return None; } let p = mmap(std::ptr::null_mut(), std::mem::size_of::<World>(), PROT_READ | PROT_WRITE, MAP_SHARED, f, 0); shut(f); OWN.store(book(d, b"/asked", PROT_READ | PROT_WRITE), SeqCst); OLD.store(book(d, b"/before", PROT_READ), SeqCst); (p != MAP_FAILED).then_some(p as *mut World) }); *errno() = e; match p { Some(p) => { WORLD.store(p, Release); Some(&*p) } None => { OFF.store(1, Relaxed); None } } }
 }
@@ -432,7 +432,7 @@ unsafe fn at_path(p: &[u8]) -> Option<sockaddr_un> { let mut u: sockaddr_un = st
     let mut l = [std::ptr::null_mut::<c_void>(); 12]; let n = backtrace(l.as_mut_ptr(), 12).max(0) as usize; l[..n].iter().filter_map(|p| at(*p)).find(|i| i.dli_fbase != own.dli_fbase).is_some_and(|i| std::ffi::CStr::from_ptr(i.dli_fname).to_bytes().starts_with(b"/usr/lib/system/"))
 }
 unsafe fn connect_path(s: c_int, a: *const sockaddr, n: socklen_t, p: &std::ffi::CStr) -> Option<c_int> {
-    let f: Bind = real!(connect(c_int, *const sockaddr, socklen_t) -> c_int); let go = |p: &[u8]| at_path(p).map(|u| f(s, &u as *const _ as _, std::mem::size_of::<sockaddr_un>() as _)); let b = p.to_bytes(); #[cfg(target_os = "macos")] if system_asks() { return Some(f(s, a, n)); } if !stream(s) || b.starts_with(b"/tmp/.X11") || env(c"XDG_RUNTIME_DIR").is_some_and(|d| b.starts_with(d.to_bytes())) { return Some(f(s, a, n)); }
+    let f: Bind = real!(connect(c_int, *const sockaddr, socklen_t) -> c_int); let go = |p: &[u8]| at_path(p).map(|u| f(s, &u as *const _ as _, std::mem::size_of::<sockaddr_un>() as _)); let b = p.to_bytes(); #[cfg(target_os = "macos")] if mac::looks() || system_asks() { return Some(f(s, a, n)); } if !stream(s) || b.starts_with(b"/tmp/.X11") || env(c"XDG_RUNTIME_DIR").is_some_and(|d| b.starts_with(d.to_bytes())) { return Some(f(s, a, n)); }
     let mut c = [0u8; 4200]; let n = canon(HERE, p.as_ptr(), &mut c)?; let full = std::str::from_utf8(&c[..n]).ok()?; if ask(&format!("mine {full}"))? == "1" { let q = place(HERE, p.as_ptr(), 'r'); return go(q.as_ref().map_or(b, |q| q.to_bytes())); }
     Some(match called(s, &format!("u {full}")) { Err(e) => fail(e), Ok(way) => go(way.as_bytes())? })
 }
