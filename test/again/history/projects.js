@@ -36,6 +36,18 @@ export const projects = {
       const { json } = await api('getText', { padID: 'pad0' }), size = json?.data?.text.length ?? 0, text = `[${n}]`; await say({ type: 'COLLABROOM', component: 'pad', data: { type: 'USER_CHANGES', baseRev: rev, changeset: `Z:${size.toString(36)}>${text.length.toString(36)}*0+${text.length.toString(36)}$${text}`, apool: { numToAttrib: { 0: ['author', id] }, nextNum: 1 } } }); await hear(/"ACCEPT_COMMIT","newRev":(\d+)/); await io({ method: 'POST', headers: plain, body: '1' }); await api('getText', { padID: 'pad0' }); await api('listAuthorsOfPad', { padID: 'pad0' });
     },
   },
+  /* A chat in Rails, with Redis beside it. It wants Ruby 4. */
+  campfire: {
+    from: 'basecamp/once-campfire', only: ['app', 'lib', 'config', 'db', 'bin', 'public', 'vendor', 'script', 'config.ru', 'Rakefile', 'Gemfile', 'Gemfile.lock', '.ruby-version'], needs: ['Gemfile.lock', 'Gemfile', '.ruby-version'], ready: 'BUNDLE_PATH=gems bundle install -j4', parts: ['gems'],
+    before: () => 'mkdir -p tmp storage/db log && REDIS_URL=redis://localhost:1 BUNDLE_PATH=gems bin/rails db:prepare',
+    start: (port) => ['sh', '-c', `redis-server --port ${+port + 1} --save "" > /dev/null & BUNDLE_PATH=gems REDIS_URL=redis://localhost:${+port + 1} PORT=${port} WEB_CONCURRENCY=0 JOB_CONCURRENCY=0 exec bin/rails server`],
+    async use(web, n, me) {
+      const token = (r) => /name="csrf-token" content="([^"]*)"/.exec(r.text)?.[1] ?? '', form = (o, method = 'POST') => ({ method, headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'text/vnd.turbo-stream.html, text/html', 'x-csrf-token': me.token, 'sec-fetch-site': 'same-origin' }, body: new URLSearchParams(o).toString() });
+      if (!me.in) { me.token = token(await web('/first_run')); await web('/first_run', form({ 'user[name]': 'Ann', 'user[email_address]': 'ann@example.org', 'user[password]': 'secret-pass-1' })); me.in = true; } me.token = token(await web('/rooms/1'));
+      const r = await web('/rooms/1/messages', form({ 'message[body]': `<div>words ${n} and <strong>more</strong></div>`, 'message[client_message_id]': `c${n}` })), id = /messages\/(\d+)/.exec(r.text)?.[1] ?? 0; await web(`/rooms/1/messages/${id}`); await web(`/rooms/1/messages/${id}`, form({ 'message[body]': `<div>changed ${n}</div>` }, 'PATCH')); await web(`/messages/${id}/boosts`, form({ 'boost[content]': '👍' }));
+      if (n % 3 === 2) await web(`/rooms/1/messages/${id}`, form({}, 'DELETE')); if (n % 3 === 1) await web('/rooms/opens', form({ 'room[name]': `Room ${n}` })); await web('/rooms/1/messages'); await web('/searches?q=words'); await web('/users/me/sidebar'); await web('/users/me/profile'); await web('/account/edit'); await web('/nothing');
+    },
+  },
   kanboard: {
     from: 'kanboard/kanboard', only: ['app', 'assets', 'index.php', 'jsonrpc.php', 'libs', 'vendor', 'config.default.php', 'plugins', 'data', 'composer.lock'], needs: ['composer.lock'], ready: 'true', files: { 'config.php': "<?php define('DEBUG', false); define('ENABLE_URL_REWRITE', false);" }, start: (port) => ['php', '-S', `127.0.0.1:${port}`, '-t', '.'],
     async use(web, n, me) {
