@@ -36,10 +36,12 @@ unsafe fn fail(e: c_int) -> c_int { *errno() = e; -1 }
 static WORLD: AtomicPtr<World> = AtomicPtr::new(std::ptr::null_mut()); static OFF: AtomicU32 = AtomicU32::new(0);
 fn env(n: &std::ffi::CStr) -> Option<&'static std::ffi::CStr> { let p = unsafe { getenv(n.as_ptr()) }; (!p.is_null()).then(|| unsafe { std::ffi::CStr::from_ptr(p) }) }
 fn join(d: &[u8], n: &[u8]) -> [u8; 1024] { let mut b = [0u8; 1024]; let k = d.len().min(1000); b[..k].copy_from_slice(&d[..k]); b[k..k + n.len()].copy_from_slice(n); b }
+static OWN: AtomicPtr<Book> = AtomicPtr::new(std::ptr::null_mut()); static OLD: AtomicPtr<Book> = AtomicPtr::new(std::ptr::null_mut()); fn books() -> Books { Books { own: OWN.load(Relaxed), old: OLD.load(Relaxed) } }
+unsafe fn book(d: &std::ffi::CStr, n: &[u8], how: c_int) -> *mut Book { let f = real!(open(P8, c_int, c_int) -> c_int)(join(d.to_bytes(), n).as_ptr() as _, if how & PROT_WRITE != 0 { O_RDWR } else { O_RDONLY } | O_CLOEXEC, 0); if f < 0 { return std::ptr::null_mut(); } let p = mmap(std::ptr::null_mut(), std::mem::size_of::<Book>(), how, MAP_SHARED, f, 0); shut(f); if p == MAP_FAILED { std::ptr::null_mut() } else { p as _ } }
 /// The world, or nothing if midair did not start this program.
 fn world() -> Option<&'static World> {
-    let p = WORLD.load(Acquire); if !p.is_null() { return Some(unsafe { &*p }); } if OFF.load(Relaxed) == 1 { return None; }
-    unsafe { let e = *errno(); let p = env(c"MIDAIR_LIFE").and_then(|d| { let f = real!(open(P8, c_int, c_int) -> c_int)(join(d.to_bytes(), b"/world").as_ptr() as _, O_RDWR | O_CLOEXEC, 0); if f < 0 { return None; } let p = mmap(std::ptr::null_mut(), std::mem::size_of::<World>(), PROT_READ | PROT_WRITE, MAP_SHARED, f, 0); shut(f); (p != MAP_FAILED).then_some(p as *mut World) }); *errno() = e; match p { Some(p) => { WORLD.store(p, Release); Some(&*p) } None => { OFF.store(1, Relaxed); None } } }
+    let p = WORLD.load(Acquire); if !p.is_null() { return Some(unsafe { &*p }); } if OFF.load(Relaxed) == 1 { return None; } if env(c"MIDAIR_RAW").is_some() { OFF.store(1, Relaxed); return None; }
+    unsafe { let e = *errno(); let p = env(c"MIDAIR_LIFE").and_then(|d| { let f = real!(open(P8, c_int, c_int) -> c_int)(join(d.to_bytes(), b"/world").as_ptr() as _, O_RDWR | O_CLOEXEC, 0); if f < 0 { return None; } let p = mmap(std::ptr::null_mut(), std::mem::size_of::<World>(), PROT_READ | PROT_WRITE, MAP_SHARED, f, 0); shut(f); OWN.store(book(d, b"/asked", PROT_READ | PROT_WRITE), SeqCst); OLD.store(book(d, b"/before", PROT_READ), SeqCst); (p != MAP_FAILED).then_some(p as *mut World) }); *errno() = e; match p { Some(p) => { WORLD.store(p, Release); Some(&*p) } None => { OFF.store(1, Relaxed); None } } }
 }
 /// The world, while the program is living through something again.
 #[inline] fn again() -> Option<&'static World> { world().filter(|w| w.again.load(Acquire) != 0) }
@@ -64,11 +66,15 @@ unsafe fn real_now(c: clockid_t) -> i64 { let mut t: timespec = std::mem::zeroed
 unsafe fn now(c: clockid_t) -> i64 { real_now(c) - world().map_or(0, |w| w.lag.load(Acquire)) }
 #[cfg(target_os = "linux")] fn counts(c: clockid_t) -> bool { matches!(c, CLOCK_REALTIME | CLOCK_MONOTONIC | CLOCK_MONOTONIC_RAW | CLOCK_REALTIME_COARSE | CLOCK_MONOTONIC_COARSE | CLOCK_BOOTTIME) }
 #[cfg(target_os = "macos")] fn counts(c: clockid_t) -> bool { c == CLOCK_REALTIME || c == CLOCK_MONOTONIC || c == 4 || c == 5 || c == 8 || c == 9 }
+#[cfg(target_os = "linux")] fn is_day(c: clockid_t) -> bool { matches!(c, CLOCK_REALTIME | CLOCK_REALTIME_COARSE) }
+#[cfg(target_os = "macos")] fn is_day(c: clockid_t) -> bool { c == CLOCK_REALTIME }
+/// The time of day as the program is told it. Whoever asks for it all the time does not make anything of every answer.
+unsafe fn day(w: &World, n: i64) -> i64 { thread_local! { static T: std::cell::Cell<(u64, u64, i64)> = const { std::cell::Cell::new((0, 0, 0)) }; } let turn = w.turn.load(SeqCst); let (was, k, last) = T.get(); let k = if was == turn { k } else { 0 }; let n = if k < OFTEN { let me = THREAD.get().0; books().clock(w, who(), me, k, turn, n) } else { n }.max(if (last - n).abs() < 2 * SEC { last } else { 0 }); T.set((turn, k + 1, n)); n }
 fn spec(n: i64) -> timespec { timespec { tv_sec: n.div_euclid(SEC) as _, tv_nsec: n.rem_euclid(SEC) as _ } }
 unsafe fn nanos(t: *const timespec) -> i64 { ((*t).tv_sec as i64).saturating_mul(SEC).saturating_add((*t).tv_nsec as i64) }
-#[no_mangle] pub unsafe extern "C" fn clock_gettime(c: clockid_t, t: *mut timespec) -> c_int { let r = real!(clock_gettime(clockid_t, *mut timespec) -> c_int)(c, t); if r == 0 && counts(c) { let l = world().map_or(0, |w| w.lag.load(Acquire)); if l != 0 { *t = spec(nanos(t) - l); } } r }
-#[no_mangle] pub unsafe extern "C" fn gettimeofday(t: *mut timeval, z: *mut c_void) -> c_int { if !z.is_null() { return real!(gettimeofday(*mut timeval, *mut c_void) -> c_int)(t, z); } if !t.is_null() { let n = now(CLOCK_REALTIME); (*t).tv_sec = (n / SEC) as _; (*t).tv_usec = (n % SEC / 1000) as _; } 0 }
-#[no_mangle] pub unsafe extern "C" fn time(t: *mut time_t) -> time_t { let n = (now(CLOCK_REALTIME) / SEC) as time_t; if !t.is_null() { *t = n; } n }
+#[no_mangle] pub unsafe extern "C" fn clock_gettime(c: clockid_t, t: *mut timespec) -> c_int { let r = real!(clock_gettime(clockid_t, *mut timespec) -> c_int)(c, t); if r == 0 && counts(c) { if let Some(w) = world() { let n = nanos(t) - w.lag.load(Acquire); *t = spec(if is_day(c) { day(w, n) } else { n }); } } r }
+#[no_mangle] pub unsafe extern "C" fn gettimeofday(t: *mut timeval, z: *mut c_void) -> c_int { if !z.is_null() { return real!(gettimeofday(*mut timeval, *mut c_void) -> c_int)(t, z); } if !t.is_null() { let n = now(CLOCK_REALTIME); let n = world().map_or(n, |w| day(w, n)); (*t).tv_sec = (n / SEC) as _; (*t).tv_usec = (n % SEC / 1000) as _; } 0 }
+#[no_mangle] pub unsafe extern "C" fn time(t: *mut time_t) -> time_t { let n = now(CLOCK_REALTIME); let n = (world().map_or(n, |w| day(w, n)) / SEC) as time_t; if !t.is_null() { *t = n; } n }
 
 // ---- Waiting
 
@@ -132,9 +138,8 @@ unsafe fn until(w: &World, c: clockid_t, t: *const timespec, f: impl Fn(&timespe
 
 // ---- Chance
 
-/// Falls the way it fell the last time: the n-th time that a thread asks, it gets the same, no matter what the other threads do meanwhile. Nobody
-/// else can know what, since the seed is a secret of this run.
-unsafe fn chance(b: &mut [u8]) -> ssize_t { let Some(w) = world() else { return 0 }; let (me, _, n) = THREAD.get(); let me = if me == 0 { mix(5, STRAY.fetch_add(1, SeqCst)) | 1 } else { me }; THREAD.set((me, THREAD.get().1, n + 1)); let who = mix(who(), me); for (i, c) in b.chunks_mut(64).enumerate() { let k = block(&w.seed.get(), i as u32, [who as u32, (who >> 32) as u32 ^ (n >> 32) as u32, n as u32]); c.copy_from_slice(&k[..c.len()]); } b.len() as ssize_t }
+/// Falls the way it fell the last time. Nobody else can know how, since the seed is a secret of this run.
+unsafe fn chance(b: &mut [u8]) -> ssize_t { let Some(w) = world() else { return 0 }; let (me, _, n) = THREAD.get(); let me = if me == 0 { mix(5, STRAY.fetch_add(1, SeqCst)) | 1 } else { me }; THREAD.set((me, THREAD.get().1, n + 1)); books().chance(w, who(), me, n, b); b.len() as ssize_t }
 // Which thread this is: which one of those that the same thread began. Then how many it began itself, and how many times it asked for chance.
 thread_local! { static THREAD: std::cell::Cell<(u64, u64, u64)> = const { std::cell::Cell::new((0, 0, 0)) }; }
 static STRAY: AtomicU64 = AtomicU64::new(0);
@@ -151,6 +156,11 @@ unsafe extern "C" fn forked() { HAND.set(false); TAKEN.store(0, SeqCst); let w =
 #[no_mangle] pub unsafe extern "C" fn getentropy(p: *mut c_void, n: size_t) -> c_int { if world().is_none() { return real!(getentropy(*mut c_void, size_t) -> c_int)(p, n); } if n > 256 { return fail(EIO); } chance(std::slice::from_raw_parts_mut(p as *mut u8, n)); 0 }
 #[cfg(target_os = "linux")] #[no_mangle] pub unsafe extern "C" fn getrandom(p: *mut c_void, n: size_t, f: c_uint) -> ssize_t { if world().is_none() { return real!(getrandom(*mut c_void, size_t, c_uint) -> ssize_t)(p, n, f); } chance(std::slice::from_raw_parts_mut(p as *mut u8, n)) }
 #[no_mangle] pub unsafe extern "C" fn arc4random_buf(p: *mut c_void, n: size_t) { if n > 0 { for b in std::slice::from_raw_parts_mut(p as *mut u8, n).chunks_mut(256) { getentropy(b.as_mut_ptr() as _, b.len()); } } }
+// The library that most programs of all kinds have their secrets from keeps some chance in store for every thread. Which thread asks can change.
+#[no_mangle] pub unsafe extern "C" fn RAND_bytes(p: *mut u8, n: c_int) -> c_int { if world().is_none() || n < 0 { return real!(RAND_bytes(*mut u8, c_int) -> c_int)(p, n); } chance(std::slice::from_raw_parts_mut(p, n as usize)); 1 }
+#[no_mangle] pub unsafe extern "C" fn RAND_priv_bytes(p: *mut u8, n: c_int) -> c_int { if world().is_none() || n < 0 { return real!(RAND_priv_bytes(*mut u8, c_int) -> c_int)(p, n); } chance(std::slice::from_raw_parts_mut(p, n as usize)); 1 }
+#[no_mangle] pub unsafe extern "C" fn RAND_bytes_ex(c: *mut c_void, p: *mut u8, n: size_t, s: c_uint) -> c_int { if world().is_none() { return real!(RAND_bytes_ex(*mut c_void, *mut u8, size_t, c_uint) -> c_int)(c, p, n, s); } chance(std::slice::from_raw_parts_mut(p, n)); 1 }
+#[no_mangle] pub unsafe extern "C" fn RAND_priv_bytes_ex(c: *mut c_void, p: *mut u8, n: size_t, s: c_uint) -> c_int { if world().is_none() { return real!(RAND_priv_bytes_ex(*mut c_void, *mut u8, size_t, c_uint) -> c_int)(c, p, n, s); } chance(std::slice::from_raw_parts_mut(p, n)); 1 }
 #[no_mangle] pub unsafe extern "C" fn arc4random() -> u32 { let mut b = [0u8; 4]; getentropy(b.as_mut_ptr() as _, 4); u32::from_ne_bytes(b) }
 #[no_mangle] pub unsafe extern "C" fn arc4random_uniform(n: u32) -> u32 { if n < 2 { return 0; } let low = n.wrapping_neg() % n; loop { let x = arc4random(); if x >= low { return x % n; } } }
 unsafe fn is_chance(p: P8) -> bool { !p.is_null() && matches!(std::ffi::CStr::from_ptr(p).to_bytes(), b"/dev/urandom" | b"/dev/random") && world().is_some() }
@@ -248,6 +258,7 @@ unsafe fn moved(p: P8) { if world().is_none() { return; } let e = *errno(); let 
 #[no_mangle] pub unsafe extern "C" fn rename(a: P8, b: P8) -> c_int { renameat(HERE, a, HERE, b) }
 #[no_mangle] pub unsafe extern "C" fn renameat(d: c_int, a: P8, e: c_int, b: P8) -> c_int { let (x, y) = (place(d, a, 'm'), place(e, b, 'm')); let r = real!(renameat(c_int, P8, c_int, P8) -> c_int)(d, or(a, &x), e, or(b, &y)); told(); if r == 0 && y.is_none() && (e == HERE || *b == b'/' as c_char) { moved(b); } r }
 #[cfg(target_os = "linux")] #[no_mangle] pub unsafe extern "C" fn renameat2(d: c_int, a: P8, e: c_int, b: P8, f: c_uint) -> c_int { let (x, y) = (place(d, a, 'm'), place(e, b, 'm')); let r = real!(renameat2(c_int, P8, c_int, P8, c_uint) -> c_int)(d, or(a, &x), e, or(b, &y), f); told(); if r == 0 && y.is_none() && (e == HERE || *b == b'/' as c_char) { moved(b); } r }
+#[no_mangle] pub unsafe extern "C" fn linkat(d: c_int, a: P8, e: c_int, b: P8, f: c_int) -> c_int { let x = if *a == 0 || std::ffi::CStr::from_ptr(a).to_bytes().starts_with(b"/proc/self/fd/") { None } else { place(d, a, 'r') }; let y = place(e, b, 'w'); let r = real!(linkat(c_int, P8, c_int, P8, c_int) -> c_int)(d, or(a, &x), e, or(b, &y), f); if r == 0 && y.is_none() && (e == HERE || *b == b'/' as c_char) { moved(b); } r }
 #[no_mangle] pub unsafe extern "C" fn link(a: P8, b: P8) -> c_int { let (x, y) = (place(HERE, a, 'r'), place(HERE, b, 'w')); let r = real!(link(P8, P8) -> c_int)(or(a, &x), or(b, &y)); if r == 0 && y.is_none() { moved(b); } r }
 #[no_mangle] pub unsafe extern "C" fn mkdir(p: P8, m: mode_t) -> c_int { mkdirat(HERE, p, m) }
 #[no_mangle] pub unsafe extern "C" fn mkdirat(d: c_int, p: P8, m: mode_t) -> c_int { let q = place(d, p, 'd'); if q.as_ref().is_some_and(|q| q.as_bytes() == b"!") { return 0; } let r = real!(mkdirat(c_int, P8, mode_t) -> c_int)(d, or(p, &q), m); if r == 0 && q.is_none() { moved(p); } r }
@@ -356,5 +367,5 @@ unsafe fn connect_path(s: c_int, a: *const sockaddr, n: socklen_t, p: &std::ffi:
 #[cfg(all(target_os = "linux", target_env = "gnu", target_pointer_width = "64"))] include!("bound.rs");
 #[cfg(target_os = "linux")] include!("ears.rs");
 #[cfg(target_os = "linux")] include!("processor.rs");
-unsafe extern "C" fn begin() { #[cfg(all(target_os = "linux", target_env = "gnu", target_pointer_width = "64"))] { real_dlsym(); REAL_DLOPEN.store(next(c"dlopen".as_ptr()), SeqCst); } if world().is_none() { return; } #[cfg(target_os = "linux")] { look_up(); #[cfg(all(target_arch = "x86_64", target_env = "gnu"))] plain(); } THREAD.set((1, 0, 0)); pthread_atfork(Some(forking), None, Some(forked)); #[cfg(target_os = "linux")] { let mut b = [0u8; 4100]; b[0] = b'r'; let n = readlink(c"/proc/self/exe".as_ptr(), b[1..].as_mut_ptr() as _, 4095); if n > 0 { note(&mut b, n as usize + 1); } } }
+unsafe extern "C" fn begin() { #[cfg(all(target_os = "linux", target_env = "gnu", target_pointer_width = "64"))] { real_dlsym(); REAL_DLOPEN.store(next(c"dlopen".as_ptr()), SeqCst); } #[cfg(target_os = "linux")] if env(c"MIDAIR_LIFE").is_some() { look_up(); #[cfg(all(target_arch = "x86_64", target_env = "gnu"))] plain(); } if world().is_none() { return; } THREAD.set((1, 0, 0)); pthread_atfork(Some(forking), None, Some(forked)); #[cfg(target_os = "linux")] { let mut b = [0u8; 4100]; b[0] = b'r'; let n = readlink(c"/proc/self/exe".as_ptr(), b[1..].as_mut_ptr() as _, 4095); if n > 0 { note(&mut b, n as usize + 1); } } }
 #[used] #[cfg_attr(target_os = "linux", link_section = ".init_array")] #[cfg_attr(target_os = "macos", link_section = "__DATA,__mod_init_func")] static BEGIN: unsafe extern "C" fn() = begin;

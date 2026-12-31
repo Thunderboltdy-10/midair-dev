@@ -46,6 +46,19 @@ jobs:
       - if: matrix.os == 'ubuntu-24.04'
         run: node test/again/proof.js /tmp/acts
         env: { MIDAIR_LEAN: /tmp/lean/bin }
+  languages:
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-24.04, ubuntu-24.04-arm] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends ocaml ghc libghc-network-dev erlang-base erlang-crypto elixir dotnet-sdk-8.0 lua5.4 lua-socket tcl guile-3.0 sbcl nim gnat gfortran scala r-base-core racket swi-prolog-nox clojure ldc fp-compiler fp-units-net gobjc valac libsoup-3.0-dev polyml pike8.0 crystal kotlin groovy php-cli ruby || true
+      - run: npm i -g bun deno && pip install --break-system-packages ziglang==0.14.1 && printf '#!/bin/sh\nexec python3 -m ziglang "$@"\n' | sudo tee /usr/local/bin/zig && sudo chmod +x /usr/local/bin/zig
+      - run: cargo build --release -p midair-run -p midair-outside
+        working-directory: rust
+      - run: node test/again/run.js
   factory:
     strategy: { fail-fast: false, matrix: { language: [lua, wren, quickjs, python, ruby, php, perl, tcl, janet] } }
     runs-on: ubuntu-24.04
