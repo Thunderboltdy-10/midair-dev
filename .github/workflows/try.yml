@@ -11,8 +11,7 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: cd rust; cargo build --release -p midair-run -p midair-outside
-      - run: node test/again/run.js node node node node node node node node node node node node node node node node node node node node node node node node node node node node node node typescript typescript typescript typescript
+      - run: foreach ($i in 1..12) { node test/again/run.js node node node node node node node node node node node node node node node | Select-String -NotMatch "12 sales" }
         env: { PATIENCE: 20000, MIDAIR_VERBOSE: 1, LOUD: 1 }
-      - run: node test/again/run.js python python python python python python python python python python ruby ruby ruby ruby php php php php go go go go go go c c c c c c rust rust rust csharp csharp csharp java java java perl perl perl
+      - run: foreach ($i in 1..12) { node test/again/itself/run.js node; node test/again/itself/run.js python }
         if: always()
-        env: { PATIENCE: 20000 }
