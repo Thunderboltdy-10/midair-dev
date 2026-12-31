@@ -21,27 +21,18 @@ use std::time::Duration;
 #[repr(C)] struct Say { id: u64, val: i64, error: i32, flags: u32 }
 #[repr(C)] struct Give { id: u64, flags: u32, srcfd: u32, newfd: u32, newfd_flags: u32 }
 const RECV: c_ulong = 0xc050_2100; const SEND: c_ulong = 0xc018_2101; const VALID: c_ulong = 0x4008_2102; const ADDFD: c_ulong = 0x4018_2103;
-/// When a question goes to midair: always, if it has something in this place, if it waits, but not forever, or if it has this number in this place.
-#[derive(Clone, Copy)] enum If { Always, Some(u32), Long(u32), #[allow(dead_code)] Is(u32, u32) }
-fn questions(hidden: bool) -> Vec<(c_long, If)> {
-    use If::*; let mut l = vec![(SYS_bind, Always), (SYS_listen, Always), (SYS_connect, Always), (SYS_getsockname, Always), (SYS_getpeername, Always), (SYS_accept, Always), (SYS_accept4, Always), (SYS_getrandom, Always), (SYS_openat, Always), (SYS_inotify_init1, Always), (SYS_io_uring_setup, Always), (SYS_inotify_add_watch, Always), (SYS_inotify_rm_watch, Always), (SYS_execve, Always), (SYS_unlinkat, Always), (SYS_renameat2, Always), (SYS_linkat, Always), (SYS_mkdirat, Always), (SYS_truncate, Always), (SYS_symlinkat, Always), (SYS_fchmodat, Always), (SYS_utimensat, Always)];
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))] l.push((SYS_renameat, Always)); #[cfg(target_arch = "x86_64")] l.extend([(SYS_open, Always), (SYS_inotify_init, Always), (SYS_unlink, Always), (SYS_rename, Always), (SYS_link, Always), (SYS_mkdir, Always), (SYS_rmdir, Always), (SYS_symlink, Always), (SYS_chmod, Always), (SYS_rt_sigaction, Is(0, SIGSEGV as u32))]);
-    if hidden { l.extend([(SYS_clock_gettime, Always), (SYS_gettimeofday, Always), (SYS_nanosleep, Always), (SYS_clock_nanosleep, Always), (SYS_futex, Some(3)), (SYS_epoll_pwait, Long(3)), (SYS_epoll_pwait2, Some(3)), (SYS_ppoll, Some(2)), (SYS_newfstatat, Always), (SYS_statx, Always), (SYS_faccessat, Always), (SYS_faccessat2, Always), (SYS_getdents64, Always), (SYS_readlinkat, Always), (SYS_getcwd, Always), (SYS_chdir, Always)]);
-        #[cfg(target_arch = "x86_64")] l.extend([(SYS_time, Always), (SYS_epoll_wait, Long(3)), (SYS_poll, Long(2)), (SYS_stat, Always), (SYS_lstat, Always), (SYS_access, Always), (SYS_readlink, Always)]); } l
-}
-#[cfg(target_arch = "x86_64")] const ARCH: u32 = 0xc000_003e; #[cfg(target_arch = "aarch64")] const ARCH: u32 = 0xc000_00b7; #[cfg(target_arch = "riscv64")] const ARCH: u32 = 0xc000_00f3;
-fn filter(hidden: bool) -> Vec<sock_filter> {
-    let s = |code: u32, k: u32| sock_filter { code: code as u16, jt: 0, jf: 0, k }; let j = |code: u32, k: u32, jt: u8, jf: u8| sock_filter { code: (BPF_JMP | code | BPF_K) as u16, jt, jf, k }; let load = |at: u32| s(BPF_LD | BPF_W | BPF_ABS, at); let (yes, no) = (s(BPF_RET | BPF_K, 0x7fc0_0000), s(BPF_RET | BPF_K, 0x7fff_0000));
-    let mut p = vec![load(4), j(BPF_JEQ, ARCH, 1, 0), no, load(0)]; for (nr, when) in questions(hidden) { match when { If::Always => p.extend([j(BPF_JEQ, nr as u32, 0, 1), yes]), If::Some(i) => p.extend([j(BPF_JEQ, nr as u32, 0, 6), load(16 + 8 * i), j(BPF_JEQ, 0, 0, 2), load(20 + 8 * i), j(BPF_JEQ, 0, 1, 0), yes, no]), If::Long(i) => p.extend([j(BPF_JEQ, nr as u32, 0, 5), load(16 + 8 * i), j(BPF_JEQ, 0, 2, 0), j(BPF_JGE, 1 << 31, 1, 0), yes, no]), If::Is(i, v) => p.extend([j(BPF_JEQ, nr as u32, 0, 4), load(16 + 8 * i), j(BPF_JEQ, v, 0, 1), yes, no]) } } p.push(no); p
-}
+include!("../../outside/src/questions.rs");
 /// Whether a program talks to the system by itself: it has no loader that could put something in between, or it asks the system with its own instructions.
 /// Those show in one thing that the system's rules make every such place do: right after the question it is checked whether the answer is an error, which
 /// are the numbers from -4095 to -1. Or they show in the number of the question, right before it. (Bytes that only look like such an instruction lie everywhere in large programs.)
-pub fn alone(p: &Path) -> bool {
-    static KNOWN: Mutex<Option<HashMap<(u64, u64, i64, i64), bool>>> = Mutex::new(None); let Ok(f) = std::fs::File::open(p) else { return false }; let Ok(m) = f.metadata() else { return false }; let k = { use std::os::unix::fs::MetadataExt; (m.dev(), m.ino(), m.mtime(), m.mtime_nsec()) }; if let Some(r) = KNOWN.lock().unwrap().get_or_insert_default().get(&k) { return *r; }
-    let mut h = [0u8; 64]; if !m.is_file() || f.read_exact_at(&mut h, 0).is_err() || h[..5] != *b"\x7fELF\x02" { return false; } let all = unsafe { mmap(std::ptr::null_mut(), m.len() as usize, PROT_READ, MAP_PRIVATE, f.as_raw_fd(), 0) }; if all == MAP_FAILED { return false; } let b = unsafe { std::slice::from_raw_parts(all as *const u8, m.len() as usize) }; let num = |at: usize, n: usize| b.get(at..at + n).map_or(0, |x| x.iter().rev().fold(0, |s, c| s << 8 | *c as usize));
+pub fn alone(p: &Path) -> bool { talks(p).0 }
+/// Whether it asks the system with its own instructions, although something can be put in between.
+pub fn own(p: &Path) -> bool { talks(p) == (false, true) }
+fn talks(p: &Path) -> (bool, bool) {
+    static KNOWN: Mutex<Option<HashMap<(u64, u64, i64, i64), (bool, bool)>>> = Mutex::new(None); let Ok(f) = std::fs::File::open(p) else { return (false, false) }; let Ok(m) = f.metadata() else { return (false, false) }; let k = { use std::os::unix::fs::MetadataExt; (m.dev(), m.ino(), m.mtime(), m.mtime_nsec()) }; if let Some(r) = KNOWN.lock().unwrap().get_or_insert_default().get(&k) { return *r; }
+    let mut h = [0u8; 64]; if !m.is_file() || f.read_exact_at(&mut h, 0).is_err() || h[..5] != *b"\x7fELF\x02" { return (false, false); } let all = unsafe { mmap(std::ptr::null_mut(), m.len() as usize, PROT_READ, MAP_PRIVATE, f.as_raw_fd(), 0) }; if all == MAP_FAILED { return (false, false); } let b = unsafe { std::slice::from_raw_parts(all as *const u8, m.len() as usize) }; let num = |at: usize, n: usize| b.get(at..at + n).map_or(0, |x| x.iter().rev().fold(0, |s, c| s << 8 | *c as usize));
     let (mut loader, mut own) = (false, false); for i in 0..num(56, 2) { let at = num(32, 8).saturating_add(i * num(54, 2)); match num(at, 4) { 3 => loader = true, 1 if num(at + 4, 4) & 1 != 0 => { let from = num(at + 8, 8); own |= b.get(from..from.saturating_add(num(at + 32, 8))).is_some_and(asks); } _ => {} } }
-    unsafe { munmap(all, m.len() as usize) }; let r = !loader || own; KNOWN.lock().unwrap().get_or_insert_default().insert(k, r); r
+    unsafe { munmap(all, m.len() as usize) }; let r = (!loader, own); KNOWN.lock().unwrap().get_or_insert_default().insert(k, r); r
 }
 #[cfg(target_arch = "x86_64")] fn asks(b: &[u8]) -> bool { let mut at = 0; while at + 2 < b.len() { let p = unsafe { memmem(b[at..].as_ptr() as _, b.len() - at, [0x0fu8, 5].as_ptr() as _, 2) }; if p.is_null() { return false; } at = p as usize - b.as_ptr() as usize + 2; let near = &b[at..(at + 24).min(b.len())]; if at >= 7 && b[at - 7] == 0xb8 && b[at - 4..at - 2] == [0, 0] && b[at - 5] < 2 || near.windows(4).any(|w| matches!(w[0], 0 | 1) && w[1..] == [0xf0, 0xff, 0xff]) { return true; } } false }
 #[cfg(target_arch = "aarch64")] fn asks(b: &[u8]) -> bool { b.chunks_exact(4).any(|c| *c == [1, 0, 0, 0xd4]) }
@@ -54,7 +45,7 @@ fn hub_of(d: &Path) -> Option<std::os::unix::net::UnixStream> { unsafe { let s =
 pub fn enter() -> ! { unsafe {
     let a: Vec<CString> = std::env::args_os().skip(2).map(|a| CString::new(a.as_bytes()).unwrap()).collect(); std::env::set_var("MIDAIR_RAW", "1"); let env: Vec<CString> = std::env::vars_os().map(|(k, v)| CString::new([k.as_bytes(), b"=", v.as_bytes()].concat()).unwrap()).collect(); let ptrs = |l: &[CString]| -> Vec<*const c_char> { l.iter().map(|x| x.as_ptr()).chain([std::ptr::null()]).collect() }; let (argv, envp) = (ptrs(&a[1..]), ptrs(&env));
     if let Some(d) = std::env::var_os("MIDAIR_LIFE") { let d = PathBuf::from(d); let hidden = sys::peek(&d).is_some_and(|w| w.again.load(SeqCst) != 0); if let (Some(s), Some(id)) = (hub_of(&d), d.file_name()) {
-        let mut p = filter(hidden); let prog = sock_fprog { len: p.len() as u16, filter: p.as_mut_ptr() }; prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); let mut f = syscall(SYS_seccomp, 1, 8 | 32, &prog); if f < 0 { f = syscall(SYS_seccomp, 1, 8, &prog); }
+        let mut p = filter(hidden, &[]); let prog = sock_fprog { len: p.len() as u16, filter: p.as_mut_ptr() }; prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); let mut f = syscall(SYS_seccomp, 1, 8 | 32, &prog); if f < 0 { f = syscall(SYS_seccomp, 1, 8, &prog); }
         if f >= 0 { sys::tell(&s, &format!("{} {} raw\n", id.to_string_lossy(), getpid()), f as c_int); close(f as c_int); let mut b = [0u8; 8]; let _ = std::io::Read::read(&mut &s, &mut b); } } }
     syscall(SYS_execve, a[0].as_ptr(), argv.as_ptr(), envp.as_ptr()); let _ = writeln!(std::io::stderr(), "midair: {}: {}", a[0].to_string_lossy(), std::io::Error::last_os_error()); std::process::exit(127)
 } }
@@ -75,8 +66,9 @@ pub fn serves(w: &World) -> bool { LINES.lock().unwrap().iter().any(|l| std::ptr
 /// Whether somebody has asked something that nobody has looked at yet, or waits for something that has come already.
 pub fn unheard(w: &World) -> bool { let lines: Vec<Arc<Line>> = LINES.lock().unwrap().iter().filter(|x| std::ptr::eq(&**x.world, w)).cloned().collect(); let ready = |f: RawFd| { let mut p = pollfd { fd: f, events: POLLIN, revents: 0 }; (unsafe { poll(&mut p, 1, 0) }) > 0 && p.revents & POLLIN != 0 };
     lines.iter().any(|l| ready(l.f.as_raw_fd()) || l.waits.lock().unwrap().iter_mut().any(|x| match &mut x.what { What::Sleep => false, What::Events(f, ..) => ready(f.as_raw_fd()), What::Word(p, at, v) => p.read::<u32>(*at).is_some_and(|n| n != *v), What::Files(_, f, ..) => unsafe { poll(f.as_mut_ptr(), f.len() as _, 0) > 0 } })) }
-pub fn serve(life: u32, world: sys::Shared, f: OwnedFd) {
-    let l = Arc::new(Line { life, hidden: world.again.load(SeqCst) != 0, world, people: Mutex::default(), waits: Mutex::default(), dirs: Mutex::default(), f }); LINES.lock().unwrap().push(l.clone()); if l.hidden { let l = l.clone(); std::thread::spawn(move || keep_time(&l)); }
+/// `inside`: a process that has midair's own part in it, and only comes here with what it asks past that.
+pub fn serve(life: u32, world: sys::Shared, f: OwnedFd, inside: Option<u32>) {
+    let l = Arc::new(Line { life, hidden: world.again.load(SeqCst) != 0, world, people: Mutex::default(), waits: Mutex::default(), dirs: Mutex::default(), f }); LINES.lock().unwrap().push(l.clone()); if let Some(p) = inside.and_then(|p| person(&l, p)) { prepare(&l, &p); } if l.hidden { let l = l.clone(); std::thread::spawn(move || keep_time(&l)); }
     std::thread::spawn(move || { loop {
         let mut p = pollfd { fd: l.f.as_raw_fd(), events: POLLIN, revents: 0 }; if unsafe { poll(&mut p, 1, -1) } < 0 { continue; } if p.revents & POLLIN == 0 { break; } l.world.asking.fetch_add(1, SeqCst); let mut a: Ask = unsafe { std::mem::zeroed() }; if unsafe { ioctl(l.f.as_raw_fd(), RECV, &mut a) } != 0 { l.world.asking.fetch_sub(1, SeqCst); continue; }
         // What may take a while must not keep the others waiting.

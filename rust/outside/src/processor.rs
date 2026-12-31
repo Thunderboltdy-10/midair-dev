@@ -1,7 +1,7 @@
 // ---- What the processor itself can tell a program without anybody else knowing. Chance is the one thing of that kind that programs live by, so the
 // processor is made to look like one that has no chance to give. Whoever wants some then asks the system, where midair hears it.
 #[cfg(target_arch = "aarch64")] #[no_mangle] pub unsafe extern "C" fn getauxval(k: c_ulong) -> c_ulong { let r = real!(getauxval(c_ulong) -> c_ulong)(k); if k == 26 && world().is_some() { r & !(1 << 16) } else { r } }
-#[cfg(all(target_arch = "x86_64", target_env = "gnu"))] use trap::plain;
+#[cfg(all(target_arch = "x86_64", target_env = "gnu"))] use trap::{plain, wishes};
 #[cfg(all(target_arch = "x86_64", target_env = "gnu"))] mod trap {
     //! On this processor a program asks `cpuid` what there is. The system can have that end in a signal, and here it is answered. The signal is shared
     //! with the program: what it wants done with it is kept, and done for everything else that ends so.
@@ -29,7 +29,8 @@
     } }
     /// Asks the system itself about the signal, and tells midair where the program's wish is kept.
     unsafe fn ask(new: usize, old: *mut Wants) { let _r: isize; asm!("syscall", inlateout("rax") SYS_rt_sigaction as isize => _r, in("rdi") SIGSEGV as usize, in("rsi") new, in("rdx") old, in("r10") 8, in("r8") if new != 0 { MARK } else { 0 }, in("r9") &raw const WANTS, lateout("rcx") _, lateout("r11") _, options(nostack)); }
-    pub unsafe fn plain() { let mut was: sigaction = std::mem::zeroed(); act()(SIGSEGV, std::ptr::null(), &mut was); WANTS = down(&was); if ours(SA_ONSTACK) == 0 { if open(false) { if env(c"MIDAIR_RAW").is_none() { ON.store(1, SeqCst); } else { let mut k = Wants { to: 0, flags: 0, back: 0, mask: 0 }; ask(0, &mut k); ask(&k as *const _ as usize, std::ptr::null_mut()); } } else { act()(SIGSEGV, &was, std::ptr::null_mut()); } } }
+    pub unsafe fn wishes() { let mut k = Wants { to: 0, flags: 0, back: 0, mask: 0 }; ask(0, &mut k); ask(&k as *const _ as usize, std::ptr::null_mut()); }
+    pub unsafe fn plain() { let mut was: sigaction = std::mem::zeroed(); act()(SIGSEGV, std::ptr::null(), &mut was); WANTS = down(&was); if ours(SA_ONSTACK) == 0 { if open(false) { if env(c"MIDAIR_RAW").is_none() { ON.store(1, SeqCst); } else { wishes(); } } else { act()(SIGSEGV, &was, std::ptr::null_mut()); } } }
     fn held(s: c_int) -> bool { s == SIGSEGV && ON.load(Relaxed) != 0 }
     #[no_mangle] pub unsafe extern "C" fn sigaction(s: c_int, n: *const sigaction, o: *mut sigaction) -> c_int {
         if !held(s) { return act()(s, n, o); } while LOCK.swap(1, Acquire) != 0 { std::hint::spin_loop(); } let was = { let k = WANTS; up(&k) }; if !n.is_null() { WANTS = down(&*n); ours((*n).sa_flags); } LOCK.store(0, Release); if !o.is_null() { *o = was; } 0

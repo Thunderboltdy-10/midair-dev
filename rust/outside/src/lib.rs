@@ -61,7 +61,10 @@ fn put(what: &str) -> Option<String> { unsafe {
 // ---- Clocks
 
 const SEC: i64 = 1_000_000_000;
-unsafe fn real_now(c: clockid_t) -> i64 { let mut t: timespec = std::mem::zeroed(); real!(clock_gettime(clockid_t, *mut timespec) -> c_int)(c, &mut t); t.tv_sec as i64 * SEC + t.tv_nsec as i64 }
+/// Set if the program also asks the system past everybody. The system's shortcut to the clock belongs to those questions then, as long as it lives through something again.
+static OWN_WAYS: AtomicU32 = AtomicU32::new(0);
+unsafe fn clock(c: clockid_t, t: *mut timespec) -> c_int { #[cfg(target_os = "linux")] if OWN_WAYS.load(Relaxed) != 0 && again().is_some() { return real!(syscall(c_long, c_long, c_long, c_long, c_long, c_long, c_long) -> c_long)(SYS_clock_gettime, c as c_long, t as c_long, 0, 0, 0, 0) as c_int; } real!(clock_gettime(clockid_t, *mut timespec) -> c_int)(c, t) }
+unsafe fn real_now(c: clockid_t) -> i64 { let mut t: timespec = std::mem::zeroed(); clock(c, &mut t); t.tv_sec as i64 * SEC + t.tv_nsec as i64 }
 /// What the program's clock says. Clocks that count the work of a processor are left alone.
 unsafe fn now(c: clockid_t) -> i64 { real_now(c) - world().map_or(0, |w| w.lag.load(Acquire)) }
 #[cfg(target_os = "linux")] fn counts(c: clockid_t) -> bool { matches!(c, CLOCK_REALTIME | CLOCK_MONOTONIC | CLOCK_MONOTONIC_RAW | CLOCK_REALTIME_COARSE | CLOCK_MONOTONIC_COARSE | CLOCK_BOOTTIME) }
@@ -72,7 +75,7 @@ unsafe fn now(c: clockid_t) -> i64 { real_now(c) - world().map_or(0, |w| w.lag.l
 unsafe fn day(w: &World, n: i64) -> i64 { thread_local! { static T: std::cell::Cell<(u64, u64, i64)> = const { std::cell::Cell::new((0, 0, 0)) }; } let turn = w.turn.load(SeqCst); let (was, k, last) = T.get(); let k = if was == turn { k } else { 0 }; let n = if k < OFTEN { let me = THREAD.get().0; books().clock(w, who(), me, k, turn, n) } else { n }.max(if (last - n).abs() < 2 * SEC { last } else { 0 }); T.set((turn, k + 1, n)); n }
 fn spec(n: i64) -> timespec { timespec { tv_sec: n.div_euclid(SEC) as _, tv_nsec: n.rem_euclid(SEC) as _ } }
 unsafe fn nanos(t: *const timespec) -> i64 { ((*t).tv_sec as i64).saturating_mul(SEC).saturating_add((*t).tv_nsec as i64) }
-#[no_mangle] pub unsafe extern "C" fn clock_gettime(c: clockid_t, t: *mut timespec) -> c_int { let r = real!(clock_gettime(clockid_t, *mut timespec) -> c_int)(c, t); if r == 0 && counts(c) { if let Some(w) = world() { let n = nanos(t) - w.lag.load(Acquire); *t = spec(if is_day(c) { day(w, n) } else { n }); } } r }
+#[no_mangle] pub unsafe extern "C" fn clock_gettime(c: clockid_t, t: *mut timespec) -> c_int { let r = clock(c, t); if r == 0 && counts(c) { if let Some(w) = world() { let n = nanos(t) - w.lag.load(Acquire); *t = spec(if is_day(c) { day(w, n) } else { n }); } } r }
 #[no_mangle] pub unsafe extern "C" fn gettimeofday(t: *mut timeval, z: *mut c_void) -> c_int { if !z.is_null() { return real!(gettimeofday(*mut timeval, *mut c_void) -> c_int)(t, z); } if !t.is_null() { let n = now(CLOCK_REALTIME); let n = world().map_or(n, |w| day(w, n)); (*t).tv_sec = (n / SEC) as _; (*t).tv_usec = (n % SEC / 1000) as _; } 0 }
 #[no_mangle] pub unsafe extern "C" fn time(t: *mut time_t) -> time_t { let n = now(CLOCK_REALTIME); let n = (world().map_or(n, |w| day(w, n)) / SEC) as time_t; if !t.is_null() { *t = n; } n }
 
@@ -303,7 +306,7 @@ listing!(readdir scandir -> dirent); #[cfg(target_os = "linux")] listing!(readdi
 /// Programs that a program starts may be something that it made just now. And those that never go through here, because they carry everything they
 /// need in themselves, are started by midair, so that the system hands it their questions.
 type List = *const *const c_char;
-#[cfg(target_os = "linux")] unsafe fn alone(p: P8) -> bool { if world().is_none() { return false; } let e = *errno(); let mut b = [0u8; 4200]; let r = canon(HERE, p, &mut b).and_then(|n| ask(&format!("alone {}", std::str::from_utf8(&b[..n]).ok()?))).is_some_and(|a| a == "1"); *errno() = e; r }
+#[cfg(target_os = "linux")] unsafe fn alone(p: P8) -> bool { if world().is_none() || OWN_WAYS.load(Relaxed) != 0 { return false; } let e = *errno(); let mut b = [0u8; 4200]; let r = canon(HERE, p, &mut b).and_then(|n| ask(&format!("alone {}", std::str::from_utf8(&b[..n]).ok()?))).is_some_and(|a| a == "1"); *errno() = e; r }
 #[cfg(not(target_os = "linux"))] unsafe fn alone(_: P8) -> bool { false }
 /// The file to start and the words to start it with.
 unsafe fn start<R>(p: P8, a: List, go: impl FnOnce(P8, List) -> R) -> R {
@@ -367,5 +370,6 @@ unsafe fn connect_path(s: c_int, a: *const sockaddr, n: socklen_t, p: &std::ffi:
 #[cfg(all(target_os = "linux", target_env = "gnu", target_pointer_width = "64"))] include!("bound.rs");
 #[cfg(target_os = "linux")] include!("ears.rs");
 #[cfg(target_os = "linux")] include!("processor.rs");
-unsafe extern "C" fn begin() { #[cfg(all(target_os = "linux", target_env = "gnu", target_pointer_width = "64"))] { real_dlsym(); REAL_DLOPEN.store(next(c"dlopen".as_ptr()), SeqCst); } #[cfg(target_os = "linux")] if env(c"MIDAIR_LIFE").is_some() { look_up(); #[cfg(all(target_arch = "x86_64", target_env = "gnu"))] plain(); } if world().is_none() { return; } THREAD.set((1, 0, 0)); pthread_atfork(Some(forking), None, Some(forked)); #[cfg(target_os = "linux")] { let mut b = [0u8; 4100]; b[0] = b'r'; let n = readlink(c"/proc/self/exe".as_ptr(), b[1..].as_mut_ptr() as _, 4095); if n > 0 { note(&mut b, n as usize + 1); } } }
+#[cfg(target_os = "linux")] include!("own.rs");
+unsafe extern "C" fn begin() { #[cfg(all(target_os = "linux", target_env = "gnu", target_pointer_width = "64"))] { real_dlsym(); REAL_DLOPEN.store(next(c"dlopen".as_ptr()), SeqCst); } #[cfg(target_os = "linux")] if env(c"MIDAIR_LIFE").is_some() { look_up(); #[cfg(all(target_arch = "x86_64", target_env = "gnu"))] plain(); } if world().is_none() { return; } THREAD.set((1, 0, 0)); pthread_atfork(Some(forking), None, Some(forked)); #[cfg(target_os = "linux")] { let mut b = [0u8; 4100]; b[0] = b'r'; let n = readlink(c"/proc/self/exe".as_ptr(), b[1..].as_mut_ptr() as _, 4095); if n > 0 { note(&mut b, n as usize + 1); } own_ways(); } }
 #[used] #[cfg_attr(target_os = "linux", link_section = ".init_array")] #[cfg_attr(target_os = "macos", link_section = "__DATA,__mod_init_func")] static BEGIN: unsafe extern "C" fn() = begin;

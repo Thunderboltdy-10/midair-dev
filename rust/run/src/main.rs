@@ -84,7 +84,8 @@ fn life_dir(id: u32) -> PathBuf { me().dir.join(format!("{id:08}")) }
 /// Answers what processes ask, over a socket next to their directories.
 fn answer(s: std::os::unix::net::UnixStream) { let Some((line, extra)) = sys::hear(&s) else { return }; let mut w = line.splitn(3, ' '); let (Some(id), Some(pid), Some(what)) = (w.next().and_then(|x| x.parse().ok()), w.next().and_then(|x| x.parse().ok()), w.next()) else { return };
     #[cfg(target_os = "linux")] match (what, extra) {
-        ("raw", Some(f)) => { let world = hub().lives.get(&id).map(|l| l.world.clone()); if let Some(w) = world { raw::serve(id, w, f); let _ = (&s).write_all(b"0\n"); } return; }
+        ("raw", Some(f)) => { let world = hub().lives.get(&id).map(|l| l.world.clone()); if let Some(w) = world { raw::serve(id, w, f, None); let _ = (&s).write_all(b"0\n"); } return; }
+        ("own", Some(f)) => { let world = hub().lives.get(&id).map(|l| l.world.clone()); if let Some(w) = world { raw::serve(id, w, f, Some(pid)); let _ = (&s).write_all(b"0\n"); } return; }
         (w, _) if w.starts_with("real ") => { let f = ears::real(&mut hub(), w[5..].parse().unwrap_or(0)); match f { Some(f) => sys::tell(&s, "1\n", std::os::fd::AsRawFd::as_raw_fd(&f)), None => { let _ = (&s).write_all(b"0\n"); } } return; }
         ("ear", Some(f)) => { let r = ears::open(id, f).is_some(); let _ = (&s).write_all(if r { b"1\n" } else { b"0\n" }); return; } _ => {}
     } #[cfg(not(target_os = "linux"))] let _ = extra;
@@ -94,6 +95,7 @@ fn asked(id: u32, pid: u32, line: &str) -> Option<String> { let w: Vec<&str> = l
         ("who", [k]) => h.lives.get_mut(&id).map(|l| { let k = if me().same { 0 } else { k.parse().unwrap_or(0) }; let n = l.whos.entry(k).or_insert(0); *n += 1; mix(k, *n).to_string() }),
         ("bind", [f, a, port, private, only, both]) => { let mut addr = [0u8; 16]; for (i, b) in addr.iter_mut().enumerate() { *b = u8::from_str_radix(a.get(i * 2..i * 2 + 2).unwrap_or("0"), 16).unwrap_or(0); } let p = Peer { family: f.parse().unwrap_or(4), port: port.parse().unwrap_or(0), addr }; Some(bind(&mut h, id, p, private.parse().unwrap_or(0), *only == "1", *both != "0").to_string()) }
         ("listen", [p]) => { let p: u16 = p.parse().unwrap_or(0); let front = h.front == id; let mut public = None; if let Some(l) = h.lives.get_mut(&id) { for x in &mut l.ports { if x.private.port() == p { x.open = true; public = Some(x.public); } } } if let Some(p) = public.filter(|_| front) { open(&mut h, p); } me().news.notify_all(); Some("0".into()) }
+        #[cfg(target_os = "linux")] ("own", _) => { drop(h); return Some((std::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|p| raw::own(&p)) as u8).to_string()); }
         #[cfg(target_os = "linux")] ("alone", _) => { drop(h); return Some((raw::alone(Path::new(line.splitn(2, ' ').nth(1).unwrap_or(""))) as u8).to_string()); }
         #[cfg(target_os = "linux")] ("hear", [ino, mask, ..]) => { let p = PathBuf::from(line.splitn(4, ' ').nth(3).unwrap_or("")); Some(ears::watch(&mut h, ino.parse().ok()?, mask.parse().ok()?, p).to_string()) }
         #[cfg(target_os = "linux")] ("polled", [ino]) => { ears::polled(&mut h, ino.parse().ok()?); Some("0".into()) }
