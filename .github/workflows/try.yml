@@ -12,3 +12,5 @@ jobs:
         with: { node-version: 22 }
       - run: cd rust; cargo build --release -p midair-run -p midair-outside
       - run: node test/again/windows/locked.js
+      - run: node test/again/run.js csharp csharp fsharp node python php ruby perl typescript go rust java kotlin julia c cpp
+        env: { PATIENCE: 20000 }
