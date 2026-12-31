@@ -355,7 +355,7 @@ fn main() {
         let mut tries = 0; loop {
             tries += 1; let mut n: Vec<String> = l.iter().filter_map(|p| Some(p.file_name()?.to_string_lossy().into_owned())).collect(); n.sort(); n.dedup(); let k = n.len(); let what = if k > 3 { format!("{} and {} more", n[..2].join(", "), k - 2) } else { n.join(", ") };
             let look = std::cell::RefCell::new((&mut w, vec![], Instant::now())); let r = again(&|| { let mut s = look.borrow_mut(); /* Files that never come to rest must not keep it from ever getting there. */ if tries < 4 && s.1.is_empty() && s.2.elapsed() > Duration::from_millis(50) { let m = s.0.changed(); s.1.extend(m); s.2 = Instant::now(); } !s.1.is_empty() });
-            let more = look.into_inner().1; match r { Ok(s) => say(&format!("{what}: updated in {s}")), Err(_) if !more.is_empty() => {} Err(e) => say(&format!("{what}: the program goes on as it was. The new version did not work: {e}")) }
+            let mut more = look.into_inner().1; /* It may not have worked because only a part of the change was there. */ let from = Instant::now(); while r.is_err() && more.is_empty() && from.elapsed() < Duration::from_millis(500) { std::thread::sleep(Duration::from_millis(20)); more.extend(w.changed()); } match r { Ok(s) => say(&format!("{what}: updated in {s}")), Err(_) if !more.is_empty() => {} Err(e) => say(&format!("{what}: the program goes on as it was. The new version did not work: {e}")) }
             // What changed meanwhile makes another version.
             if more.is_empty() { break; } l.extend(more);
         }
