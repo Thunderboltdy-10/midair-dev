@@ -68,7 +68,11 @@ pub const PAGES: usize = 1 << 20;
 pub const CLOCK: u32 = u32::MAX; pub const STEADY: u32 = u32::MAX - 1;
 /// What the time that only ever goes on was last, for any thread of this process: whoever asks next never gets less.
 #[allow(dead_code)] static STEADY_AT: AtomicI64 = AtomicI64::new(0);
-#[allow(dead_code)] fn never_back(n: i64) -> i64 { n.max(STEADY_AT.fetch_max(n, SeqCst)) } /// Whoever asks for the time all the time does not make anything of every answer: the first ones count, and then fewer and fewer.
+/// Nor does it ever stand still, since programs find out how fast they are by doing twice as much until some time has passed: a few milliseconds without any
+/// would become many seconds. Whoever was told something later goes on from there, at half the speed, until the clock has caught up. `real`: the real time.
+#[allow(dead_code)] fn never_back(n: i64, real: i64) -> i64 { static SAID: AtomicI64 = AtomicI64::new(0); let last = STEADY_AT.load(SeqCst); if n >= last { SAID.store(real, SeqCst); return n.max(STEADY_AT.fetch_max(n, SeqCst)); }
+    let on = last + (real - SAID.swap(real, SeqCst)).max(0) / 2; on.max(STEADY_AT.fetch_max(on, SeqCst)) }
+/// Whoever asks for the time all the time does not make anything of every answer: the first ones count, and then fewer and fewer.
 #[allow(dead_code)] pub fn counts_much(k: u64) -> bool { k < 32 || k & ((1 << (59 - k.leading_zeros())) - 1) == 0 }
 impl Books {
     fn put(&self, kind: u32, turn: u64, who: u64, me: u64, nth: u64, a: u64, b: u64, site: u32) { if self.own.is_null() { return; } let o = unsafe { &*self.own }; if o.count.load(Relaxed) >= PAGES as u64 { return; } let i = o.count.fetch_add(1, SeqCst) as usize; if i >= PAGES { return; } let e = o.list[i].get(); unsafe { (*e).kind = kind; (*e).turn = turn; (*e).who = who; (*e).me = me; (*e).nth = nth; (*e).a = a; (*e).b = b; (*e).ready.store(1 | site << 1, Release); } }

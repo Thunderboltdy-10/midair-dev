@@ -1,10 +1,25 @@
 // Real programs: where they come from, how one starts them, and what somebody does with them. None of this is known to midair: it only gets the command.
 import net from 'node:net';
 import http from 'node:http';
+import zlib from 'node:zlib';
 const json = (body, method = 'POST', more = {}) => ({ method, body: JSON.stringify(body), headers: { 'content-type': 'application/json', ...more } });
 /// A website that others read news from.
 let news; const site = () => news ??= new Promise((r) => { const s = http.createServer((q, a) => { const k = q.url.slice(1); a.setHeader('content-type', 'application/rss+xml'); a.end(`<?xml version="1.0"?><rss version="2.0"><channel><title>News ${k}</title><link>http://127.0.0.1/${k}</link><description>d</description>${[1, 2, 3].map((i) => `<item><title>Item ${k} ${i}</title><link>http://127.0.0.1/${k}/${i}</link><guid>${k}-${i}</guid><pubDate>Mon, 0${i} Jun 2026 10:00:00 GMT</pubDate><description>words &lt;b&gt;${i}&lt;/b&gt;</description></item>`).join('')}</channel></rss>`); }).listen(0, '127.0.0.1', () => { s.unref(); r(s.address().port); }); });
+/// A package as others keep them: files put together in the way of a zip, without making them smaller.
+const packed = (files) => { const parts = [], list = []; let at = 0; for (const [name, text] of Object.entries(files)) { const n = Buffer.from(name), b = Buffer.from(text), h = Buffer.alloc(26); h.writeUInt16LE(20, 0); h.writeUInt16LE(33, 8); h.writeUInt32LE(zlib.crc32(b), 10); h.writeUInt32LE(b.length, 14); h.writeUInt32LE(b.length, 18); h.writeUInt16LE(n.length, 22); parts.push(Buffer.from('PK\x03\x04'), h, n, b); const e = Buffer.alloc(14); e.writeUInt32LE(at, 10); list.push(Buffer.from('PK\x01\x02\x14\x00'), h, e, n); at += 30 + n.length + b.length; }
+  const l = Buffer.concat(list), e = Buffer.alloc(18); e.writeUInt16LE(list.length / 4, 4); e.writeUInt16LE(list.length / 4, 6); e.writeUInt32LE(l.length, 8); e.writeUInt32LE(at, 12); return Buffer.concat([...parts, l, Buffer.from('PK\x05\x06'), e]); };
 export const projects = {
+  bagetter: {
+    // Keeps packages for others, on ASP.NET with Entity Framework. It needs the .NET that its global.json asks for.
+    from: 'bagetter/BaGetter', only: ['src', 'Directory.Packages.props'], build: 'dotnet publish src/BaGetter -c Release -v q -o out', made: ['out'], start: (port) => ['sh', '-c', `cd out && HOME=$PWD ASPNETCORE_URLS=http://127.0.0.1:${port} exec ./BaGetter`],
+    async use(web, n) {
+      const id = `Shop.Things${n % 4}`, v = `1.${n}.0`, spec = `<?xml version="1.0"?><package xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd"><metadata><id>${id}</id><version>${v}</version><authors>Ann</authors><description>Things number ${n}</description><tags>a${n % 3} b</tags><dependencies><group targetFramework="net8.0"><dependency id="Other" version="[1.0.${n}, )" /></group></dependencies></metadata></package>`;
+      const add = (b) => { const m = 'here'; return { method: 'PUT', headers: { 'content-type': `multipart/form-data; boundary=${m}` }, body: Buffer.concat([Buffer.from(`--${m}\r\nContent-Disposition: form-data; name="package"; filename="a.nupkg"\r\nContent-Type: application/octet-stream\r\n\r\n`), b, Buffer.from(`\r\n--${m}--\r\n`)]) }; };
+      const b = packed({ [`${id}.nuspec`]: spec, 'lib/net8.0/_._': '', '[Content_Types].xml': '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="nuspec" ContentType="application/octet" /></Types>' }), low = id.toLowerCase();
+      await web('/api/v2/package', add(b)); await web('/api/v2/package', add(b)); await web('/api/v2/package', add(Buffer.from('no package'))); await web(`/v3/search?q=things&take=20`); await web(`/v3/autocomplete?q=shop`); await web(`/v3/registration/${low}/index.json`); await web(`/v3/registration/${low}/${v}.json`); await web(`/v3/package/${low}/index.json`); await web(`/v3/package/${low}/${v}/${low}.${v}.nupkg`); await web(`/v3/package/${low}/${v}/${low}.nuspec`); await web(`/v3/dependents?packageId=Other`);
+      if (n % 2) await web(`/api/v2/package/${id}/${v}`, { method: 'DELETE' }); await web(`/v3/search?q=${id}&prerelease=true`); if (n % 4 === 3) await web(`/api/v2/package/${id}/${v}`, { method: 'POST' }); await web('/'); await web(`/?q=things`); await web(`/packages/${id}/${v}`); await web('/stats'); await web('/upload'); await web('/health'); await web('/v3/index.json'); await web('/nothing');
+    },
+  },
   'json-server': {
     from: 'typicode/json-server', only: ['src', 'views', 'package.json'], needs: ['package.json', 'pnpm-lock.yaml'], ready: 'npm install --omit=dev --ignore-scripts --no-audit --no-fund --no-package-lock',
     files: { 'db.json': JSON.stringify({ posts: [{ id: '1', title: 'first', views: 100 }], comments: [{ id: '1', text: 'hello', postId: '1' }] }) }, start: (port) => ['node', '--experimental-strip-types', '--no-warnings', 'src/bin.ts', 'db.json', '--port', port],
