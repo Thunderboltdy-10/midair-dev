@@ -156,7 +156,13 @@ pub fn rest(root: u32, w: &World) -> Option<u32> { still(root, w, &HashSet::new(
 #[cfg(not(target_os = "linux"))] pub fn busy(_: u32, w: &World) -> String { format!("{} of its threads ask midair", w.asking.load(SeqCst)) }
 /// How many times a thread got a processor.
 #[cfg(target_os = "linux")] fn runs(t: &Thread, b: &mut [u8; 1024]) -> Option<u64> { if let Some(s) = t.runs.read(b) { return s.split_whitespace().nth(2)?.parse().ok(); } let s = std::fs::read_to_string(t.runs.0.with_file_name("status")).ok()?; Some(s.lines().filter(|l| l.contains("ctxt_switches")).filter_map(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok()).sum()) }
-#[cfg(target_os = "macos")] fn still(root: u32, w: &World, _: &HashSet<u32>) -> Option<u32> { extern "C" { fn proc_pidinfo(p: i32, f: i32, a: u64, b: *mut u8, n: i32) -> i32; } let asked = w.asking.load(SeqCst); tree(root).iter().all(|p| { let mut b = [0u8; 96]; let n = unsafe { proc_pidinfo(*p as i32, 4, 0, b.as_mut_ptr(), 96) }; n < 96 || i32::from_ne_bytes(b[88..92].try_into().unwrap()) == 0 }).then_some(asked) }
+/// Every thread that waits: which one it is, and either how long it has worked in all or which wait it is in. Nothing if one is at work.
+#[cfg(target_os = "macos")] fn threads(root: u32, w: &World) -> Option<Vec<(u64, bool, u64)>> {
+    let known: HashMap<u32, u64> = w.waits.iter().enumerate().filter(|(_, w)| w.end.load(SeqCst) != 0).map(|(i, w)| (w.who.load(SeqCst), (i as u64) << 32 | w.nth.load(SeqCst) as u64)).collect(); let mut l = vec![];
+    for p in tree(root) { let mut ids = [0u64; 4096]; let n = unsafe { proc_pidinfo(p as i32, 28, 0, ids.as_mut_ptr() as _, std::mem::size_of_val(&ids) as i32) }; for id in &ids[..n.max(0) as usize / 8] { let wait = known.get(&(*id as u32)); let mut tries = 0; loop {
+        let mut t: proc_threadinfo = unsafe { std::mem::zeroed() }; let k = std::mem::size_of::<proc_threadinfo>() as i32; if unsafe { proc_pidinfo(p as i32, 15, *id, &mut t as *mut _ as _, k) } != k { break; }
+        if matches!(t.pth_run_state, 1 | 4) { tries += 1; if wait.is_none() || tries > 9 { return None; } std::thread::yield_now(); continue; } l.push(match wait { Some(k) => (*id, true, *k), None => (*id, false, t.pth_user_time + t.pth_system_time) }); break; } } } Some(l) }
+#[cfg(target_os = "macos")] fn still(root: u32, w: &World, _: &HashSet<u32>) -> Option<u32> { let a = threads(root, w)?; let asked = w.asking.load(SeqCst); std::thread::sleep(std::time::Duration::from_micros(50)); let b = threads(root, w)?; (a == b).then_some(asked) }
 
 /// Tells when something happens in a directory: which one it is, what the thing in it is called, and whether the directory itself is gone. Without an
 /// answer anything may have happened.

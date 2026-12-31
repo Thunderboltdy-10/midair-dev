@@ -1,0 +1,18 @@
+name: mac
+on:
+  push: { branches: [main], paths: ["rust/**", "test/again/**", ".github/workflows/mac.yml"] }
+  workflow_dispatch:
+concurrency: { group: "${{ github.workflow }}-${{ github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+jobs:
+  mac:
+    strategy: { fail-fast: false, matrix: { os: [macos-latest, macos-15-intel] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: cargo build --release -p midair-run -p midair-outside
+        working-directory: rust
+      - run: node test/again/run.js c rust go node python perl ruby php java swift typescript tcl csharp kotlin cpp lua haskell zig
