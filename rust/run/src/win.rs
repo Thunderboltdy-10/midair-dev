@@ -11,7 +11,7 @@ use std::process::{ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus};
 use std::sync::atomic::Ordering::SeqCst;
 
 type H = *mut c_void;
-include!("../../outside/src/inject.rs"); include!("address.rs"); #[allow(dead_code)] mod long { include!("../../outside/src/length.rs"); } use long::length;
+include!("../../outside/src/inject.rs"); include!("../../outside/src/ticks.rs"); use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed}; include!("address.rs"); #[allow(dead_code)] mod long { include!("../../outside/src/length.rs"); } use long::length;
 #[link(name = "kernel32")] extern "system" {
     fn CreatePipe(r: *mut H, w: *mut H, a: H, n: u32) -> i32; fn SetHandleInformation(h: H, m: u32, f: u32) -> i32; fn InitializeProcThreadAttributeList(l: H, n: u32, f: u32, s: *mut usize) -> i32; fn UpdateProcThreadAttribute(l: H, f: u32, a: usize, v: *const c_void, n: usize, o: H, r: H) -> i32; fn GetExitCodeProcess(p: H, c: *mut u32) -> i32; fn FindFirstFileW(n: *const u16, d: *mut u32) -> H; fn FindClose(h: H) -> i32; fn TerminateProcess(p: H, c: u32) -> i32;
     fn CreateProcessW(n: *const u16, l: *mut u16, a: H, b: H, i: i32, f: u32, e: *const c_void, d: *const u16, s: *const c_void, p: H) -> i32;
@@ -26,13 +26,17 @@ pub const REFUSED: i32 = 10061; pub const DENIED: i32 = 10013; pub const IN_USE:
 pub fn now() -> i64 { let mut t = 0; unsafe { GetSystemTimePreciseAsFileTime(&mut t) }; (t - 116_444_736_000_000_000) * 100 }
 pub fn secret() -> [u8; 32] { let mut b = [0u8; 32]; unsafe { ProcessPrng(b.as_mut_ptr(), 32) }; b }
 /// The piece of memory that midair shares with one life of a program. It is there until nobody in midair looks at it any more.
-pub struct Ground(*const World, [*const c_void; 2]); unsafe impl Send for Ground {} unsafe impl Sync for Ground {}
+pub struct Ground(*const World, [*const c_void; 2]); impl Ground { fn ticks(&self) -> Option<&Ticks> { unsafe { (self.1[1] as *const Ticks).as_ref() } } } unsafe impl Send for Ground {} unsafe impl Sync for Ground {}
 impl std::ops::Deref for Ground { type Target = World; fn deref(&self) -> &World { unsafe { &*self.0 } } }
 impl Drop for Ground { fn drop(&mut self) { unsafe { UnmapViewOfFile(self.0 as _); for b in self.1 { if !b.is_null() { UnmapViewOfFile(b); } } } } }
 pub type Shared = std::sync::Arc<Ground>;
 fn map(p: &Path, n: usize) -> io::Result<*const c_void> { let f = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(p)?; f.set_len(n as u64)?; unsafe { let m = CreateFileMappingW(f.as_raw_handle(), std::ptr::null_mut(), 4, 0, 0, std::ptr::null()); if m.is_null() { return Err(io::Error::last_os_error()); } let p = MapViewOfFile(m, 6, 0, 0, n); let e = io::Error::last_os_error(); CloseHandle(m); if p.is_null() { Err(e) } else { Ok(p) } } }
-pub fn world(dir: &Path, old: Option<&Path>) -> io::Result<Shared> { if let Some(o) = old { let _ = std::fs::hard_link(o.join("asked"), dir.join("before")); } let w = map(&dir.join("world"), std::mem::size_of::<World>())?; Ok(std::sync::Arc::new(Ground(w as _, [map(&dir.join("asked"), std::mem::size_of::<crate::Book>()).unwrap_or(std::ptr::null()), std::ptr::null()]))) }
+pub fn world(dir: &Path, old: Option<&Path>) -> io::Result<Shared> { if let Some(o) = old { let _ = std::fs::hard_link(o.join("asked"), dir.join("before")); } let w = map(&dir.join("world"), std::mem::size_of::<World>())?; Ok(std::sync::Arc::new(Ground(w as _, [map(&dir.join("asked"), std::mem::size_of::<crate::Book>()).unwrap_or(std::ptr::null()), map(&dir.join("ticks"), 1 << 16).inspect(|t| unsafe { (*(*t as *const Ticks)).fill() }).unwrap_or(std::ptr::null())]))) }
 
+/// Has whoever reads the clock past everybody see it as it is for this life.
+pub fn show_clock(w: &Ground) { if let Some(t) = w.ticks() { if t.count.load(SeqCst) != 0 { unsafe { t.show(w.lag.load(SeqCst)); } } } }
+/// From now on the system's clock is this life's, and it reads that one again.
+pub fn own_clock(w: &Ground) { let Some(t) = w.ticks() else { return }; show_clock(w); for (p, at) in t.places.iter().take(t.count.load(SeqCst) as usize) { unsafe { let h = OpenProcess(0x28, 0, p.load(SeqCst)); if h.is_null() { continue; } WriteProcessMemory(h, at.load(SeqCst) as _, &0xfeu8 as *const u8 as _, 1, std::ptr::null_mut()); CloseHandle(h); } } }
 /// Everything that one life started is in one place, so that all of it can be found and ended, also if midair itself is gone all of a sudden.
 static JOBS: std::sync::Mutex<Vec<(u32, usize)>> = std::sync::Mutex::new(vec![]);
 fn job(root: u32) -> Option<H> { JOBS.lock().unwrap().iter().find(|j| j.0 == root).map(|j| j.1 as H) }

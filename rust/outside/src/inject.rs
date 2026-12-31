@@ -2,7 +2,7 @@
 #[link(name = "kernel32")] extern "system" {
     fn VirtualAllocEx(p: H, a: *mut c_void, n: usize, t: u32, g: u32) -> *mut c_void; fn WriteProcessMemory(p: H, a: *mut c_void, b: *const c_void, n: usize, w: *mut usize) -> i32; fn CreateRemoteThread(p: H, s: *mut c_void, n: usize, f: *const c_void, a: *mut c_void, g: u32, i: *mut u32) -> H;
     fn GetExitCodeThread(t: H, c: *mut u32) -> i32; fn GetProcAddress(m: H, n: *const u8) -> *const c_void; fn GetModuleHandleW(n: *const u16) -> H; fn VirtualFreeEx(p: H, a: *mut c_void, n: usize, t: u32) -> i32; fn IsWow64Process2(p: H, a: *mut u16, b: *mut u16) -> i32; fn GetCurrentProcess() -> H;
-    fn WaitForSingleObject(h: H, t: u32) -> u32; fn CloseHandle(h: H) -> i32;
+    fn WaitForSingleObject(h: H, t: u32) -> u32; fn CloseHandle(h: H) -> i32; #[allow(dead_code)] fn OpenProcess(a: u32, i: i32, p: u32) -> H;
 }
 fn wide(s: &std::ffi::OsStr) -> Vec<u16> { std::os::windows::ffi::OsStrExt::encode_wide(s).chain([0]).collect() }
 /// `p` stands still, and nothing in it has run yet. The first thing that runs in it is this.
