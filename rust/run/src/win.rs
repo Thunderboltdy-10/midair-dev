@@ -165,3 +165,6 @@ pub fn nearly(_: u32, _: &World, _: &mut Hands, _: usize) -> bool { false }
 pub fn busy(root: u32, w: &World) -> String { let l = look(root, w).unwrap_or_default(); let k: Vec<String> = l.iter().map(|x| format!("{x:?}")).collect(); format!("{} of its {} threads: {}; {} ask midair", k.len(), l.len(), k.join(", "), w.asking.load(SeqCst)) }
 #[derive(Default)] pub struct Eyes;
 impl Eyes { pub fn open(&mut self, _: &Path) -> bool { false } pub fn news(&mut self) -> Option<Vec<(PathBuf, std::ffi::OsString, bool)>> { Some(vec![]) } pub fn rest(&self, t: std::time::Duration) { std::thread::sleep(t); } }
+/// What a program prints goes through one of these. Nobody can look into one here while somebody else reads from it, so it is not known what is left in it.
+pub trait Pipe {} impl<T> Pipe for T {} pub struct Left; impl Left { pub fn new<T>(_: &T) -> Left { Left } pub fn none(&self) -> bool { true } }
+pub fn hear_pipe<R: io::Read>(p: &mut R, b: &mut [u8]) -> (io::Result<usize>, std::sync::MutexGuard<'static, crate::Hub>) { let r = p.read(b); (r, crate::hub()) }
