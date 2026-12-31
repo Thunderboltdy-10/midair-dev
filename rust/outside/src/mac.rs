@@ -12,7 +12,7 @@ static OWN: [(AtomicU64, AtomicU64); 64] = [const { (AtomicU64::new(0), AtomicU6
 pub unsafe fn ready() { extern "C" { fn _dyld_get_image_name(i: u32) -> P8; } #[allow(deprecated)] { let mut b: mach_timebase_info = std::mem::zeroed(); mach_timebase_info(&mut b); BASE.0.store(b.numer.max(1), SeqCst); BASE.1.store(b.denom.max(1), SeqCst); }
     let mut k = 0; #[allow(deprecated)] for i in 0.._dyld_image_count() { let n = _dyld_get_image_name(i); if n.is_null() || k >= OWN.len() { continue; } let n = std::ffi::CStr::from_ptr(n).to_bytes(); if !n.starts_with(b"/usr/lib/system/") && !n.starts_with(b"/usr/lib/libSystem") { continue; }
         let h = _dyld_get_image_header(i) as *const mach_header_64; let mut c = h.add(1) as *const load_command; for _ in 0..(*h).ncmds { if (*c).cmd == LC_SEGMENT_64 { let s = &*(c as *const segment_command_64); if std::ffi::CStr::from_ptr(s.segname.as_ptr()).to_bytes() == b"__TEXT" { OWN[k].0.store(h as u64, SeqCst); OWN[k].1.store(h as u64 + s.vmsize, SeqCst); k += 1; break; } } c = (c as *const u8).add((*c).cmdsize as usize) as _; } }
-    READY.store(true, SeqCst);
+    let mut k: libc::pthread_key_t = 0; libc::pthread_key_create(&mut k, None); LOOKS.store(k as u64, SeqCst); READY.store(true, SeqCst);
 }
 /// The program's own file is one of those that it was made from.
 pub unsafe fn itself() { let mut b = [0u8; 4100]; let n = libc::proc_pidpath(libc::getpid(), b[1..].as_mut_ptr() as _, 4096); if n > 0 { b[0] = b'r'; note(&mut b, n as usize + 1); } }
@@ -42,11 +42,12 @@ unsafe extern "C" fn kevent64_(q: c_int, c: *const kevent64_s, n: c_int, e: *mut
 unsafe extern "C" fn pselect_(n: c_int, r: *mut fd_set, w: *mut fd_set, e: *mut fd_set, t: *const timespec, s: *const sigset_t) -> c_int { if again().is_some() && !t.is_null() && s.is_null() { let mut v = timeval { tv_sec: (*t).tv_sec, tv_usec: ((*t).tv_nsec / 1000) as _ }; return super::select(n, r, w, e, &mut v); } libc::pselect(n, r, w, e, t, s) }
 
 // ---- Names
-thread_local! { static LOOKS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
+/// A place of each thread's own that needs no memory to be made: whoever gives out memory asks the system for things, and comes by here.
+static LOOKS: AtomicU64 = AtomicU64::new(0);
 /// Whether the system is finding out about a name for this thread. What its library does for that is between the two of them, as on every other system, where its inner
 /// calls do not come by here at all: it asks a service that lives now, waits for it in real time, and tells it numbers that nobody else may have used.
-pub fn looks() -> bool { LOOKS.get() > 0 }
-macro_rules! looks { ($($n:ident $f:ident($($a:ident: $t:ty),*) -> $r:ty;)*) => { extern "C" { $(fn $f($($a: $t),*) -> $r;)* } $(unsafe extern "C" fn $n($($a: $t),*) -> $r { LOOKS.set(LOOKS.get() + 1); let r = $f($($a),*); LOOKS.set(LOOKS.get() - 1); r })* } }
+pub fn looks() -> bool { unsafe { !libc::pthread_getspecific(LOOKS.load(Relaxed) as _).is_null() } }
+macro_rules! looks { ($($n:ident $f:ident($($a:ident: $t:ty),*) -> $r:ty;)*) => { extern "C" { $(fn $f($($a: $t),*) -> $r;)* } $(unsafe extern "C" fn $n($($a: $t),*) -> $r { let k = LOOKS.load(Relaxed) as libc::pthread_key_t; if !READY.load(Relaxed) || looks() { return $f($($a),*); } libc::pthread_setspecific(k, 1 as _); let r = $f($($a),*); libc::pthread_setspecific(k, std::ptr::null()); r })* } }
 looks! {
     addrinfo getaddrinfo(n: P8, s: P8, h: *const c_void, o: *mut c_void) -> c_int; nameinfo getnameinfo(a: *const c_void, n: socklen_t, h: *mut c_char, l: socklen_t, s: *mut c_char, m: socklen_t, f: c_int) -> c_int;
     byname gethostbyname(n: P8) -> *mut c_void; byname2 gethostbyname2(n: P8, f: c_int) -> *mut c_void; byaddr gethostbyaddr(a: *const c_void, n: socklen_t, f: c_int) -> *mut c_void;
