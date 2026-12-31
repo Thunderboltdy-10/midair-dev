@@ -11,7 +11,5 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: cd rust; cargo build --release -p midair-run -p midair-outside
-      - run: node test/again/run.js node node node node node node node node node node typescript typescript java java python ruby php php go rust julia perl kotlin
-        env: { PATIENCE: 15000 }
-      - run: cp -r test/again/more/csharp $env:TEMP/cs; cd $env:TEMP/cs; dotnet --list-sdks; dotnet build -o out
-        if: always()
+      - run: node test/again/run.js c cpp java java kotlin haskell csharp fsharp julia julia groovy scala swift
+        env: { PATIENCE: 20000 }

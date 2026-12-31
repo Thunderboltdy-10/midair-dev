@@ -1,4 +1,12 @@
+#ifdef _WIN32
+#define _CRT_RAND_S
+#include <winsock2.h>
+#define read(s, b, n) recv(s, b, n, 0)
+#define write(s, b, n) send(s, b, n, 0)
+#define close closesocket
+#else
 #include <arpa/inet.h>
+#endif
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,7 +25,12 @@ static void *serve(void *p) {
   close(c); return 0;
 }
 int main(void) {
-  FILE *f = fopen("/dev/urandom", "r"); if (!f || fread(&token, sizeof token, 1, f) != 1) return 1; fclose(f); srand(time(0));
-  int s = socket(AF_INET, SOCK_STREAM, 0), o = 1; setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &o, sizeof o); struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(atoi(getenv("PORT")))}; if (bind(s, (void *)&a, sizeof a) || listen(s, 99)) return perror("listen"), 1;
+#ifdef _WIN32
+  WSADATA w; unsigned r; if (WSAStartup(0x202, &w) || rand_s(&r)) return 1; token = r;
+#else
+  FILE *f = fopen("/dev/urandom", "r"); if (!f || fread(&token, sizeof token, 1, f) != 1) return 1; fclose(f);
+#endif
+  srand(time(0));
+  int s = socket(AF_INET, SOCK_STREAM, 0), o = 1; setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (void *)&o, sizeof o); struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(atoi(getenv("PORT")))}; if (bind(s, (void *)&a, sizeof a) || listen(s, 99)) return perror("listen"), 1;
   for (;;) { pthread_t t; pthread_create(&t, 0, serve, (void *)(long)accept(s, 0, 0)); pthread_detach(t); }
 }
