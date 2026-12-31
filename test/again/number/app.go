@@ -10,7 +10,7 @@ func main() {
 	signal.Notify(c, syscall.SIGHUP)
 	go func() { for range c { hups.Add(1) } }()
 	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/self" { syscall.Kill(os.Getpid(), syscall.SIGHUP); time.Sleep(20 * time.Millisecond) }
+		if r.URL.Path == "/self" { p, _ := os.FindProcess(os.Getpid()); p.Signal(syscall.SIGHUP); time.Sleep(20 * time.Millisecond) }
 		me, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", os.Getpid()))
 		g, _ := syscall.Getpgid(0)
 		json.NewEncoder(w).Encode(map[string]any{"name": name, "hups": hups.Load(), "pid": os.Getpid(), "over": os.Getppid(), "group": g, "me": strings.TrimSpace(strings.ReplaceAll(string(me), "\x00", " "))})
