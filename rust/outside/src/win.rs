@@ -207,7 +207,13 @@ macro_rules! heap_was { ($k:literal, $t:ty) => { std::mem::transmute::<P, $t>(HE
 unsafe extern "system" fn heap_take(h: P, g: u32, n: usize) -> P { let was = heap_was!(0, Take); let t = tid(); if h as usize != WHOLE.load(Relaxed) || n > TOO_BIG { return was(h, g, n); } let first = FIRST_ONE.load(Relaxed); if t == first || t == BRINGER.load(Relaxed) || first == 0 && FIRST_ONE.compare_exchange(0, t, SeqCst, SeqCst).is_ok() { return was(h, g, n); }
     // Those that the system starts by itself share one.
     let k = heap_of(t).map_or(HEAPS - 1, |o| o.1.load(Relaxed) as usize); let o = AT[k].load(Acquire); if o <= 2 { return was(h, g, n); } let p = was(o as P, g & !4, n); if p.is_null() { was(h, g, n) } else { p } }
-unsafe extern "system" fn heap_give(h: P, g: u32, p: P) -> usize { heap_was!(1, Give)(heap_in(h, p), g, p) }
+/// What somebody else gave back than whoever it belongs to: when that happens is a matter of who is faster, and what the owner gets next would depend on it. So
+/// it stays aside until there is much of it. Each piece says where the next one is.
+static ASIDE: [(AtomicPtr<c_void>, AtomicUsize); HEAPS + 1] = [const { (AtomicPtr::new(std::ptr::null_mut()), AtomicUsize::new(0)) }; HEAPS + 1]; const MUCH: usize = 1 << 21;
+unsafe extern "system" fn heap_give(h: P, g: u32, p: P) -> usize { let was = heap_was!(1, Give); let whole = WHOLE.load(Relaxed); let o = heap_in(h, p); if h as usize != whole || p.is_null() { return was(o, g, p); } let k = (p as usize).wrapping_sub(HEAPS_AT) / HEAP; let k = k.min(HEAPS);
+    let t = tid(); let first = FIRST_ONE.load(Relaxed); if t == first || first == 0 || t == BRINGER.load(Relaxed) { if k == HEAPS { return was(o, g, p); } } else if heap_of(t).map_or(HEAPS - 1, |o| o.1.load(Relaxed) as usize) == k { return was(o, g, p); }
+    let n = heap_was!(3, Give)(o, 0, p); if n == usize::MAX || n < 8 || n > TOO_BIG { return was(o, g, p); } let a = &ASIDE[k]; let mut top = a.0.load(Relaxed); loop { *(p as *mut P) = top; match a.0.compare_exchange_weak(top, p, SeqCst, Relaxed) { Ok(_) => break, Err(x) => top = x } }
+    if a.1.fetch_add(n + 16, SeqCst) > MUCH { a.1.store(0, SeqCst); let mut p = a.0.swap(std::ptr::null_mut(), SeqCst); while !p.is_null() { let next = *(p as *mut P); was(o, 0, p); p = next; } } 1 }
 unsafe extern "system" fn heap_size(h: P, g: u32, p: P) -> usize { heap_was!(3, Give)(heap_in(h, p), g, p) }
 unsafe extern "system" fn heap_right(h: P, g: u32, p: P) -> usize { heap_was!(4, Give)(heap_in(h, p), g, p) }
 unsafe extern "system" fn heap_told(h: P, g: u32, p: P, v: P, f: P) -> u8 { heap_was!(5, Tell)(heap_in(h, p), g, p, v, f) }

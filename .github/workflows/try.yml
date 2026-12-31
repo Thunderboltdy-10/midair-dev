@@ -15,3 +15,5 @@ jobs:
           mkdir D:\tell | Out-Null; $env:MIDAIR_TELL = "D:\tell"
           foreach ($i in 1..14) { node test/again/run.js node node node node node node node node node node node node node node | Select-String -NotMatch "12 sales" | Out-String -Width 4000 }
         env: { PATIENCE: 20000, LINES_SHOWN: 100000 }
+      - run: node test/again/run.js
+        env: { PATIENCE: 20000 }
