@@ -4,6 +4,8 @@
 # whoever can use it, and nothing for the others, which run as always.
 set -e; cd "$(dirname "$0")"; cargo build --release -p midair-run -p midair-outside "$@"; cd target/release
 if [ "$(uname -m)" = arm64 ]; then
-  echo 'int midair_door;' | cc -arch arm64e -dynamiclib -x c - -x none -Wl,-weak_library,libmidair_outside.dylib -o libmidair_door.dylib -install_name @rpath/libmidair_door.dylib
-  own=$(otool -D libmidair_outside.dylib | tail -1); install_name_tool -change "$own" @loader_path/libmidair_outside.dylib libmidair_door.dylib; codesign -f -s - libmidair_door.dylib; otool -L libmidair_door.dylib
+  # The door has to name the library, but may not need it, and the linker only takes a name from something of its own kind.
+  rm -rf door; mkdir door; echo 'int midair_name;' | cc -arch arm64e -dynamiclib -x c - -o door/name.dylib -install_name @loader_path/libmidair_outside.dylib
+  echo 'int midair_door;' | cc -arch arm64e -dynamiclib -x c - -x none -Wl,-weak_library,door/name.dylib -o libmidair_door.dylib -install_name @rpath/libmidair_door.dylib
+  rm -rf door; codesign -f -s - libmidair_door.dylib; otool -L libmidair_door.dylib | grep -q libmidair_outside || { echo "the door leads nowhere"; exit 1; }
 fi

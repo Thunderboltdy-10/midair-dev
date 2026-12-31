@@ -1,0 +1,16 @@
+// A program that starts itself again now and then takes an update, and has lived through all of that too. When it is told to end, nothing of it stays.
+import { spawn } from 'node:child_process'; import fs from 'node:fs'; import http from 'node:http'; import net from 'node:net'; import os from 'node:os'; import path from 'node:path';
+const here = import.meta.dirname; const midair = process.env.MIDAIR ?? path.join(here, '../../../rust/target/release/midair'); const wait = (n) => new Promise((r) => setTimeout(r, n));
+const kinds = { python: ['app.py', 'python3'], node: ['app.js', 'node'] };
+const free = () => new Promise((r) => { const s = net.createServer().listen(10000 + Math.random() * 20000 | 0, () => { const { port } = s.address(); s.close(() => r(port)); }); });
+const get = (port, at) => new Promise((r, no) => http.get({ port, host: '127.0.0.1', path: at, agent: false }, (s) => { let b = ''; s.on('data', (d) => b += d); s.on('end', () => r(b)); s.on('error', no); }).on('error', no));
+const up = async (port, ends) => { for (let i = 0; i < 400; i++) { if (ends()) break; try { return await get(port, '/'); } catch { await wait(25); } } throw new Error('it is not there'); };
+let bad = 0; for (const kind of process.argv.length > 2 ? process.argv.slice(2) : Object.keys(kinds)) {
+  const [file, by] = kinds[kind]; const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'itself-')); const port = await free(); const old = fs.readFileSync(path.join(here, file), 'utf8'); fs.writeFileSync(path.join(dir, file), old); let said = '', code; const p = spawn(midair, [by, file], { cwd: dir, env: { ...process.env, PORT: port } }); for (const s of [p.stdout, p.stderr]) s.on('data', (d) => said += d); p.on('exit', (c) => code = c ?? -1);
+  try {
+    const got = [], seen = async (n) => { for (let i = 0; i < n; i++) got.push(await get(port, '/')); }; got.push(await up(port, () => code !== undefined)); for (let k = 0; k < 3; k++) { await seen(2); got.push(await get(port, '/again')); await wait(80); got.push(await up(port, () => code !== undefined)); } await seen(1);
+    fs.writeFileSync(path.join(dir, file + '.new'), old.replace("'ONE'", "'TWO'")); fs.renameSync(path.join(dir, file + '.new'), path.join(dir, file)); for (let k = 0; !/updated in/.test(said); k++) { if (k > 2000 || /did not work/.test(said)) throw new Error('it was not updated: ' + said); await wait(5); } await seen(2); got.push(await get(port, '/again')); await wait(80); got.push(await up(port, () => code !== undefined));
+    const want = 'ONE 0 1,ONE 0 2,ONE 0 3,ONE 0 4,ONE 1 1,ONE 1 2,ONE 1 3,ONE 1 4,ONE 2 1,ONE 2 2,ONE 2 3,ONE 2 4,ONE 3 1,ONE 3 2,TWO 3 3,TWO 3 4,TWO 3 5,TWO 4 1'; if (got.join() !== want) throw new Error(`it said\n  ${got}\n  instead of\n  ${want}`);
+    p.kill('SIGTERM'); for (let i = 0; code === undefined; i++) { if (i > 800) throw new Error('it did not end'); await wait(5); } if (await get(port, '/').then(() => true, () => false)) throw new Error('something of it is still there'); console.log(`${kind}: started itself again 4 times, and an update in between lived through that as well`);
+  } catch (e) { bad++; console.log(`${kind}: ${e.message}`); p.kill('SIGKILL'); } fs.rmSync(dir, { recursive: true, force: true });
+} process.exit(bad ? 1 : 0);
