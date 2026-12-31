@@ -81,4 +81,5 @@ macro_rules! swap { ($($new:path = $old:path $(, $more:literal)*;)*) => { $(cons
     absolute_ = libc::mach_absolute_time; continuous_ = mach_continuous_time; approximate_ = mach_approximate_time; continuous_approximate_ = mach_continuous_approximate_time; nsec_ = clock_gettime_nsec_np; gettime_ = libc::clock_gettime; timeofday_ = libc::gettimeofday; crate::time = libc::time;
     crate::nanosleep = libc::nanosleep, "nanosleep$NOCANCEL"; crate::usleep = libc::usleep, "usleep$NOCANCEL"; crate::sleep = libc::sleep, "sleep$NOCANCEL"; crate::poll = libc::poll, "poll$NOCANCEL"; crate::select = libc::select; pselect_ = libc::pselect;
     crate::pthread_cond_signal = libc::pthread_cond_signal; crate::pthread_cond_broadcast = libc::pthread_cond_broadcast; crate::pthread_cond_timedwait = libc::pthread_cond_timedwait, "pthread_cond_timedwait$NOCANCEL"; relative = libc::pthread_cond_timedwait_relative_np; kevent_ = libc::kevent; kevent64_ = libc::kevent64; wait_until = mach_wait_until;
+    crate::door::action = libc::sigaction; crate::door::signal = libc::signal; crate::door::threadmask = libc::pthread_sigmask; crate::door::mask = libc::sigprocmask;
 } }

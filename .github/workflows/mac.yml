@@ -13,10 +13,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
-      - run: cargo build --release -p midair-run -p midair-outside
+      - run: sh rust/mac.sh
         working-directory: rust
-      - run: brew install -q lua go zig ocaml nim crystal erlang elixir deno guile sbcl php || true
+      - run: brew install -q lua go zig@0.14 ocaml nim crystal erlang elixir deno guile sbcl php tcl-tk node@24 || true
         env: { HOMEBREW_NO_AUTO_UPDATE: 1, HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1 }
-      - run: export DOTNET_ROOT=$(dirname "$(readlink -f "$(command -v dotnet)")"); node test/again/run.js
+      - run: export PATH="$(brew --prefix)/opt/zig@0.14/bin:$(brew --prefix)/opt/tcl-tk/bin:$PATH"; export DOTNET_ROOT=$(dirname "$(readlink -f "$(command -v dotnet)")"); node test/again/run.js
       - if: always()
-        run: cat ~/Library/Logs/DiagnosticReports/*.ips | grep -v usedImages | head -c 60000 || true
+        run: python3 test/again/crashes.py
