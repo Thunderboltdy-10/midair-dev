@@ -327,9 +327,15 @@ listing!(readdir scandir -> dirent); #[cfg(target_os = "linux")] listing!(readdi
 /// need in themselves, are started by midair, so that the system hands it their questions.
 type List = *const *const c_char;
 #[cfg(target_os = "linux")] unsafe fn alone(p: P8) -> bool { if world().is_none() || OWN_WAYS.load(Relaxed) != 0 { return false; } let e = *errno(); let mut b = [0u8; 4200]; let r = canon(HERE, p, &mut b).and_then(|n| ask(&format!("alone {}", std::str::from_utf8(&b[..n]).ok()?))).is_some_and(|a| a == "1"); *errno() = e; r }
-#[cfg(not(target_os = "linux"))] unsafe fn alone(_: P8) -> bool { false }
+#[cfg(target_os = "macos")] unsafe fn alone(p: P8) -> bool { let e = *errno(); let r = led(p).is_some(); *errno() = e; r }
+/// What has to be started instead, if a file is one of the system's own programs, which let nothing in, or is written for one.
+#[cfg(target_os = "macos")] unsafe fn led(p: P8) -> Option<Vec<std::ffi::CString>> { world()?; let mut b = [0u8; 4200]; let n = canon(HERE, p, &mut b)?; let r = ask(&format!("led {}", std::str::from_utf8(&b[..n]).ok()?))?; if r.is_empty() { return None; } let mut l: Vec<_> = r.split('\u{1}').filter_map(|w| std::ffi::CString::new(w).ok()).collect(); if l.len() > 2 { *l.last_mut()? = std::ffi::CStr::from_ptr(p).to_owned(); } Some(l) }
+#[cfg(target_os = "macos")] unsafe fn start<R>(p: P8, a: List, go: impl FnOnce(P8, List) -> R) -> R {
+    if world().is_none() || p.is_null() || a.is_null() { return go(p, a); } let q = place(HERE, p, 'r'); let p = or(p, &q); let e = *errno(); let l = led(p); *errno() = e; let Some(l) = l else { return go(p, a) };
+    let mut i = 0; let mut w: Vec<P8> = vec![]; if l.len() > 2 { w.extend(l[1..].iter().map(|x| x.as_ptr())); i = usize::from(!(*a).is_null()); } while !(*a.add(i)).is_null() { w.push(*a.add(i)); i += 1; } w.push(std::ptr::null()); go(l[0].as_ptr(), w.as_ptr())
+}
 /// The file to start and the words to start it with.
-unsafe fn start<R>(p: P8, a: List, go: impl FnOnce(P8, List) -> R) -> R {
+#[cfg(target_os = "linux")] unsafe fn start<R>(p: P8, a: List, go: impl FnOnce(P8, List) -> R) -> R {
     if world().is_none() || p.is_null() { return go(p, a); } let q = place(HERE, p, 'r'); let p = or(p, &q); let e = *errno(); let own = alone(p); *errno() = e; if !own || a.is_null() { return go(p, a); } let Some(me) = env(c"MIDAIR_LIFE").and_then(|d| { let d = d.to_bytes(); let k = d.iter().rposition(|c| *c == b'/')?; std::ffi::CString::new([&d[..k], b"/midair"].concat()).ok() }) else { return go(p, a) };
     let mut l = vec![c"midair".as_ptr(), c"--raw".as_ptr(), p]; let mut i = 0; while !(*a.add(i)).is_null() { l.push(*a.add(i)); i += 1; } if i == 0 { l.push(p); } l.push(std::ptr::null()); go(me.as_ptr(), l.as_ptr())
 }

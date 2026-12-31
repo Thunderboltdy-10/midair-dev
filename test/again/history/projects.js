@@ -38,9 +38,9 @@ export const projects = {
   },
   /* A chat in Rails, with Redis beside it. It wants Ruby 4. */
   campfire: {
-    from: 'basecamp/once-campfire', only: ['app', 'lib', 'config', 'db', 'bin', 'public', 'vendor', 'script', 'config.ru', 'Rakefile', 'Gemfile', 'Gemfile.lock', '.ruby-version'], needs: ['Gemfile.lock', 'Gemfile', '.ruby-version'], ready: 'BUNDLE_PATH=gems bundle install -j4', parts: ['gems'],
+    from: 'basecamp/once-campfire', only: ['app', 'lib', 'config', 'db', 'bin', 'public', 'vendor', 'script', 'config.ru', 'Rakefile', 'Gemfile', 'Gemfile.lock', '.ruby-version'], needs: ['Gemfile.lock', 'Gemfile', '.ruby-version'], ready: 'BUNDLE_PATH=gems bundle install -j4', parts: ['gems'], drawn: /(?<=(csrf-token" content|authenticity_token" value|[a-z-]+-session-value|nonce)=")[^"]*|(?<=(signed-stream-name|data-direct-upload-url|data-[a-z-]*(sgid|token)[a-z-]*)=")[^"]*/g,
     before: () => 'mkdir -p tmp storage/db log && REDIS_URL=redis://localhost:1 BUNDLE_PATH=gems bin/rails db:prepare',
-    start: (port) => ['sh', '-c', `redis-server --port ${+port + 1} --save "" > /dev/null & BUNDLE_PATH=gems REDIS_URL=redis://localhost:${+port + 1} PORT=${port} WEB_CONCURRENCY=0 JOB_CONCURRENCY=0 exec bin/rails server`],
+    start: (port) => ['sh', '-c', `redis-server --port ${+port + 1} --save "" > /dev/null & BUNDLE_PATH=gems REDIS_URL=redis://localhost:${+port + 1} PORT=${port} WEB_CONCURRENCY=0 JOB_CONCURRENCY=0 SECRET_KEY_BASE=${'5'.repeat(64)} exec bin/rails server`],
     async use(web, n, me) {
       const token = (r) => /name="csrf-token" content="([^"]*)"/.exec(r.text)?.[1] ?? '', form = (o, method = 'POST') => ({ method, headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'text/vnd.turbo-stream.html, text/html', 'x-csrf-token': me.token, 'sec-fetch-site': 'same-origin' }, body: new URLSearchParams(o).toString() });
       if (!me.in) { me.token = token(await web('/first_run')); await web('/first_run', form({ 'user[name]': 'Ann', 'user[email_address]': 'ann@example.org', 'user[password]': 'secret-pass-1' })); me.in = true; } me.token = token(await web('/rooms/1'));

@@ -100,6 +100,7 @@ fn asked(id: u32, pid: u32, line: &str) -> Option<String> { let w: Vec<&str> = l
         ("listen", [p]) => { let p: u16 = p.parse().unwrap_or(0); let front = h.front == id; let mut public = None; if let Some(l) = h.lives.get_mut(&id) { for x in &mut l.ports { if x.private.port() == p { x.open = true; public = Some(x.public); } } } if let Some(p) = public.filter(|_| front) { open(&mut h, p); } me().news.notify_all(); Some("0".into()) }
         #[cfg(target_os = "linux")] ("own", _) => { drop(h); return Some((std::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|p| raw::own(&p)) as u8).to_string()); }
         #[cfg(target_os = "linux")] ("alone", _) => { drop(h); return Some((raw::alone(Path::new(line.splitn(2, ' ').nth(1).unwrap_or(""))) as u8).to_string()); }
+        #[cfg(target_os = "macos")] ("led", _) => { use std::os::unix::ffi::OsStrExt; drop(h); return Some(sys::led(Path::new(line.splitn(2, ' ').nth(1).unwrap_or(""))).unwrap_or_default().iter().map(|w| String::from_utf8_lossy(w.as_bytes())).collect::<Vec<_>>().join("\u{1}")); }
         #[cfg(target_os = "linux")] ("hear", [ino, mask, ..]) => { let p = PathBuf::from(line.splitn(4, ' ').nth(3).unwrap_or("")); Some(ears::watch(&mut h, ino.parse().ok()?, mask.parse().ok()?, p).to_string()) }
         #[cfg(target_os = "linux")] ("polled", [ino]) => { ears::polled(&mut h, ino.parse().ok()?); Some("0".into()) }
         #[cfg(target_os = "linux")] ("told", _) => { ears::all(&mut h, id); Some("0".into()) }
