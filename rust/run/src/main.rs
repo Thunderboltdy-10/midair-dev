@@ -98,7 +98,7 @@ fn answer(s: sys::Voice) { let Some((line, extra)) = sys::hear(&s) else { return
         (w, _) if w.starts_with("real ") => { let f = ears::real(&mut hub(), w[5..].parse().unwrap_or(0)); match f { Some(f) => sys::tell(&s, "1\n", std::os::fd::AsRawFd::as_raw_fd(&f)), None => { let _ = (&s).write_all(b"0\n"); } } return; }
         ("ear", Some(f)) => { let r = ears::open(id, f).is_some(); let _ = (&s).write_all(if r { b"1\n" } else { b"0\n" }); return; } _ => {}
     } #[cfg(not(target_os = "linux"))] let _ = extra;
-    let _ = (&s).write_all(format!("{}\n", asked(id, pid, what).unwrap_or_default()).as_bytes()); }
+    let a = asked(id, pid, what).unwrap_or_default(); loud(|| format!("{id}: {pid} asks: {what}: {a}")); let _ = (&s).write_all(format!("{a}\n").as_bytes()); }
 fn asked(id: u32, pid: u32, line: &str) -> Option<String> { let w: Vec<&str> = line.split_whitespace().collect(); if w.is_empty() { return None; } let mut h = hub();
     match (w[0], &w[1..]) {
         #[cfg(unix)] ("alarm", [first, every]) => { let w = h.lives.get(&id)?.world.clone(); drop(h); let (first, every) = (first.parse().ok()?, every.parse().ok()?); if w.again.load(SeqCst) == 0 && first >= 0 { bells::off(pid); return None; } let (a, b) = if first < 0 { bells::left(pid, &w, &bells::What::Alarm) } else { bells::set(id, pid, &w, bells::What::Alarm, first, every, false) }; Some(format!("{a} {b}")) }
