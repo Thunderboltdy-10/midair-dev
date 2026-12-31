@@ -46,6 +46,7 @@ unsafe fn map(f: &std::path::Path, write: bool, n: usize) -> P { let Ok(h) = ope
 
 std::thread_local! {
     /** Set while midair itself is at work in this thread. */ static IN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /** Set while this thread waits for a time: what the system's library does for that is part of the same wait. */ static WAITS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /** Which thread this is, how many it began itself, and how many times it asked for chance. */ static THREAD: std::cell::Cell<(u64, u64, u64)> = const { std::cell::Cell::new((0, 0, 0)) };
 }
 /// Runs something of midair's own: whatever it asks the system for is not the program's business.
@@ -125,7 +126,7 @@ unsafe fn doze(n: i64) { let t = -(n / 100).max(1); real::NtDelayExecution(0, &t
 unsafe fn wait<R>(w: &World, end: i64, mut turn: impl FnMut(i64) -> Option<R>) -> Option<R> {
     let me = tid(); let first = (me as usize * 7) % SLOTS; let mut slot = None; for i in 0..SLOTS { let s = &w.waits[(first + i) % SLOTS]; if s.who.compare_exchange(0, me, SeqCst, Relaxed).is_ok() { s.nth.fetch_add(1, SeqCst); s.end.store(end, SeqCst); slot = Some(s); break; } }
     static FINE: AtomicU32 = AtomicU32::new(0); if FINE.swap(1, SeqCst) == 0 { let mut o = 0; NtSetTimerResolution(5000, 1, &mut o); }
-    let r = loop { let left = end - now(); if left <= 0 { break turn(0); } let again = w.again.load(Acquire) != 0; if let Some(r) = turn(if again { left.min(300_000) } else { left }) { break Some(r); } };
+    let was = WAITS.replace(true); let r = loop { let left = end - now(); if left <= 0 { break turn(0); } let again = w.again.load(Acquire) != 0; if let Some(r) = turn(if again { left.min(300_000) } else { left }) { break Some(r); } }; WAITS.set(was);
     let t = TICKS.load(Acquire); if !t.is_null() && (*t).count.load(Relaxed) != 0 { (*t).show(w.lag.load(Acquire)); } if let Some(s) = slot { s.end.store(0, SeqCst); s.who.store(0, SeqCst); } r
 }
 /// Its own page with the clock, for whoever reads that one and asks nobody.
@@ -144,7 +145,7 @@ unsafe fn own_page(f: &std::path::Path) { let Ok(h) = open(&f.to_string_lossy(),
 #[cfg(target_arch = "x86_64")] unsafe fn pairs(b: &[u8]) -> impl Iterator<Item = usize> + '_ { use std::arch::x86_64::*; let ends = b.len().saturating_sub(17) / 16; (0..ends).flat_map(move |k| { let p = b.as_ptr().add(k * 16); let m = _mm_movemask_epi8(_mm_and_si128(_mm_cmpeq_epi8(_mm_loadu_si128(p as _), _mm_set1_epi8(0xfeu8 as i8)), _mm_cmpeq_epi8(_mm_loadu_si128(p.add(1) as _), _mm_set1_epi8(0x7f)))) as u32; (0..16).filter(move |i| m >> i & 1 != 0).map(move |i| k * 16 + i) }) }
 #[cfg(not(target_arch = "x86_64"))] unsafe fn page_reads(_: H) {}
 /// Something that waits for a time or until something happens, as the system has it: less than nothing is from now on, more is a time of day.
-unsafe fn until(t: *const i64, f: impl Fn(*const i64) -> St) -> St { if t.is_null() { return f(t); } let d = *t; let Some(w) = again() else { return f(t) }; if d == 0 || d == i64::MIN || ours() { return f(t); } let end = if d < 0 { now().saturating_add(d.saturating_neg().saturating_mul(100)) } else { (d - EPOCH).saturating_mul(100) }; wait(w, end, |k| { let t = -(k / 100); let r = f(&t); (r != TIMEOUT).then_some(r) }).unwrap_or(TIMEOUT) }
+unsafe fn until(t: *const i64, f: impl Fn(*const i64) -> St) -> St { if t.is_null() { return f(t); } let d = *t; let Some(w) = again() else { return f(t) }; if d == 0 || d == i64::MIN || ours() || WAITS.get() { return f(t); } let end = if d < 0 { now().saturating_add(d.saturating_neg().saturating_mul(100)) } else { (d - EPOCH).saturating_mul(100) }; wait(w, end, |k| { let t = -(k / 100); let r = f(&t); (r != TIMEOUT).then_some(r) }).unwrap_or(TIMEOUT) }
 
 /// The program's timers, while its clock jumps: when each goes off next by that clock, how often after that, and how to have the system do it.
 struct Timer { at: usize, end: i64, every: i64, set: Box<dyn Fn(i64) + Send> }
