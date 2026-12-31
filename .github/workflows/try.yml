@@ -4,7 +4,7 @@ concurrency: { group: try, cancel-in-progress: true }
 permissions: { contents: read }
 jobs:
   windows:
-    runs-on: windows-11-arm
+    runs-on: windows-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -12,6 +12,8 @@ jobs:
         with: { node-version: 22 }
       - run: cd rust; cargo build --release -p midair-run -p midair-outside; rustup target add x86_64-pc-windows-msvc; cargo build --release -p midair-run -p midair-outside --target x86_64-pc-windows-msvc; mkdir target/release/x64; cp target/x86_64-pc-windows-msvc/release/midair.exe, target/x86_64-pc-windows-msvc/release/midair_outside.dll target/release/x64/
       - run: |
+          Set-ExecutionPolicy RemoteSigned -Scope CurrentUser -Force; irm get.scoop.sh -OutFile s.ps1; ./s.ps1 -RunAsAdmin | Out-Null; foreach ($p in "erlang", "elixir", "racket") { "$HOME\scoop\shims\scoop install $p"; & "$HOME\scoop\shims\scoop.cmd" install $p | Select-Object -Last 1; "$HOME\scoop\apps\$p\current\bin", "$HOME\scoop\apps\$p\current" | ForEach-Object { if (Test-Path $_) { $_ >> $env:GITHUB_PATH } } }
+      - run: |
           $v = 1
-          cd test/again; node windows/ask.mjs perl shop.pl
-        env: { PATIENCE: 20000, MIDAIR_DOUBT: 1, MIDAIR_HIDDEN: 1, MIDAIR_VERBOSE: 1, MIDAIR_LOUD: 1 }
+          mkdir D:\a\tell | Out-Null; $env:MIDAIR_TELL = "D:\a\tell"; foreach ($t in "erlang", "elixir", "racket") { node test/again/run.js $t; Get-ChildItem D:\a\tell | ForEach-Object { "== $($_.Name)"; Get-Content $_ | Select-Object -First 60 } }
+        env: { PATIENCE: 20000, MIDAIR_VERBOSE: 1, LINES_SHOWN: 1 }
