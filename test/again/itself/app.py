@@ -1,5 +1,5 @@
 # Starts itself again when it is asked to, as servers with a reloader of their own do. What it counted is gone then.
-import os, signal, subprocess, sys, threading
+import os, signal, socket, subprocess, sys, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 if len(sys.argv) == 1:
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0)); times = 0
@@ -12,5 +12,5 @@ class H(BaseHTTPRequestHandler):
         if s.path == '/again': threading.Timer(.05, lambda: os._exit(3)).start()
     def log_message(s, *_): pass
 class Server(ThreadingHTTPServer):
-    def server_bind(s): s.socket.setsockopt(1 if sys.platform != 'darwin' else 0xffff, 2 if sys.platform != 'darwin' else 4, 1); s.socket.bind(s.server_address); s.server_name, s.server_port = s.server_address
+    def server_bind(s): s.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.socket.bind(s.server_address); s.server_name, s.server_port = s.server_address
 Server(('127.0.0.1', int(os.environ['PORT'])), H).serve_forever()

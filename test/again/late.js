@@ -1,14 +1,15 @@
 // Somebody waits for an answer while the program is updated, and it comes at any time: before the new version is there, in the very moment when it
 // takes over, or after it. Everybody has to get exactly one answer to each thing.
 //   node test/again/late.js [language…]
-import { spawn, execSync } from 'node:child_process'; import { mkdtempSync, readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { join } from 'node:path'; import net from 'node:net';
+import { spawn, execSync } from 'node:child_process'; import { copyFileSync, existsSync, utimesSync, mkdtempSync, readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { join } from 'node:path'; import net from 'node:net';
 const here = import.meta.dirname, midair = process.env.MIDAIR ?? join(here, '../../rust/target/release/midair'), wait = (ms) => new Promise((ok) => setTimeout(ok, ms)), langs = process.argv.length > 2 ? process.argv.slice(2) : ['go', 'node', 'python'];
 const shops = { node: ['shop.js', 'node shop.js'], python: ['shop.py', 'python3 shop.py'], go: ['shop.go', './shop', 'go build -o shop.new shop.go'], c: ['shop.c', './shop', 'cc -O1 -pthread shop.c -o shop.new'] };
+const windows = process.platform === 'win32', end = windows ? '.exe' : ''; if (windows) { for (const s of Object.values(shops)) s[1] = s[1].replace('python3', 'python').replace('./shop', 'shop.exe'); shops.c[2] = 'gcc -O1 -pthread shop.c -o shop.new.exe -lws2_32'; }
 const free = () => new Promise((ok) => { const s = net.createServer().listen(10000 + Math.random() * 20000 | 0, () => { const { port } = s.address(); s.close(() => ok(port)); }); });
 let bad = 0; for (const name of langs) {
   const [file, run, build] = shops[name], dir = mkdtempSync(join(tmpdir(), 'late-')), port = await free(), text = readFileSync(join(here, file), 'utf8').replace(/\b400\b|0\.4\b/, (x) => (x === '400' ? '150' : '0.15')); let said = '';
   // The program is built once for each version, so that only the update itself takes time.
-  const kind = (k) => { writeFileSync(join(dir, file), text.replace('ONE', `N${k}`)); if (build) { execSync(build, { cwd: dir, stdio: ['ignore', 'ignore', 'pipe'] }); renameSync(join(dir, 'shop.new'), join(dir, `shop.${k}`)); } }; const put = (k) => { if (build) { execSync(`cp -a shop.${k} shop.new && touch shop.new && mv shop.new shop`, { cwd: dir }); } else kind(k); };
+  const kind = (k) => { writeFileSync(join(dir, file), text.replace('ONE', `N${k}`)); if (build) { execSync(build, { cwd: dir, stdio: ['ignore', 'ignore', 'pipe'] }); renameSync(windows && existsSync(join(dir, 'shop.new.exe')) ? join(dir, 'shop.new.exe') : join(dir, 'shop.new'), join(dir, `shop.${k}`)); } }; const put = (k) => { if (build) { copyFileSync(join(dir, `shop.${k}`), join(dir, 'shop.new')); utimesSync(join(dir, 'shop.new'), new Date(), new Date()); renameSync(join(dir, 'shop.new'), join(dir, 'shop' + end)); } else kind(k); };
   if (build) for (let k = 0; k < 2; k++) kind(k); put(0); const p = spawn(midair, run.split(' '), { cwd: dir, env: { ...process.env, PORT: port }, stdio: ['pipe', 'pipe', 'pipe'] }); for (const s of [p.stdout, p.stderr]) s.on('data', (d) => said += d);
   try {
     for (let i = 0; !(await new Promise((ok) => { const s = net.connect(port, '127.0.0.1', () => { s.destroy(); ok(true); }); s.on('error', () => ok(false)); })); i++) { if (i > 400) throw new Error('it never opened'); await wait(50); }
