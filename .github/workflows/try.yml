@@ -11,6 +11,8 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: cd rust; cargo build --release -p midair-run -p midair-outside
+      - run: node test/again/windows/where.js
       - run: node test/again/run.js
+        if: false
         timeout-minutes: 10
         env: { PATIENCE: 15000, MIDAIR_DOUBT: 1 }

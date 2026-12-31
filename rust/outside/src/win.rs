@@ -145,7 +145,8 @@ fn over(p: u32) -> u32 { match (numbers(), world()) { (Some((t, _)), Some(w)) if
 static BORN: std::sync::Mutex<Vec<(u32, u64)>> = std::sync::Mutex::new(vec![]); static STRAY: AtomicU64 = AtomicU64::new(0);
 unsafe fn me() -> (u64, u64, u64) { let t = THREAD.get(); if t.0 != 0 { return t; } let id = tid(); let born = within(|| { let mut l = BORN.lock().unwrap(); l.iter().position(|x| x.0 == id).map(|i| l.swap_remove(i).1) }); let t = (born.unwrap_or_else(|| mix(5, STRAY.fetch_add(1, SeqCst)) | 1), t.1, t.2); THREAD.set(t); t }
 /// Falls the way it fell the last time. Nobody else can know how, since the seed is a secret of this run.
-unsafe fn chance(p: *mut u8, n: usize) -> bool { let Some(w) = world() else { return false }; if ours() || p.is_null() { return false; } let (me, kids, k) = me(); THREAD.set((me, kids, k + 1)); let who = who(); within(|| books().chance(w, who, me, k + 1, std::slice::from_raw_parts_mut(p, n))); true }
+unsafe fn chance(p: *mut u8, n: usize) -> bool { let Some(w) = world() else { return false }; if ours() || p.is_null() { return false; } let (me, kids, k) = me(); THREAD.set((me, kids, k + 1)); let who = who(); within(|| { let b = std::slice::from_raw_parts_mut(p, n); books().chance(w, who, me, k + 1, b); if doubt() { eprintln!("chance: {n} for {who:x}/{me:x}, the {}th: {:02x?}", k + 1, &b[..n.min(4)]); } }); true }
+fn doubt() -> bool { static D: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *D.get_or_init(|| std::env::var_os("MIDAIR_HIDDEN").is_some()) }
 static WHO: AtomicU64 = AtomicU64::new(0);
 /// Which process of the program this is: what it was started as and which one of those.
 fn who() -> u64 { let w = WHO.load(SeqCst); if w != 0 { return w; } let h = unsafe { within(|| std::env::args_os().fold(7, |h, a| a.as_encoded_bytes().iter().fold(mix(h, 1), |h, b| mix(h, *b as u64)))) }; let w = ask(&format!("who {h}")).and_then(|s| s.parse().ok()).unwrap_or(h).max(1); WHO.store(w, SeqCst); w }
