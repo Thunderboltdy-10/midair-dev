@@ -74,7 +74,7 @@ pub const REFUSED: i32 = ECONNREFUSED; pub const DENIED: i32 = EACCES; pub const
 pub type Voice = std::os::unix::net::UnixStream; pub struct Ear(std::os::unix::net::UnixListener);
 impl Ear { pub fn new(dir: &Path) -> io::Result<Ear> { std::os::unix::net::UnixListener::bind(dir.join("hub")).map(Ear) } pub fn each(self, f: fn(Voice)) { for s in self.0.incoming().flatten() { std::thread::spawn(move || f(s)); } } }
 /// The one way in which a path is written.
-pub fn path(p: PathBuf) -> PathBuf { p }
+pub fn path(p: std::path::PathBuf) -> std::path::PathBuf { p }
 /// A path as the program's processes name it.
 pub fn path_bytes(p: &Path) -> std::borrow::Cow<'_, [u8]> { std::os::unix::ffi::OsStrExt::as_bytes(p.as_os_str()).into() }
 /// Whether everybody may put something into this directory, and nobody may take away what others have put there.
