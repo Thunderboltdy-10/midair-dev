@@ -330,5 +330,6 @@ unsafe fn connect_path(s: c_int, a: *const sockaddr, n: socklen_t, p: &std::ffi:
     Some(match called(s, &format!("u {full}")) { Err(e) => fail(e), Ok(way) => go(way.as_bytes())? })
 }
 
-unsafe extern "C" fn begin() { if world().is_none() { return; } THREAD.set((1, 0, 0)); pthread_atfork(Some(forking), None, Some(forked)); #[cfg(target_os = "linux")] { let mut b = [0u8; 4100]; b[0] = b'r'; let n = readlink(c"/proc/self/exe".as_ptr(), b[1..].as_mut_ptr() as _, 4095); if n > 0 { note(&mut b, n as usize + 1); } } }
+#[cfg(all(target_os = "linux", target_env = "gnu", target_pointer_width = "64"))] include!("bound.rs");
+unsafe extern "C" fn begin() { #[cfg(all(target_os = "linux", target_env = "gnu", target_pointer_width = "64"))] REAL_DLOPEN.store(next(c"dlopen".as_ptr()), SeqCst); if world().is_none() { return; } THREAD.set((1, 0, 0)); pthread_atfork(Some(forking), None, Some(forked)); #[cfg(target_os = "linux")] { let mut b = [0u8; 4100]; b[0] = b'r'; let n = readlink(c"/proc/self/exe".as_ptr(), b[1..].as_mut_ptr() as _, 4095); if n > 0 { note(&mut b, n as usize + 1); } } }
 #[used] #[cfg_attr(target_os = "linux", link_section = ".init_array")] #[cfg_attr(target_os = "macos", link_section = "__DATA,__mod_init_func")] static BEGIN: unsafe extern "C" fn() = begin;
