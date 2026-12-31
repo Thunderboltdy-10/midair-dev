@@ -1,0 +1,19 @@
+name: try
+on: { push: { branches: [main], paths: [".github/workflows/try.yml"] } }
+concurrency: { group: try, cancel-in-progress: true }
+permissions: { contents: read }
+jobs:
+  mac:
+    strategy: { fail-fast: false, matrix: { os: [macos-latest] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: sh rust/mac.sh
+      - run: |
+          v=1; node test/again/number/run.js python > o.txt 2>&1 &
+          for i in $(seq 1 14); do sleep 1.5; for p in $(pgrep -f app.py); do ps -o pid=,etime=,command= -p $p | cut -c1-120; sudo sample $p 1 -mayDie -file s.$i.$p > /dev/null 2>&1; sed -n '/^Call graph/,/^Total number/p' s.$i.$p | cut -c1-190 | head -60; done; done
+          wait; cut -c1-300 o.txt | tail -40
+        env: { MIDAIR_VERBOSE: 1, MIDAIR_LOUD: 1 }

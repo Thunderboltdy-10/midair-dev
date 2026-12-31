@@ -33,6 +33,8 @@ jobs:
         with: { node-version: 22 }
       - run: cargo build --release -p midair-run -p midair-outside
         working-directory: rust
+      # The machine has these languages, but not all that a program in them needs.
+      - run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends libghc-network-dev gobjc
       - run: mkdir /tmp/acts && for i in 1 2 3; do node test/again/run.js && node test/again/calls/run.js && node test/again/files/run.js && node test/again/number/run.js && node test/again/itself/run.js && node test/again/through/run.js && node test/again/late.js && node test/again/doors.js && node test/again/small.js && node test/again/store/run.js || exit 1; done
         env: { MIDAIR_JOURNAL: /tmp/acts }
       - uses: actions/upload-artifact@v4
