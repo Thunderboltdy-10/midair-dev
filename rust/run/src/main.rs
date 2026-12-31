@@ -242,7 +242,8 @@ fn drain(l: &mut Life) { l.links.values_mut().for_each(hear_out); }
 
 /// Lets a life go on until everything in it waits for something from outside, or for a time after `until`. Its clock skips the waiting.
 fn settle(id: u32, until: i64, stop: &dyn Fn() -> bool) -> Result<(), String> {
-    let (world, pid) = { let h = hub(); let Some(l) = h.lives.get(&id) else { return Err("it is gone".into()) }; (l.world, l.pid) }; let (mut late, mut ghost): (Option<Instant>, Option<Instant>) = (None, None); loop {
+    let (world, pid) = { let h = hub(); let Some(l) = h.lives.get(&id) else { return Err("it is gone".into()) }; (l.world, l.pid) }; let (mut late, mut ghost): (Option<Instant>, Option<Instant>) = (None, None); let mut said = Instant::now(); loop {
+        if said.elapsed() > Duration::from_secs(5) { said = Instant::now(); say(&format!("the new version is still catching up. Not at rest: {}", sys::busy(pid, world))); }
         if stop() { return Err(String::new()); } { let h = hub(); if let Some(c) = h.lives.get(&id).and_then(|l| l.ended) { return Err(format!("it ended with {c}")); } }
         if !sys::quiet(pid, world) { if !sys::nobody_asks(pid, world) { ghost = None; } else if ghost.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(1) { world.asking.store(0, SeqCst); } std::thread::sleep(Duration::from_micros(50)); continue; } ghost = None; #[cfg(target_os = "linux")] if ears::all(&mut hub(), id) { continue; }
         let lag = world.lag.load(SeqCst); let now = sys::now() - lag; let waits: Vec<i64> = world.waits.iter().map(|w| w.end.load(SeqCst)).filter(|w| *w != 0).collect();
