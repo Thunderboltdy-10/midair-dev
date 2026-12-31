@@ -1,0 +1,20 @@
+// Somebody waits for an answer while the program is updated, and it comes at any time: before the new version is there, in the very moment when it
+// takes over, or after it. Everybody has to get exactly one answer to each thing.
+//   node test/again/late.js [language…]
+import { spawn, execSync } from 'node:child_process'; import { mkdtempSync, readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { join } from 'node:path'; import net from 'node:net';
+const here = import.meta.dirname, midair = process.env.MIDAIR ?? join(here, '../../rust/target/release/midair'), wait = (ms) => new Promise((ok) => setTimeout(ok, ms)), langs = process.argv.length > 2 ? process.argv.slice(2) : ['go', 'node', 'python'];
+const shops = { node: ['shop.js', 'node shop.js'], python: ['shop.py', 'python3 shop.py'], go: ['shop.go', './shop', 'go build -o shop.new shop.go'], c: ['shop.c', './shop', 'cc -O1 -pthread shop.c -o shop.new'] };
+const free = () => new Promise((ok) => { const s = net.createServer().listen(10000 + Math.random() * 20000 | 0, () => { const { port } = s.address(); s.close(() => ok(port)); }); });
+let bad = 0; for (const name of langs) {
+  const [file, run, build] = shops[name], dir = mkdtempSync(join(tmpdir(), 'late-')), port = await free(), text = readFileSync(join(here, file), 'utf8').replace(/\b400\b|0\.4\b/, (x) => (x === '400' ? '150' : '0.15')); let said = '';
+  // The program is built once for each version, so that only the update itself takes time.
+  const kind = (k) => { writeFileSync(join(dir, file), text.replace('ONE', `N${k}`)); if (build) { execSync(build, { cwd: dir, stdio: ['ignore', 'ignore', 'pipe'] }); renameSync(join(dir, 'shop.new'), join(dir, `shop.${k}`)); } }; const put = (k) => { if (build) { execSync(`cp -a shop.${k} shop.new && touch shop.new && mv shop.new shop`, { cwd: dir }); } else kind(k); };
+  if (build) for (let k = 0; k < 2; k++) kind(k); put(0); const p = spawn(midair, run.split(' '), { cwd: dir, env: { ...process.env, PORT: port }, stdio: ['pipe', 'pipe', 'pipe'] }); for (const s of [p.stdout, p.stderr]) s.on('data', (d) => said += d);
+  try {
+    for (let i = 0; !(await new Promise((ok) => { const s = net.connect(port, '127.0.0.1', () => { s.destroy(); ok(true); }); s.on('error', () => ok(false)); })); i++) { if (i > 400) throw new Error('it never opened'); await wait(50); }
+    let got = '', n = 0; const s = net.connect(port, '127.0.0.1'); s.on('data', (d) => got += d); s.on('error', () => {}); const ask = async (path, meanwhile) => { got = ''; n++; s.write(`GET ${path} HTTP/1.1\r\nhost: shop\r\n\r\n`); await meanwhile?.(); for (let i = 0; !/\r\n\r\n\{[^}]*\}$/.test(got); i++) { if (i > (+process.env.PATIENCE || 3000)) throw new Error('no answer: ' + got); await wait(5); } await wait(3); const l = [...got.matchAll(/\{[^}]*\}/g)].map((m) => JSON.parse(m[0])); if (l.length !== 1 || l[0].n !== n) throw new Error(`thing ${n}: got ${got}`); };
+    // It is aimed at the moment of the last update, a little earlier or later every time.
+    const rounds = 30; let took = 60; for (let k = 1; k <= rounds; k++) { const at = said.length; let from, over; const done = (async () => { while (!from) await wait(1); while (!/updated in|did not work/.test(said.slice(at))) { if (performance.now() - from > 15000) throw new Error('nothing happened'); await wait(1); } over = performance.now() - from; })(); await ask('/'); await ask('/slow', async () => { await wait(Math.max(0, 150 - took + (k % 10 - 5) * 1.5)); from = performance.now(); put(k % 2); }); await ask('/'); await done; if (/did not work/.test(said.slice(at))) throw new Error(said.slice(at)); took = over; await ask('/'); }
+    console.log(`${name}: ${n} things asked during ${rounds} updates, and one answer to each`);
+  } catch (e) { bad = 1; console.log(`${name}: ${e.message}\n${said.trim().split('\n').slice(-6).join('\n')}`); } finally { p.kill(); await new Promise((ok) => p.exitCode !== null || p.signalCode ? ok() : p.on('exit', ok)); rmSync(dir, { recursive: true, force: true }); }
+} process.exit(bad);
