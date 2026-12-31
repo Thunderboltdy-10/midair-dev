@@ -11,6 +11,6 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: cd rust; cargo build --release -p midair-run -p midair-outside
-      - run: node test/again/run.js c c c c c c c c c c c c c c c c
+      - run: node test/again/run.js c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c cpp cpp cpp cpp python ruby php go go node julia julia
         if: always()
         env: { PATIENCE: 20000 }

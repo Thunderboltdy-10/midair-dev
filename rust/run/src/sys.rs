@@ -143,7 +143,7 @@ pub fn signal_to(root: u32, s: i32) { unsafe { kill(-(root as i32), s); } }
 /// moment between the two looks, and that is the same moment for all of them. Whoever waits for a time looks at the clock now and then, which
 /// is no work: it says which wait it is in, and it is the same one as long as nothing came. Whoever waits for midair does not wait for the world.
 /// These matter elsewhere: here nobody is kept from writing, and what is sent has arrived.
-pub fn mapped(_: &str, _: &Path) {} pub fn loose(_: &Path) -> Option<PathBuf> { None } pub fn underway(_: &TcpStream) -> bool { false }
+pub fn mapped(_: &str, _: &Path) {} pub fn loose(_: &Path) -> Option<PathBuf> { None } pub fn underway(_: &TcpStream) -> bool { false } pub fn hand(s: &TcpStream, b: &[u8]) -> bool { io::Write::write_all(&mut &*s, b).is_ok() }
 pub fn quiet(root: u32, w: &World) -> bool { rest(root, w) == Some(0) }
 /// And this says how many still wait for midair, if everything waits: somebody who was ended in the middle of a question waits for no answer, but still counts.
 pub fn rest(root: u32, w: &World) -> Option<u32> { still(root, w, &HashSet::new()) }
