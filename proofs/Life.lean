@@ -829,4 +829,50 @@ theorem one_voice {t s c x} (h : check t = some s) (hx : s.outs[c]? = some x) (n
 #print axioms all_of_it
 #print axioms one_voice
 
+/-! ## Reading what midair wrote down
+
+One act after the other: a byte that says which one, numbers with four bytes each, and texts with their length before them. -/
+
+abbrev Read := StateT Nat (ReaderT ByteArray Option)
+def byte : Read UInt8 := do let b ← read; let i ← get; if h : i < b.size then set (i + 1); return b[i] else failure
+def num : Read Nat := do let a ← byte; let b ← byte; let c ← byte; let d ← byte; return a.toNat + b.toNat * 256 + c.toNat * 65536 + d.toNat * 16777216
+def text : Read Bytes := do let n ← num; let b ← read; let i ← get; if i + n ≤ b.size then set (i + n); return (b.extract i (i + n)).data else failure
+def message : Read (Msg × List Piece) := do
+  let m ← match ← byte with | 0 => Msg.opened <$> num | 1 => Msg.data <$> text | 2 => pure .hung | _ => failure
+  let n ← num; let mut how := #[]
+  for _ in [0:n] do how := how.push (← match ← byte with | 0 => Piece.same <$> text | 1 => Piece.name <$> text <*> text | 2 => Piece.size <$> text <*> text | _ => failure)
+  return (m, how.toList)
+def act : Read Act := do match ← byte with
+  | 0 => let c ← num; let (m, how) ← message; return .came c m how
+  | 1 => return .begin
+  | 2 => let l ← num; let c ← num; let (m, how) ← message; return .give l c m how
+  | 3 => return .said (← num) (← num) (← text)
+  | 4 => return .told (← num) (← text)
+  | 5 => return .turn (← num)
+  | _ => failure
+/-- All acts, in order. Nothing may be left over. -/
+def acts (b : ByteArray) : Option (List Act) := Id.run do
+  let mut i := 0; let mut all := #[]
+  for _ in [0:b.size] do
+    if i ≥ b.size then break
+    match (act.run i).run b with | some (a, j) => all := all.push a; i := j | none => return none
+  return some all.toList
+
+def Act.say : Act → String
+  | .came c _ _ => s!"something came in on connection {c}" | .begin => "a life began" | .give l c _ _ => s!"life {l} got something on connection {c}"
+  | .said l c b => s!"life {l} said {b.size} bytes on connection {c}" | .told c b => s!"connection {c} was told {b.size} bytes" | .turn l => s!"life {l} took over"
+/-- Which act was the first that may not be. -/
+def wrong (t : List Act) : String := Id.run do
+  let mut s := first; let mut k := 0; for a in t do
+    match step s a with | some s' => s := s'; k := k + 1 | none => return s!"no, at act {k}: {a.say}, and it was not the time for that"
+  return "no"
+
 end Midair.Life
+open Midair.Life in
+def main (args : List String) : IO UInt32 := do
+  let mut bad : UInt32 := 0; for a in args do
+    let t ← match acts (← IO.FS.readBinFile a) with | some t => pure t | none => IO.println s!"{a}: no, it cannot be read"; bad := 1; continue
+    match check t with
+    | none => IO.println s!"{a}: {wrong t}"; bad := 1
+    | some s => let n := (t.filter fun | .turn _ => true | _ => false).length; let m := s.mixed.eraseDups; IO.println s!"{a}: yes. {(arrived t).length} things came in on {s.outs.size} connections, {n} updates, {if m.isEmpty then "every answer from one version" else s!"answers from more than one version on {m}"}"
+  return bad

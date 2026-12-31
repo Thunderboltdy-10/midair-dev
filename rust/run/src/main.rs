@@ -6,9 +6,10 @@
 //! the old one, between one moment and the next, and whoever is connected stays connected. Nothing in here knows any language.
 #[cfg(target_os = "linux")] mod raw;
 #[cfg(target_os = "linux")] mod ears;
+mod journal;
 mod names;
 mod sys;
-use names::{Names, Turn};
+use names::{Names, Piece, Turn};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
@@ -32,7 +33,16 @@ struct Life { id: u32, dir: PathBuf, world: sys::Shared, pid: u32, stdin: Option
 struct Link { to: Arc<TcpStream>, since: Vec<u8>, over: bool, /** How many things came in from there. */ nth: u32, /** For a call to the outside: what became of it so far. */ call: Option<Replay> }
 /// A connection as the one at the other end has it: what was handed over since something last came from there, what is on its way, and whether
 /// somebody is bringing it now.
-struct Conn { to: Arc<TcpStream>, told: Vec<u8>, nth: u32, out: Vec<u8>, busy: bool, ends: bool, over: bool, /** If only one life has it so far, which is still out of sight. */ only: Option<u32> }
+struct Conn { to: Arc<TcpStream>, told: Told, nth: u32, out: Vec<u8>, busy: bool, ends: bool, over: bool, /** If only one life has it so far, which is still out of sight. */ only: Option<u32> }
+
+/// What somebody was told since something last came from there: the beginning of it, and of a long answer how much more it was, and its sum.
+#[derive(Default)] struct Told { head: Vec<u8>, more: usize, sum: u128 }
+impl Told {
+    fn sum(from: u128, b: &[u8]) -> u128 { b.iter().fold(from, |s, c| (s ^ *c as u128).wrapping_mul(0x1000000000000000000013b)) }
+    fn add(&mut self, b: &[u8]) { let (a, b) = b.split_at(b.len().min(LONG - self.head.len())); self.head.extend_from_slice(a); self.more += b.len(); self.sum = Told::sum(self.sum, b); }
+    /// What comes after that in an answer that begins the same.
+    fn rest<'a>(&self, b: &'a [u8]) -> Option<&'a [u8]> { let (a, b) = b.strip_prefix(&self.head[..])?.split_at_checked(self.more)?; (Told::sum(0, a) == self.sum).then_some(b) }
+}
 
 /// A call that the program made to the outside: where to, what came of it, and all that was said, in order.
 #[derive(Default)] struct Call { to: String, failed: i32, said: Vec<Said> }
@@ -58,7 +68,7 @@ fn say(s: &str) { eprintln!("\x1b[2mmidair: {s}\x1b[0m"); }
 fn begin(hidden: bool) -> std::io::Result<u32> {
     static N: AtomicU32 = AtomicU32::new(1); let m = me(); let id = N.fetch_add(1, SeqCst); let dir = m.dir.join(format!("{id:08}")); std::fs::create_dir(&dir)?; let world = sys::world(&dir)?; world.seed.put(m.seed); if hidden { world.lag.store(sys::now() - m.began, SeqCst); world.again.store(1, SeqCst); for p in hub().before.keys() { world.mark(path_bytes(p)); } }
     let mut c = Command::new(&m.args[0]); c.args(&m.args[1..]).env("MIDAIR_LIFE", &dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()); let mut h = hub(); let mut child = sys::begin(&mut c, &m.outside)?; sys::guarded(child.id(), true);
-    let (o, e, i) = (child.stdout.take().unwrap(), child.stderr.take().unwrap(), child.stdin.take().unwrap()); if !hidden { h.front = id; } h.lives.insert(id, Life { id, dir, world, pid: child.id(), stdin: Some(Arc::new(i)), ended: None, ports: vec![], whos: HashMap::new(), apart: HashMap::new(), auto: 0, links: HashMap::new(), calls: HashMap::new(), at: 0, met: !hidden, said: vec![], names: Names::default(), turn: Turn::new(), gave: HashMap::new() }); drop(h);
+    let (o, e, i) = (child.stdout.take().unwrap(), child.stderr.take().unwrap(), child.stdin.take().unwrap()); if !hidden { h.front = id; } journal::begin(id); h.lives.insert(id, Life { id, dir, world, pid: child.id(), stdin: Some(Arc::new(i)), ended: None, ports: vec![], whos: HashMap::new(), apart: HashMap::new(), auto: 0, links: HashMap::new(), calls: HashMap::new(), at: 0, met: !hidden, said: vec![], names: Names::default(), turn: Turn::new(), gave: HashMap::new() }); drop(h);
     let a = std::thread::spawn(move || hear(id, o, false)); let b = std::thread::spawn(move || hear(id, e, true)); std::thread::spawn(move || watch_over(id, child, a, b)); Ok(id)
 }
 /// What a life prints. Only the one in front is heard; of the other ones, the last of it is kept in case something goes wrong.
@@ -165,7 +175,7 @@ fn call(id: u32, to: String, wait: bool) -> String {
     if let Some((conn, _)) = was { drop(h); std::thread::spawn(move || if let Ok(s) = sys::come(door) { linked(id, conn, s, Some(Replay { at: 0, other: false, cut: false, now: vec![] })); }); return format!("0 {way}"); }
     h.next += 1; let conn = h.next; h.calls.insert(conn, Call { to: to.clone(), ..Default::default() }); drop(h);
     let (tell, told) = std::sync::mpsc::channel(); std::thread::spawn(move || { let r = sys::reach(&to); let e = r.as_ref().err().map(|e| e.raw_os_error().unwrap_or(libc::ECONNREFUSED)); let mut h = hub(); if let Some(e) = e { if let Some(c) = h.calls.get_mut(&conn) { c.failed = e; } }
-        if let Ok(s) = &r { h.conns.insert(conn, Conn { to: s.clone(), told: vec![], nth: 0, out: vec![], busy: false, ends: false, over: false, only: (!front).then_some(id) }); } drop(h); let early = tell.send(e).is_ok(); if early && e.is_some() { return; }
+        if let Ok(s) = &r { h.conns.insert(conn, Conn { to: s.clone(), told: Told::default(), nth: 0, out: vec![], busy: false, ends: false, over: false, only: (!front).then_some(id) }); } drop(h); let early = tell.send(e).is_ok(); if early && e.is_some() { return; }
         let Ok(a) = sys::come(door) else { return }; match r { Ok(s) => { linked(id, conn, a, None); come_in(conn, s); } Err(_) => sys::reset(&a) } });
     match if wait { told.recv().ok() } else { told.recv_timeout(Duration::from_millis(50)).ok() } { Some(Some(e)) => e.to_string(), _ => format!("0 {way}") }
 }
@@ -176,7 +186,7 @@ fn alike(a: &[u8], b: &[u8]) -> bool { let n = a.len().min(b.len()); let from = 
 /// will, if it is only a matter of time.
 fn hear_calls(h: &mut Hub, id: u32, clock: i64) -> Result<(), Option<i64>> {
     let Hub { lives, calls, .. } = h; let Some(l) = lives.get_mut(&id) else { return Err(None) }; let (mut any, mut next, at) = (false, None::<i64>, l.at);
-    for (c, k) in &mut l.links { if k.call.is_none() { continue; } hear_out(k); let (Some(r), Some(old)) = (&mut k.call, calls.get(c)) else { continue }; loop { match old.said.get(r.at) {
+    for (c, k) in &mut l.links { if k.call.is_none() { continue; } hear_out(id, *c, k); let (Some(r), Some(old)) = (&mut k.call, calls.get(c)) else { continue }; loop { match old.said.get(r.at) {
         _ if r.cut => break,
         Some(Said::In(b, i, t)) => { if *i > at { break; } if *t > clock { next = Some(next.map_or(*t, |n| n.min(*t))); break; } if (&*k.to).write_all(b).is_err() { r.cut = true; } r.now.push(Said::In(b.clone(), *i, *t)); r.at += 1; any = true; }
         Some(Said::End(i, t)) => { if *i > at { break; } if *t > clock { next = Some(next.map_or(*t, |n| n.min(*t))); break; } let _ = k.to.shutdown(Shutdown::Write); r.now.push(Said::End(*i, *t)); r.at += 1; any = true; }
@@ -197,30 +207,32 @@ fn bind(h: &mut Hub, id: u32, mut p: Peer, private: u16, only: bool, both: bool)
     let l = h.lives.get_mut(&id).unwrap(); l.ports.push(Port { public: p.port, private: near, open: false }); if let Some(i) = l.world.ports.iter().position(|x| { let v = x.load(SeqCst); v == 0 || !l.ports.iter().any(|q| q.private.port() as u64 == v >> 16) }) { l.world.homes[i].put(p); l.world.ports[i].store((private as u64) << 16 | p.port as u64, SeqCst); } 0
 }
 /// Begins to let people in at a port.
-fn open(h: &mut Hub, port: u16) { let Some((l, on)) = h.doors.get(&port) else { return }; if on.swap(1, SeqCst) != 0 { return; } let Ok(l) = l.try_clone() else { return }; std::thread::spawn(move || while let Ok((s, a)) = l.accept() { let _ = s.set_nodelay(true); let s = Arc::new(s); let mut h = hub(); h.next += 1; let conn = h.next; h.conns.insert(conn, Conn { to: s.clone(), told: vec![], nth: 0, out: vec![], busy: false, ends: false, over: false, only: None }); note(&mut h, What::Open { conn, port, from: sys::peer(&a) }); let front = h.front; drop(h); give(front, &What::Open { conn, port, from: sys::peer(&a) }); std::thread::spawn(move || come_in(conn, s)); }); }
+fn open(h: &mut Hub, port: u16) { let Some((l, on)) = h.doors.get(&port) else { return }; if on.swap(1, SeqCst) != 0 { return; } let Ok(l) = l.try_clone() else { return }; std::thread::spawn(move || while let Ok((s, a)) = l.accept() { let _ = s.set_nodelay(true); let s = Arc::new(s); let mut h = hub(); h.next += 1; let conn = h.next; h.conns.insert(conn, Conn { to: s.clone(), told: Told::default(), nth: 0, out: vec![], busy: false, ends: false, over: false, only: None }); let what = What::Open { conn, port, from: sys::peer(&a) }; let front = h.front; journal::came(&what, &[]); note(&mut h, what.clone()); journal::give(front, &what, &[]); drop(h); give(front, &what, None); std::thread::spawn(move || come_in(conn, s)); }); }
 
 fn note(h: &mut Hub, what: What) { if !matches!(what, What::Done) && !h.log.iter().any(|e| !matches!(e.what, What::Done)) { if let Some(l) = h.lives.get(&h.front) { let l = sys::tree(l.pid); h.before.retain(|_, b| { let here = l.contains(&b.by); b.old |= !here; here || b.dir && b.kept.is_none() }); } } if let What::Data { bytes, .. } | What::Typed { bytes } = &what { h.size += bytes.len(); } let (heard, until) = (std::mem::take(&mut h.heard), h.until); read_names(h, &heard); if let What::Data { conn, bytes } = &what { h.names.came(bytes, &mut h.given); if let Some(c) = h.conns.get_mut(conn) { c.nth += 1; } } h.log.push(Event { at: sys::now(), what, heard, until }); me().news.notify_all(); }
 /// Reads the names in what the one in front said since the last event.
-fn read_names(h: &mut Hub, heard: &[u64]) { let Hub { conns, names, given, turn, .. } = h; for c in heard { if let Some(k) = conns.get(c) { names.read(*c, k.nth, &k.told, given, |w| { /* Now it is a name of its own again. */ if !turn.is_empty() { turn.remove(w); } }); } } }
+fn read_names(h: &mut Hub, heard: &[u64]) { let Hub { conns, names, given, turn, .. } = h; for c in heard { if let Some(k) = conns.get(c) { names.read(*c, k.nth, &k.told.head, given, |w| { /* Now it is a name of its own again. */ if !turn.is_empty() { turn.remove(w); } }); } } }
 /// The same for a life that is out of sight, and how it calls what the old one had named.
 fn turn_names(h: &mut Hub, id: u32, heard: &[u64]) { let Hub { lives, names, given, .. } = h; let Some(l) = lives.get_mut(&id) else { return }; for c in heard { if let Some(k) = l.links.get(c) { l.names.read(*c, k.nth, &k.since[..k.since.len().min(LONG)], given, |_| {}); names.turn(&l.names, *c, k.nth, &mut l.turn); } } }
 /// Everything that somebody sends goes into the log first, and then to the life in front.
-fn come_in(conn: u64, s: Arc<TcpStream>) { let mut b = vec![0u8; 1 << 16]; let mut held = vec![]; loop {
-    let n = (&*s).read(&mut b).unwrap_or(0); held.extend_from_slice(&b[..n]); if !held.is_empty() {
-        let mut bytes: Arc<[u8]> = held[..].into(); { let h = hub(); if !h.turn.is_empty() && !h.calls.contains_key(&conn) {
-            // A request says how long it is before it says what it is. To change a name in it, all of it has to be there.
-            if n > 0 && held.len() < LONG && names::missing(&held) > 0 && !held.windows(12).any(|w| w.eq_ignore_ascii_case(b"100-continue")) { continue; } if let Some(t) = names::turned(&bytes, &h.turn, &|_| vec![], true) { bytes = t; } } }
-        held.clear(); came_in(conn, What::Data { conn, bytes });
-    } if n == 0 { came_in(conn, What::End { conn }); return; } } }
-fn came_in(conn: u64, what: What) {
-    let mut h = hub(); let only = h.conns.get(&conn).and_then(|c| c.only); let i = only.and_then(|l| h.lives.get(&l)).map_or(h.log.len(), |l| l.at); if let Some(c) = h.calls.get_mut(&conn) { let n = if let What::Data { bytes, .. } = &what { c.said.push(Said::In(bytes.clone(), i, sys::now())); bytes.len() } else { c.said.push(Said::End(i, sys::now())); 0 }; h.size += n; } else { note(&mut h, what.clone()); }
-    if let Some(c) = h.conns.get_mut(&conn) { c.told = vec![]; if matches!(what, What::End { .. }) { c.over = true; } } let to = only.unwrap_or(h.front); drop(h); give(to, &what);
+fn come_in(conn: u64, s: Arc<TcpStream>) { let mut b = vec![0u8; 1 << 16]; let mut held = vec![]; loop { let n = (&*s).read(&mut b).unwrap_or(0); held.extend_from_slice(&b[..n]); if !held.is_empty() { if !came_in(conn, What::Data { conn, bytes: held[..].into() }, n > 0) { continue; } held.clear(); } if n == 0 { came_in(conn, What::End { conn }, false); return; } } }
+/// Takes something in, unless more of it has to be there first.
+fn came_in(conn: u64, mut what: What, more: bool) -> bool {
+    let mut h = hub(); if h.calls.contains_key(&conn) { let only = h.conns.get(&conn).and_then(|c| c.only); let i = only.and_then(|l| h.lives.get(&l)).map_or(h.log.len(), |l| l.at); let c = h.calls.get_mut(&conn).unwrap(); let n = if let What::Data { bytes, .. } = &what { c.said.push(Said::In(bytes.clone(), i, sys::now())); bytes.len() } else { c.said.push(Said::End(i, sys::now())); 0 }; h.size += n; if let Some(c) = h.conns.get_mut(&conn) { c.told = Told::default(); c.over |= matches!(what, What::End { .. }); } let to = only.unwrap_or(h.front); drop(h); give(to, &what, None); return true; }
+    let mut as_is = None; if let What::Data { bytes, .. } = &mut what { if !h.turn.is_empty() {
+        // A request says how long it is before it says what it is. To change a name in it, all of it has to be there.
+        if more && bytes.len() < LONG && names::missing(bytes) > 0 && !bytes.windows(12).any(|w| w.eq_ignore_ascii_case(b"100-continue")) { return false; } if let Some((t, how)) = names::turned(bytes, &h.turn, &|_| vec![], true) { as_is = Some((What::Data { conn, bytes: std::mem::replace(bytes, t) }, how)); } } }
+    // What the one in front has said by now belongs to what came before.
+    hear_front(&mut h, conn); match &as_is { Some((w, how)) => journal::came(w, how), None => journal::came(&what, &[]) } note(&mut h, what.clone()); let front = h.front; journal::give(front, &what, &[]);
+    if let Some(c) = h.conns.get_mut(&conn) { if matches!(what, What::End { .. }) { c.over = true; } else { c.told = Told::default(); } } drop(h); give(front, &what, None); true
 }
-/// Gives one life something that came from outside.
-fn give(id: u32, what: &What) -> bool {
-    let mut h = hub(); let Some(l) = h.lives.get_mut(&id) else { return false }; match what {
+/// Everything that the one in front has said to somebody until this moment goes on its way.
+fn hear_front(h: &mut Hub, conn: u64) { let id = h.front; let Some(k) = h.lives.get_mut(&id).and_then(|l| l.links.get_mut(&conn)) else { return }; hear_out(id, conn, k); let b = std::mem::take(&mut k.since); if b.is_empty() { return; } if let Some(c) = h.conns.get_mut(&conn) { c.told.add(&b); c.out.extend_from_slice(&b); } if !h.heard.contains(&conn) { h.heard.push(conn); } h.until = sys::now(); bring(h, conn); }
+/// Gives one life something that came from outside. One that is out of sight may use other names in it: then `how` says what it was and what is changed.
+fn give(id: u32, what: &What, how: Option<(&What, &[Piece])>) -> bool {
+    let mut h = hub(); let note = |h: &mut Hub| if let Some((w, how)) = how { if let (What::Data { conn, .. }, Some(l)) = (w, h.lives.get_mut(&id)) { if let Some(k) = l.links.get_mut(conn) { /* What it said to what came before is no answer to this. */ hear_out(id, *conn, k); } } journal::give(id, w, how); }; note(&mut h); let Some(l) = h.lives.get_mut(&id) else { return false }; match what {
         What::Open { conn, port, from } => { let conn = *conn; let Some(p) = l.ports.iter().filter(|p| p.public == *port && p.open).nth(conn as usize % l.ports.iter().filter(|p| p.public == *port && p.open).count().max(1)).cloned() else { return false }; let (w, from) = (l.world.clone(), *from); let s = match sys::dial(&p.private, |me| w.peers[me as usize].put(from)) { Ok(s) => Arc::new(s), Err(_) => { if h.front == id { hang_up(&mut h, conn); } return false } }; l.links.insert(conn, Link { to: s.clone(), since: vec![], over: false, nth: 0, call: None }); drop(h); std::thread::spawn(move || go_out(id, conn, s)); true }
-        What::Data { conn, bytes } => { let front = h.front == id || h.conns.get(conn).is_some_and(|c| c.only == Some(id)); let Some(l) = h.lives.get_mut(&id) else { return false }; let Some(k) = l.links.get_mut(conn) else { return false }; if !front { /* What it said to what came before is no answer to this. */ hear_out(k); } k.since.clear(); k.nth += 1; let to = k.to.clone(); drop(h); (&*to).write_all(bytes).is_ok() }
+        What::Data { conn, bytes } => { let Some(k) = l.links.get_mut(conn) else { return false }; k.since.clear(); k.nth += 1; let to = k.to.clone(); drop(h); (&*to).write_all(bytes).is_ok() }
         What::End { conn } => { let Some(k) = l.links.get(conn) else { return false }; let _ = k.to.shutdown(Shutdown::Write); true }
         What::Typed { bytes } => { let Some(i) = l.stdin.clone() else { return false }; drop(h); (&*i).write_all(bytes).is_ok() }
         What::Done => { l.stdin = None; true }
@@ -228,17 +240,17 @@ fn give(id: u32, what: &What) -> bool {
 }
 fn hang_up(h: &mut Hub, conn: u64) { if let Some(c) = h.conns.get_mut(&conn) { c.ends = true; } bring(h, conn); }
 /// Sends what is on its way to somebody, one after the other, without anybody else having to wait for it.
-fn bring(h: &mut Hub, conn: u64) { let Some(c) = h.conns.get_mut(&conn) else { return }; if c.busy { return; } if c.out.is_empty() { if c.ends { let _ = c.to.shutdown(Shutdown::Write); if c.over { h.conns.remove(&conn); } } return; } c.busy = true; std::thread::spawn(move || { let mut h = hub(); loop { let Some(c) = h.conns.get_mut(&conn) else { return }; let b = std::mem::take(&mut c.out); if b.is_empty() { c.busy = false; bring(&mut h, conn); return; } let to = c.to.clone(); drop(h); let _ = (&*to).write_all(&b); h = hub(); } }); }
+fn bring(h: &mut Hub, conn: u64) { let Some(c) = h.conns.get_mut(&conn) else { return }; if c.busy { return; } if c.out.is_empty() { if c.ends { let _ = c.to.shutdown(Shutdown::Write); if c.over { h.conns.remove(&conn); } } return; } c.busy = true; std::thread::spawn(move || { let mut h = hub(); loop { let Some(c) = h.conns.get_mut(&conn) else { return }; let b = std::mem::take(&mut c.out); if b.is_empty() { c.busy = false; bring(&mut h, conn); return; } let to = c.to.clone(); journal::told(conn, &b); drop(h); let _ = (&*to).write_all(&b); h = hub(); } }); }
 /// What a life says to somebody. Only the one in front is heard. Whatever it says is taken from it while nothing else happens, so that at any
 /// moment it is known who said what.
 fn go_out(id: u32, conn: u64, s: Arc<TcpStream>) { let mut b = vec![0u8; 1 << 16]; loop {
     sys::wait_for(&s); let mut h = hub(); let front = h.front == id || h.conns.get(&conn).is_some_and(|c| c.only == Some(id)); if front && h.conns.get(&conn).is_some_and(|c| c.busy || !c.out.is_empty()) { drop(h); std::thread::sleep(Duration::from_micros(200)); continue; }
-    let Some(k) = h.lives.get_mut(&id).and_then(|l| l.links.get_mut(&conn)) else { return }; let Some(n) = sys::take(&s, &mut b) else { continue }; if n == 0 { k.over = true; if front { hang_up(&mut h, conn); } return; } if !front { k.since.extend_from_slice(&b[..n]); continue; }
-    let Some(c) = h.conns.get_mut(&conn) else { continue }; if c.told.len() < LONG { c.told.extend_from_slice(&b[..n]); } c.busy = true; let to = c.to.clone(); if let Some(c) = h.calls.get_mut(&conn) { said(&mut c.said, &b[..n]); } else { if !h.heard.contains(&conn) { h.heard.push(conn); } h.until = sys::now(); } drop(h); let _ = (&*to).write_all(&b[..n]); let mut h = hub(); if let Some(c) = h.conns.get_mut(&conn) { c.busy = false; } bring(&mut h, conn); } }
+    let Some(k) = h.lives.get_mut(&id).and_then(|l| l.links.get_mut(&conn)) else { return }; let Some(n) = sys::take(&s, &mut b) else { continue }; if n == 0 { k.over = true; if front { hang_up(&mut h, conn); } return; } journal::said(id, conn, &b[..n]); if !front { k.since.extend_from_slice(&b[..n]); continue; }
+    let Some(c) = h.conns.get_mut(&conn) else { continue }; c.told.add(&b[..n]); journal::told(conn, &b[..n]); c.busy = true; let to = c.to.clone(); if let Some(c) = h.calls.get_mut(&conn) { said(&mut c.said, &b[..n]); } else { if !h.heard.contains(&conn) { h.heard.push(conn); } h.until = sys::now(); } drop(h); let _ = (&*to).write_all(&b[..n]); let mut h = hub(); if let Some(c) = h.conns.get_mut(&conn) { c.busy = false; } bring(&mut h, conn); } }
 fn said(l: &mut Vec<Said>, b: &[u8]) { if let Some(Said::Out(o)) = l.last_mut() { o.extend_from_slice(b); } else { l.push(Said::Out(b.to_vec())); } }
 /// Everything that a life has said until this moment.
-fn hear_out(k: &mut Link) { let mut b = [0u8; 1 << 14]; while let Some(n) = if k.over { None } else { sys::take(&k.to, &mut b) } { if n == 0 { k.over = true; } k.since.extend_from_slice(&b[..n]); } }
-fn drain(l: &mut Life) { l.links.values_mut().for_each(hear_out); }
+fn hear_out(id: u32, conn: u64, k: &mut Link) { let mut b = [0u8; 1 << 14]; while let Some(n) = if k.over { None } else { sys::take(&k.to, &mut b) } { if n == 0 { k.over = true; } journal::said(id, conn, &b[..n]); k.since.extend_from_slice(&b[..n]); if k.since.len() > 1 << 30 { break; } } }
+fn drain(l: &mut Life) { let id = l.id; l.links.iter_mut().for_each(|(c, k)| hear_out(id, *c, k)); }
 
 /// Lets a life go on until everything in it waits for something from outside, or for a time after `until`. Its clock skips the waiting.
 fn settle(id: u32, until: i64, stop: &dyn Fn() -> bool, mut near: Option<(&mut sys::Hands, usize, &[u64])>) -> Result<(), String> {
@@ -247,7 +259,7 @@ fn settle(id: u32, until: i64, stop: &dyn Fn() -> bool, mut near: Option<(&mut s
         if stop() { return Err(String::new()); } { let h = hub(); if let Some(c) = h.lives.get(&id).and_then(|l| l.ended) { return Err(format!("it ended with {c}")); } }
         let quiet = sys::quiet(pid, &world);
         // The next thing may come if the old one had not more time either, has not said more, and nobody is at work who has to do with it.
-        let nearly = !quiet && sys::now() - world.lag.load(SeqCst) >= until && near.as_mut().is_some_and(|(k, i, heard)| { let mut h = hub(); let Hub { lives, names, .. } = &mut *h; lives.get_mut(&id).is_some_and(|l| heard.iter().all(|c| l.links.get_mut(c).is_none_or(|x| { hear_out(x); x.over || x.since.len().min(LONG) >= names.long(*c, x.nth).max(1) }))) && { drop(h); sys::nearly(pid, &world, k, *i) } });
+        let nearly = !quiet && sys::now() - world.lag.load(SeqCst) >= until && near.as_mut().is_some_and(|(k, i, heard)| { let mut h = hub(); let Hub { lives, names, .. } = &mut *h; lives.get_mut(&id).is_some_and(|l| heard.iter().all(|c| l.links.get_mut(c).is_none_or(|x| { hear_out(id, *c, x); x.over || x.since.len().min(LONG) >= names.long(*c, x.nth).max(1) }))) && { drop(h); sys::nearly(pid, &world, k, *i) } });
         if !quiet && !nearly { if !sys::nobody_asks(pid, &world) { ghost = None; } else if ghost.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(1) { world.asking.store(0, SeqCst); } /* Looking takes the program's time too, so the longer it takes the less often. */ std::thread::sleep((from.elapsed() / 32).clamp(Duration::from_micros(50), Duration::from_millis(2))); continue; } ghost = None; #[cfg(target_os = "linux")] if ears::all(&mut hub(), id) { continue; }
         let lag = world.lag.load(SeqCst); let now = sys::now() - lag; let waits: Vec<i64> = world.waits.iter().map(|w| w.end.load(SeqCst)).filter(|w| *w != 0).collect();
         // Whoever has waited long enough gets the time to notice. Somebody who was stopped while waiting never will.
@@ -258,15 +270,19 @@ fn settle(id: u32, until: i64, stop: &dyn Fn() -> bool, mut near: Option<(&mut s
 /// Starts the new version and lets it live through everything. If it gets to where the old one is, it takes its place.
 fn again(stop: &dyn Fn() -> bool) -> Result<String, String> {
     let t = Instant::now(); let id = begin(true).map_err(|e| e.to_string())?; let fail = |e: String| { let mut h = hub(); let own: Vec<u64> = h.conns.iter().filter(|c| c.1.only == Some(id)).map(|c| *c.0).collect(); for c in own { if let Some(c) = h.conns.remove(&c) { let _ = c.to.shutdown(Shutdown::Both); } h.calls.remove(&c); } #[cfg(target_os = "linux")] ears::gone(&mut h, id); if let Some(l) = h.lives.remove(&id) { sys::kill_all(l.pid); drop_files(&l); let said = String::from_utf8_lossy(&l.said).trim().to_string(); let _ = std::fs::remove_dir_all(l.dir); if !e.is_empty() && !said.is_empty() { return format!("{e}\n{said}"); } } e };
-    let world = hub().lives[&id].world.clone(); let clock = || sys::now() - world.lag.load(SeqCst); let mut i = 0; let mut ready = Duration::ZERO; let (mut was, mut then) = (0, 0); let mut hands = sys::Hands::default(); loop {
+    let world = hub().lives[&id].world.clone(); let clock = || sys::now() - world.lag.load(SeqCst); let mut i = 0; let mut ready = Duration::ZERO; let (mut was, mut then) = (0, 0); let mut hands = sys::Hands::default(); let mut dumb = HashSet::new(); loop {
         let (next, heard, until) = { let h = hub(); match h.log.get(i) { Some(e) => (Some((e.at, e.what.clone())), e.heard.clone(), e.until), None => (None, h.heard.clone(), h.until) } }; let at = next.as_ref().map_or_else(sys::now, |n| n.0);
         // It gets as much time as the old one took to say what it said, and then whoever got an answer from the old one has to have one from it too.
         settle(id, at.max(if i > 0 && until > was { then + until - was } else { 0 }), stop, Some((&mut hands, i, &heard))).map_err(fail)?; let from = clock();
-        loop { { let mut h = hub(); let Some(l) = h.lives.get_mut(&id) else { return Err(fail("it is gone".into())) }; if heard.iter().all(|c| l.links.get_mut(c).is_none_or(|k| { hear_out(k); k.over || !k.since.is_empty() })) { break; } } let Some(t) = world.waits.iter().map(|w| w.end.load(SeqCst)).filter(|w| *w > clock()).min().filter(|t| *t < from + 10_000_000_000) else { break }; settle(id, t, stop, None).map_err(fail)?; }
-        turn_names(&mut hub(), id, &heard); let Some((at, mut what)) = next else { if take_over(id, i) { break; } continue };
+        let mut still: Option<Instant> = None; loop {
+            let none: Vec<u64> = { let mut h = hub(); let Some(l) = h.lives.get_mut(&id) else { return Err(fail("it is gone".into())) }; heard.iter().copied().filter(|c| l.links.get_mut(c).is_some_and(|k| { hear_out(id, *c, k); !k.over && k.since.is_empty() })).collect() }; if none.is_empty() { break; }
+            // Nothing in it waits for a time, and it says nothing: it may have to be woken yet, but only once for each.
+            let Some(t) = world.waits.iter().map(|w| w.end.load(SeqCst)).filter(|w| *w > clock()).min().filter(|t| *t < from + 10_000_000_000) else { if none.iter().all(|c| dumb.contains(c)) { break; } if still.get_or_insert_with(Instant::now).elapsed() > Duration::from_millis(100) { dumb.extend(none); break; } std::thread::sleep(Duration::from_micros(200)); settle(id, clock(), stop, None).map_err(fail)?; continue }; settle(id, t, stop, None).map_err(fail)?;
+        }
+        turn_names(&mut hub(), id, &heard); let Some((at, what)) = next else { if take_over(id, i) { break; } continue };
         if let What::Open { port, .. } = &what { let from = Instant::now(); while !hub().lives.get(&id).is_some_and(|l| l.ports.iter().any(|p| p.public == *port && p.open)) { if from.elapsed() > Duration::from_secs(10) { return Err(fail(format!("nobody is at port {port} any more"))); } settle(id, clock(), stop, None).map_err(fail)?; std::thread::sleep(Duration::from_millis(1)); } } if ready.is_zero() && matches!(what, What::Open { .. }) { ready = t.elapsed(); }
-        if let What::Data { conn, bytes } = &mut what { let mut h = hub(); let more = |n: usize| { let mut o = vec![]; for e in &h.log[i + 1..] { if o.len() >= n { break; } if let What::Data { conn: c, bytes } = &e.what { if c == conn { o.extend_from_slice(bytes); } } } o }; if let Some(t) = h.lives.get(&id).and_then(|l| names::turned(bytes, &l.turn, &more, false)) { *bytes = t.clone(); if let Some(l) = h.lives.get_mut(&id) { l.gave.insert(i, t); } } }
-        (was, then) = (at, clock()); if let Some(l) = hub().lives.get_mut(&id) { l.at = i + 1; l.met |= !matches!(what, What::Done); } give(id, &what); i += 1;
+        let mut other = None; if let What::Data { conn, bytes } = &what { let mut h = hub(); let more = |n: usize| { let mut o = vec![]; for e in &h.log[i + 1..] { if o.len() >= n { break; } if let What::Data { conn: c, bytes } = &e.what { if c == conn { o.extend_from_slice(bytes); } } } o }; if let Some((t, how)) = h.lives.get(&id).and_then(|l| names::turned(bytes, &l.turn, &more, false)) { other = Some((What::Data { conn: *conn, bytes: t.clone() }, how)); if let Some(l) = h.lives.get_mut(&id) { l.gave.insert(i, t); } } }
+        (was, then) = (at, clock()); if let Some(l) = hub().lives.get_mut(&id) { l.at = i + 1; l.met |= !matches!(what, What::Done); } match &other { Some((w, how)) => give(id, w, Some((&what, how))), None => give(id, &what, Some((&what, &[]))) }; i += 1;
     }
     Ok(format!("{:.0} ms: {:.0} ms to start, {:.0} ms for {i} things that came in", t.elapsed().as_secs_f64() * 1e3, ready.as_secs_f64() * 1e3, (t.elapsed() - ready).as_secs_f64() * 1e3))
 }
@@ -277,8 +293,10 @@ fn take_over(id: u32, i: usize) -> bool {
     let was = h.front; let mut old = h.lives.remove(&was); if let Some(l) = &old { if l.ended.is_none() { sys::kill_all(l.pid); } } h.front = id; let h_: &mut Hub = &mut h; let new = h_.lives.get_mut(&id).unwrap(); let mut out = vec![];
     // What the old one said is said. What the new one says to the same goes on from there, if it says the same up to there. If it does not,
     // whoever has an answer keeps it, and whoever still waits for one gets the new one.
-    if let Some(l) = &mut old { drain(l); for (c, k) in &mut l.links { let since = std::mem::take(&mut k.since); if let Some(x) = h_.conns.get_mut(c) { x.told.extend_from_slice(&since); x.out.extend_from_slice(&since); if !since.is_empty() { if let Some(c) = h_.calls.get_mut(c) { said(&mut c.said, &since); } } } out.push(*c); } }
-    drain(new); for (c, k) in new.links.iter_mut().filter(|k| k.1.call.is_none()) { let since = std::mem::take(&mut k.since); if let Some(x) = h_.conns.get_mut(c) { if x.only.is_some() { continue; } if let Some(rest) = since.strip_prefix(&x.told[..]) { x.told.extend_from_slice(rest); x.out.extend_from_slice(rest); } x.ends |= k.over; } out.push(*c); }
+    if let Some(l) = &mut old { drain(l); for (c, k) in &mut l.links { let since = std::mem::take(&mut k.since); if let Some(x) = h_.conns.get_mut(c) { x.told.add(&since); x.out.extend_from_slice(&since); if !since.is_empty() { if let Some(c) = h_.calls.get_mut(c) { said(&mut c.said, &since); } } } out.push(*c); } }
+    drain(new); journal::turn(id); for (c, k) in new.links.iter_mut().filter(|k| k.1.call.is_none()) { let since = std::mem::take(&mut k.since); if let Some(x) = h_.conns.get_mut(c) { if x.only.is_some() { continue; } if let Some(rest) = x.told.rest(&since) { x.told.add(rest); x.out.extend_from_slice(rest); } x.ends |= k.over; } out.push(*c); }
+    // Whoever the new one did not let in is not in any more.
+    for (c, x) in h_.conns.iter_mut() { if x.only.is_none() && !new.links.contains_key(c) && !h_.calls.contains_key(c) { x.ends = true; out.push(*c); } }
     // The calls that the old one is in go on with the new one, if it is at the same place in them. If not, it has to call again: what is locked with
     // a key goes on only for whoever said exactly the same.
     h_.calls.retain(|c, k| { let Some(l) = new.links.get_mut(c) else { if k.failed == 0 && h_.conns.get(c).is_none_or(|x| x.only.is_none()) { if let Some(x) = h_.conns.remove(c) { let _ = x.to.shutdown(Shutdown::Both); } return false; } return true };
@@ -329,7 +347,7 @@ fn main() {
     ME.set(Midair { hub: Mutex::new(Hub::default()), news: Condvar::new(), args, dir, outside, seed: key, began: sys::now(), verbose: std::env::var_os("MIDAIR_VERBOSE").is_some(), same: std::env::var_os("MIDAIR_CHANCE").is_some() }).ok(); std::thread::spawn(move || for s in l.incoming().flatten() { std::thread::spawn(move || answer(s)); });
     sys::signals(|s| { if sys::ends(s) { STOP.store(1, SeqCst); } let h = hub(); if let Some(l) = h.lives.get(&h.front) { if l.ended.is_none() { sys::signal_to(l.pid, s); return; } } drop(h); if sys::ends(s) { finish(128 + s); } });
     if let Err(e) = begin(false) { say(&format!("{}: {e}", me().args[0])); let _ = std::fs::remove_dir_all(&me().dir); std::process::exit(127); }
-    std::thread::spawn(|| { let mut b = vec![0u8; 1 << 16]; let mut i = std::io::stdin(); loop { let n = i.read(&mut b).unwrap_or(0); let what = if n == 0 { What::Done } else { What::Typed { bytes: b[..n].into() } }; let mut h = hub(); note(&mut h, what.clone()); let f = h.front; drop(h); give(f, &what); if n == 0 { return; } } });
+    std::thread::spawn(|| { let mut b = vec![0u8; 1 << 16]; let mut i = std::io::stdin(); loop { let n = i.read(&mut b).unwrap_or(0); let what = if n == 0 { What::Done } else { What::Typed { bytes: b[..n].into() } }; let mut h = hub(); let f = h.front; journal::came(&what, &[]); note(&mut h, what.clone()); journal::give(f, &what, &[]); drop(h); give(f, &what, None); if n == 0 { return; } } });
     let mut w = Watch::default(); loop {
         w.eyes.rest(Duration::from_millis(20)); let mut l = w.changed(); if l.is_empty() { continue; }
         // More of it may still be on its way.

@@ -98,13 +98,16 @@ pub fn signal_to(root: u32, s: i32) { unsafe { kill(-(root as i32), s); } }
 pub fn quiet(root: u32, w: &World) -> bool { still(root, w, &HashSet::new()) == Some(0) }
 /// Somebody who was ended in the middle of a question waits for no answer, but still counts.
 pub fn nobody_asks(root: u32, w: &World) -> bool { still(root, w, &HashSet::new()).is_some_and(|n| n > 0) }
+/// Whether the system still carries something from one program here to another. Under load it does that a little later, and meanwhile it can be seen
+/// neither at the one who sent it nor at the one who waits for it.
+#[cfg(target_os = "linux")] fn on_its_way() -> bool { std::fs::read_to_string("/proc/net/softnet_stat").is_ok_and(|s| s.lines().any(|l| l.split(' ').nth(11).is_some_and(|n| n.bytes().any(|c| c != b'0')))) }
 /// If everything waits: how many of them for midair.
 #[cfg(target_os = "linux")] fn still(root: u32, w: &World, but: &HashSet<u32>) -> Option<u32> {
     let waits = || -> std::collections::HashMap<u32, u64> { w.waits.iter().enumerate().filter(|(_, w)| w.end.load(SeqCst) != 0).map(|(i, w)| (w.who.load(SeqCst), (i as u64) << 32 | w.nth.load(SeqCst) as u64)).collect() };
     let look = || { let mut l = vec![]; let known = waits(); for p in tree(root) { let Ok(d) = std::fs::read_dir(format!("/proc/{p}/task")) else { continue }; for t in d.flatten() {
         let Some(n) = t.file_name().to_str().and_then(|n| n.parse().ok()) else { continue }; if but.contains(&n) { continue; } let wait = known.get(&n); let mut tries = 0; let state = loop { let Ok(s) = std::fs::read_to_string(t.path().join("stat")) else { return None }; let state = *s.as_bytes().get(s.rfind(')')? + 2)?; if !matches!(state, b'R' | b'D') { break state; } tries += 1; if wait.is_none() || tries > 9 { return None; } std::thread::yield_now(); };
         if matches!(state, b'Z' | b'X') { continue; } l.push(match wait { Some(k) => (n, true, *k), None => (n, false, runs(&t.path())?) }); } } Some(l) };
-    let a = look()?; let asked = w.asking.load(SeqCst); if crate::raw::unheard(w) { return None; } let b = look()?; let last = waits(); (a == b && a.iter().all(|x| !x.1 || last.get(&x.0) == Some(&x.2))).then_some(asked)
+    let a = look()?; let asked = w.asking.load(SeqCst); if crate::raw::unheard(w) || on_its_way() { return None; } let b = look()?; let last = waits(); (a == b && a.iter().all(|x| !x.1 || last.get(&x.0) == Some(&x.2))).then_some(asked)
 }
 /// What the threads of a life had read and written when they were last found to do so, and when that was.
 #[derive(Default)] pub struct Hands(HashMap<u32, (u64, usize)>);

@@ -39,26 +39,28 @@ impl Names {
 }
 
 /// Where the body of a request begins, and how long it says it is, if this is the beginning of one.
-fn request(b: &[u8]) -> Option<(usize, usize, std::ops::Range<usize>)> { let line = b.iter().take(8192).position(|c| *c == b'\r')?; if !b[..line].ends_with(b"HTTP/1.1") && !b[..line].ends_with(b"HTTP/1.0") { return None; } let end = b.windows(4).position(|w| w == b"\r\n\r\n")? + 4; let mut i = line + 2; while i < end - 2 { let j = i + b[i..end].iter().position(|c| *c == b'\r')?; if j - i > 15 && b[i..i + 15].eq_ignore_ascii_case(b"content-length:") { let from = i + 15 + b[i + 15..j].iter().take_while(|c| **c == b' ').count(); return Some((end, std::str::from_utf8(&b[from..j]).ok()?.trim().parse().ok()?, from..j)); } i = j + 2; } None }
+fn request(b: &[u8]) -> Option<(usize, usize, std::ops::Range<usize>)> { let line = b.iter().take(8192).position(|c| *c == b'\r')?; if !b[..line].ends_with(b"HTTP/1.1") && !b[..line].ends_with(b"HTTP/1.0") { return None; } let end = b.windows(4).position(|w| w == b"\r\n\r\n")? + 4; let mut i = line + 2; while i < end - 2 { let j = i + b[i..end].iter().position(|c| *c == b'\r')?; if j - i > 15 && b[i..i + 15].eq_ignore_ascii_case(b"content-length:") { let from = i + 15 + b[i + 15..j].iter().take_while(|c| **c == b' ').count(); let to = from + b[from..j].iter().take_while(|c| c.is_ascii_digit()).count(); return Some((end, std::str::from_utf8(&b[from..to]).ok()?.parse().ok()?, from..to)); } i = j + 2; } None }
 /// How much of a request is still missing.
 pub fn missing(b: &[u8]) -> usize { request(b).map_or(0, |(end, n, _)| (end + n).saturating_sub(b.len())) }
-/// What came in, with the names that this version uses. `more` is what comes after it on the same connection.
-pub fn turned(b: &[u8], to: &Turn, more: &dyn Fn(usize) -> Vec<u8>, live: bool) -> Option<Arc<[u8]>> {
-    if to.is_empty() { return None; } let head = request(b); let end = head.as_ref().map_or(0, |h| h.0); let mut o = Vec::with_capacity(b.len() + 64); let (mut last, mut grown) = (0, 0isize);
+/// A piece of what came in that reads otherwise now: a name, or the number that says how long all of it is.
+#[derive(Clone, Debug)] pub struct Piece { pub at: std::ops::Range<usize>, pub new: Box<[u8]>, pub size: bool }
+/// What came in, with the names that this version uses, and what was changed for that. `more` is what comes after it on the same connection.
+pub fn turned(b: &[u8], to: &Turn, more: &dyn Fn(usize) -> Vec<u8>, live: bool) -> Option<(Arc<[u8]>, Vec<Piece>)> {
+    if to.is_empty() { return None; } let head = request(b); let (end, long) = head.as_ref().map_or((0, 0..0), |h| (h.0, h.2.clone())); let (mut how, mut grown) = (vec![], 0isize);
     // Somebody who asks whether what they have is still the newest has what the old version gave them.
     let old = |i: usize| live && i < end && { let l = b[..i].iter().rposition(|c| *c == b'\n').map_or(0, |l| l + 1); b[l..].len() > 3 && b[l..l + 3].eq_ignore_ascii_case(b"if-") };
-    words(b, 0, |i, j| if let Some(n) = to.get(&b[i..j]) { if old(i) { return; } o.extend_from_slice(&b[last..i]); o.extend_from_slice(n); last = j; if i >= end { grown += n.len() as isize - (j - i) as isize; } });
-    if let Some((end, n, _)) = head { let miss = (end + n).saturating_sub(b.len()); if miss > 0 { let m = more(miss); let m = &m[..miss.min(m.len())]; words(m, 0, |i, j| if let Some(n) = to.get(&m[i..j]) { grown += n.len() as isize - (j - i) as isize; }); } if grown != 0 { o.extend_from_slice(&b[last..]); let k = (n as isize + grown).to_string(); let r = request(&o)?.2; o.splice(r, k.bytes()); return Some(o.into()); } }
-    if last == 0 { return None; } o.extend_from_slice(&b[last..]); Some(o.into())
+    words(b, 0, |i, j| if let Some(n) = to.get(&b[i..j]) { if old(i) || i < long.end && j > long.start { return; } how.push(Piece { at: i..j, new: n.clone(), size: false }); if i >= end { grown += n.len() as isize - (j - i) as isize; } });
+    if let Some((end, n, _)) = head { let miss = (end + n).saturating_sub(b.len()); if miss > 0 { let m = more(miss); let m = &m[..miss.min(m.len())]; words(m, 0, |i, j| if let Some(n) = to.get(&m[i..j]) { grown += n.len() as isize - (j - i) as isize; }); } if grown != 0 { let at = how.iter().position(|p| p.at.start >= long.end).unwrap_or(how.len()); how.insert(at, Piece { at: long, new: (n as isize + grown).to_string().into_bytes().into(), size: true }); } }
+    if how.is_empty() { return None; } let (mut o, mut last) = (Vec::with_capacity(b.len() + 64), 0); for p in &how { o.extend_from_slice(&b[last..p.at.start]); o.extend_from_slice(&p.new); last = p.at.end; } o.extend_from_slice(&b[last..]); Some((o.into(), how))
 }
 
 #[cfg(test)] mod tests { use super::*;
     fn t(s: &str) -> Vec<u8> { s.as_bytes().to_vec() }
     #[test] fn a_name_becomes_what_the_new_version_calls_it() {
         let given = HashSet::new(); let (mut a, mut b) = (Names::default(), Names::default()); a.read(1, 1, &t("HTTP/1.1 201 Created\r\nContent-Length: 27\r\n\r\n{\"title\":\"x\",\"id\":\"a3f1\"}"), &given, |_| {}); b.read(1, 1, &t("HTTP/1.1 201 Created\r\nContent-Length: 34\r\n\r\n{\"title\":\"x\",\"id\":\"N6n8vvDY9FQ\"}"), &given, |_| {}); let mut to = Turn::new(); a.turn(&b, 1, 1, &mut to); assert_eq!(to.len(), 1);
-        let r = turned(&t("PATCH /posts/a3f1 HTTP/1.1\r\nContent-Length: 13\r\nIf-Match: a3f1\r\n\r\n{\"id\":\"a3f1\"}"), &to, &|_| vec![], true).unwrap(); assert_eq!(&*r, &t("PATCH /posts/N6n8vvDY9FQ HTTP/1.1\r\nContent-Length: 20\r\nIf-Match: a3f1\r\n\r\n{\"id\":\"N6n8vvDY9FQ\"}")[..]);
-        let r = turned(&t("PATCH /posts/a3f1 HTTP/1.1\r\nContent-Length: 13\r\n\r\n"), &to, &|_| t("{\"id\":\"a3f1\"}"), true).unwrap(); assert!(r.windows(18).any(|w| w == b"Content-Length: 20"));
+        let r = turned(&t("PATCH /posts/a3f1 HTTP/1.1\r\nContent-Length: 13\r\nIf-Match: a3f1\r\n\r\n{\"id\":\"a3f1\"}"), &to, &|_| vec![], true).unwrap().0; assert_eq!(&*r, &t("PATCH /posts/N6n8vvDY9FQ HTTP/1.1\r\nContent-Length: 20\r\nIf-Match: a3f1\r\n\r\n{\"id\":\"N6n8vvDY9FQ\"}")[..]);
+        let r = turned(&t("PATCH /posts/a3f1 HTTP/1.1\r\nContent-Length: 13\r\n\r\n"), &to, &|_| t("{\"id\":\"a3f1\"}"), true).unwrap().0; assert!(r.windows(18).any(|w| w == b"Content-Length: 20"));
     }
     #[test] fn what_somebody_else_named_stays() { let mut given = HashSet::new(); let (mut a, mut b) = (Names::default(), Names::default()); a.came(b"id=77aa88bb", &mut given); a.read(1, 1, b"you said 77aa88bb", &given, |_| {}); b.read(1, 1, b"you said 99cc00dd", &given, |_| {}); let mut to = Turn::new(); a.turn(&b, 1, 1, &mut to); assert!(to.is_empty()); }
-    #[test] fn names_that_moved_on_by_one_are_not_mixed_up() { let given = HashSet::new(); let (mut a, mut b) = (Names::default(), Names::default()); for (n, (x, y)) in [("aa11", "bb22"), ("bb22", "cc33")].iter().enumerate() { a.read(n as u64, 1, format!("{{\"id\":\"{x}\"}}").as_bytes(), &given, |_| {}); b.read(n as u64, 1, format!("{{\"id\":\"{y}\"}}").as_bytes(), &given, |_| {}); } let mut to = Turn::new(); for n in 0..2 { a.turn(&b, n, 1, &mut to); } assert_eq!(&*turned(b"aa11 bb22", &to, &|_| vec![], true).unwrap(), b"bb22 cc33"); }
+    #[test] fn names_that_moved_on_by_one_are_not_mixed_up() { let given = HashSet::new(); let (mut a, mut b) = (Names::default(), Names::default()); for (n, (x, y)) in [("aa11", "bb22"), ("bb22", "cc33")].iter().enumerate() { a.read(n as u64, 1, format!("{{\"id\":\"{x}\"}}").as_bytes(), &given, |_| {}); b.read(n as u64, 1, format!("{{\"id\":\"{y}\"}}").as_bytes(), &given, |_| {}); } let mut to = Turn::new(); for n in 0..2 { a.turn(&b, n, 1, &mut to); } assert_eq!(&*turned(b"aa11 bb22", &to, &|_| vec![], true).unwrap().0, b"bb22 cc33"); }
 }
