@@ -4,8 +4,7 @@ concurrency: { group: try, cancel-in-progress: true }
 permissions: { contents: read }
 jobs:
   windows:
-    runs-on: ${{ matrix.os }}
-    strategy: { fail-fast: false, matrix: { include: [{ os: windows-11-arm, what: files/run.js node python go }, { os: windows-latest, what: run.js r r tcl tcl tcl tcl } ] } }
+    runs-on: windows-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -13,7 +12,6 @@ jobs:
         with: { node-version: 22 }
       - run: cd rust; cargo build --release -p midair-run; cargo rustc --release -p midair-outside --crate-type cdylib -- -C link-arg=/MAP:D:\a\map.txt; dir target/release/*.dll
       - run: |
-          mkdir D:\a\tell | Out-Null; $env:MIDAIR_TELL = 'D:\a\tell'
-          foreach ($i in 1..2) { node test/again/${{ matrix.what }} 2>&1 | Out-File -Append -Encoding utf8 D:\a\out.txt }; Get-ChildItem D:\a\tell | ForEach-Object { Get-Content $_ | Select-String 'broke ' } | Out-String -Width 3000 | Out-File -Append -Encoding utf8 D:\a\out.txt; Remove-Item Env:MIDAIR_TELL; 
-          node test/again/windows/named.js D:\a\map.txt D:\a\out.txt
-        env: { PATIENCE: 20000, MIDAIR_HIDDEN: 1, LINES_SHOWN: 100000 }
+          $v = Get-Content test/again/run.js; $v.Replace("console.log(`${name}: ${n} sales", "console.log(said); console.log(`${name}: ${n} sales") | Set-Content test/again/loud.js
+          node test/again/loud.js r
+        env: { PATIENCE: 20000, MIDAIR_LOUD: 1, MIDAIR_VERBOSE: 1 }
