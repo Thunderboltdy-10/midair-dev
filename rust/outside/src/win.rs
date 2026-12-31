@@ -56,8 +56,10 @@ unsafe fn works<R>(f: impl FnOnce() -> R) -> R { let Some(w) = again() else { re
 unsafe fn outside<R>(f: impl FnOnce() -> R) -> R { let Some(w) = again().filter(|_| !ours()) else { return f() }; let me = tid(); let s = w.outside.iter().find(|s| s.compare_exchange(0, me, SeqCst, Relaxed).is_ok()); let r = f(); if let Some(s) = s { s.store(0, SeqCst); } r }
 /// Whether something that is open lies on a disk.
 unsafe fn on_disk(h: H) -> bool { #[link(name = "ntdll", kind = "raw-dylib")] extern "system" { fn NtQueryVolumeInformationFile(h: H, i: P, b: P, n: u32, c: u32) -> St; } let (mut i, mut b) = ([0usize; 2], [0u32; 2]); NtQueryVolumeInformationFile(h, i.as_mut_ptr() as P, b.as_mut_ptr() as P, 8, 4) >= 0 && matches!(b[0], 7 | 8 | 0x14) }
-unsafe fn within<R>(f: impl FnOnce() -> R) -> R { if !lives() { return f(); } let e = GetLastError(); let was = IN.replace(true); let r = f(); IN.set(was); SetLastError(e); r }
-fn ours() -> bool { !lives() || IN.get() }
+unsafe fn within<R>(f: impl FnOnce() -> R) -> R { if !lives() { return f(); } let e = GetLastError(); let was = inside(Some(true)); let r = f(); inside(Some(was)); SetLastError(e); r }
+fn ours() -> bool { !lives() || inside(None) }
+/// On its own, so that nobody looks before it is known that there is something.
+#[inline(never)] fn inside(new: Option<bool>) -> bool { match new { Some(n) => IN.replace(n), None => IN.get() } }
 /// Whether this thread has something of its own. One that ends has nothing any more, but the system still has it do this and that.
 #[inline] fn lives() -> bool { let p: usize; #[cfg(target_arch = "x86_64")] unsafe { std::arch::asm!("mov {}, gs:[0x58]", out(reg) p, options(nostack, readonly, preserves_flags)); } #[cfg(target_arch = "aarch64")] unsafe { std::arch::asm!("ldr {}, [x18, #0x58]", out(reg) p, options(nostack, readonly, preserves_flags)); } p != 0 }
 /// Asks midair something, and waits for the answer.
