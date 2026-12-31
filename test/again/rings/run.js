@@ -17,5 +17,5 @@ for (const [name, build] of Object.entries(ways)) {
       const r = await long, all = Date.now() - start; check(r, `N${k}`, 1500); if (took > 1400 || Math.abs(all - 1500) > 100) throw new Error(`the answer came after ${all} ms, not 1500, and the new version after ${took}`); await both(`N${k}`);
     }
     console.log(`${name}: ${rings + alarms} rang when they had to, whichever version was in front${linux ? `, and ${ticks} that nobody waited for` : ''}`);
-  } catch (e) { bad = 1; console.log(`${name}: ${e.message}\n${said.trim().split('\n').slice(-6).join('\n')}`); } finally { p.kill(); await new Promise((ok) => p.exitCode !== null || p.signalCode ? ok() : p.on('exit', ok)); agent.destroy(); rmSync(dir, { recursive: true, force: true }); }
+  } catch (e) { bad = 1; console.log(`${name}: ${e.message}\n${said.trim().split('\n').slice(-6).join('\n')}`); } finally { p.kill(); await new Promise((ok) => p.exitCode !== null || p.signalCode ? ok() : p.on('exit', ok)); agent.destroy(); rmSync(dir, { recursive: true, force: true, maxRetries: 9 }); }
 } process.exit(bad);
