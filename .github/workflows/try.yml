@@ -13,6 +13,7 @@ jobs:
       - run: cd rust; cargo build --release -p midair-run -p midair-outside; rustup target add x86_64-pc-windows-msvc; cargo build --release -p midair-run -p midair-outside --target x86_64-pc-windows-msvc; mkdir target/release/x64; cp target/x86_64-pc-windows-msvc/release/midair.exe, target/x86_64-pc-windows-msvc/release/midair_outside.dll target/release/x64/
       - run: |
           $v = 1
-          node test/again/run.js c perl php cpp r julia tcl
-          node test/again/through/run.js
-        env: { PATIENCE: 20000, MIDAIR_HIDDEN: 1 }
+          Get-Command perl, tclsh | Format-List Source; perl -v; '#include <stdio.h>' | Out-Null
+          mkdir D:\a\tell | Out-Null; $env:MIDAIR_TELL = "D:\a\tell"; node test/again/run.js tcl; Get-ChildItem D:\a\tell | ForEach-Object { "== $($_.Name)"; Get-Content $_ | Select-Object -First 40 }
+          node test/again/run.js perl; Get-ChildItem D:\a\tell | ForEach-Object { "== $($_.Name)"; Get-Content $_ | Select-Object -First 60 }
+        env: { PATIENCE: 20000, MIDAIR_HIDDEN: 1, MIDAIR_DOUBT: 1, MIDAIR_LOUD: 1, MIDAIR_VERBOSE: 1, LINES_SHOWN: 100000 }
