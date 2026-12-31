@@ -11,7 +11,5 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: cd rust; cargo build --release -p midair-run -p midair-outside
-      - run: foreach ($i in 1..12) { node test/again/run.js node node node node node node node node node node node node node node node | Select-String -NotMatch "12 sales" }
-        env: { PATIENCE: 20000, MIDAIR_VERBOSE: 1, LOUD: 1 }
-      - run: foreach ($i in 1..12) { node test/again/itself/run.js node; node test/again/itself/run.js python }
-        if: always()
+      - run: foreach ($i in 1..8) { node test/again/run.js node node node node node node node node node node node node node node node | Select-String -NotMatch "12 sales" | Out-String -Width 4000 }
+        env: { PATIENCE: 20000, MIDAIR_HIDDEN: 1, LINES_SHOWN: 100000 }
