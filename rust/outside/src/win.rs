@@ -53,7 +53,7 @@ std::thread_local! {
 /// Whoever is in here is not at rest, whatever the system says that it waits for.
 unsafe fn works<R>(f: impl FnOnce() -> R) -> R { let Some(w) = again() else { return f() }; w.asking.fetch_add(1, SeqCst); let r = f(); w.asking.fetch_sub(1, SeqCst); r }
 /// Whoever is in here may wait for somebody else, inside of the system: at the other end of a pipe, or in front of the screen.
-unsafe fn outside<R>(f: impl FnOnce() -> R) -> R { let Some(w) = again().filter(|_| !ours()) else { return f() }; let me = tid(); let s = w.outside.iter().find(|s| s.compare_exchange(0, me, SeqCst, Relaxed).is_ok()); let r = f(); if let Some(s) = s { s.store(0, SeqCst); } r }
+unsafe fn outside<R>(f: impl FnOnce() -> R) -> R { let Some(w) = world().filter(|_| !ours()) else { return f() }; let me = tid(); let s = w.outside.iter().find(|s| s.compare_exchange(0, me, SeqCst, Relaxed).is_ok()); let r = f(); if let Some(s) = s { s.store(0, SeqCst); } r }
 /// Whether something that is open lies on a disk.
 unsafe fn on_disk(h: H) -> bool { #[link(name = "ntdll", kind = "raw-dylib")] extern "system" { fn NtQueryVolumeInformationFile(h: H, i: P, b: P, n: u32, c: u32) -> St; } let (mut i, mut b) = ([0usize; 2], [0u32; 2]); NtQueryVolumeInformationFile(h, i.as_mut_ptr() as P, b.as_mut_ptr() as P, 8, 4) >= 0 && matches!(b[0], 7 | 8 | 0x14) }
 unsafe fn within<R>(f: impl FnOnce() -> R) -> R { if !lives() { return f(); } let e = GetLastError(); let was = inside(Some(true)); let r = f(); inside(Some(was)); SetLastError(e); r }
