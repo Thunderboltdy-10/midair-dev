@@ -84,9 +84,11 @@ unsafe fn nanos(t: *const timespec) -> i64 { ((*t).tv_sec as i64).saturating_mul
 // ---- Waiting
 
 /// Waits until `end` by the program's clock, a little at a time, since that clock may jump. `turn` waits for that long and says what came, if anything did.
-unsafe fn wait<R>(w: &World, end: i64, mut turn: impl FnMut(i64) -> Option<R>) -> Option<R> {
+#[allow(unused_assignments)] unsafe fn wait<R>(w: &World, end: i64, mut turn: impl FnMut(i64) -> Option<R>) -> Option<R> {
     let me = gettid_(); let first = (me as usize * 7) % SLOTS; let mut slot = None; for i in 0..SLOTS { let s = &w.waits[(first + i) % SLOTS]; if s.who.compare_exchange(0, me as u32, SeqCst, Relaxed).is_ok() { s.nth.fetch_add(1, SeqCst); s.end.store(end, SeqCst); slot = Some(s); break; } }
-    let r = loop { let left = end - now(CLOCK_REALTIME); if left <= 0 { break turn(0); } if let Some(r) = turn(if w.again.load(Acquire) != 0 { left.min(300_000) } else { left }) { break Some(r); } };
+    // The clock jumps to whoever's time comes first, so only that one has to look often.
+    let first = || w.waits.iter().all(|x| { let e = x.end.load(Relaxed); e == 0 || e >= end }); let mut slack = 0; let r = loop { let left = end - now(CLOCK_REALTIME); if left <= 0 { break turn(0); } let again = w.again.load(Acquire) != 0; #[cfg(target_os = "linux")] if again && slack == 0 { slack = prctl(PR_GET_TIMERSLACK, 0, 0, 0, 0).max(1); prctl(PR_SET_TIMERSLACK, 1 as c_ulong, 0, 0, 0); } if let Some(r) = turn(if again { left.min(if first() { 40_000 } else { 300_000 }) } else { left }) { break Some(r); } };
+    #[cfg(target_os = "linux")] if slack != 0 { let e = *errno(); prctl(PR_SET_TIMERSLACK, slack as c_ulong, 0, 0, 0); *errno() = e; } #[cfg(not(target_os = "linux"))] let _ = &mut slack;
     if let Some(s) = slot { let e = *errno(); s.end.store(0, SeqCst); s.who.store(0, SeqCst); *errno() = e; } r
 }
 #[cfg(target_os = "linux")] unsafe fn gettid_() -> i64 { real!(syscall(c_long, c_long, c_long, c_long, c_long, c_long, c_long) -> c_long)(SYS_gettid, 0, 0, 0, 0, 0, 0) as i64 }
@@ -199,7 +201,7 @@ unsafe fn note(b: &mut [u8], n: usize) {
     static SEEN: [AtomicU64; 4096] = [const { AtomicU64::new(0) }; 4096]; let h = b[..n].iter().fold(11, |h, c| mix(h, *c as u64)) | 1; let s = &SEEN[(h >> 8) as usize % 4096]; if s.swap(h, Relaxed) == h { return; }
     let Some(d) = env(c"MIDAIR_LIFE") else { return }; let f = real!(open(P8, c_int, c_int) -> c_int)(join(d.to_bytes(), b"/files").as_ptr() as _, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0o600); if f >= 0 { b[n] = b'\n'; write(f, b.as_ptr() as _, n + 1); shut(f); }
 }
-#[cfg(target_os = "linux")] unsafe fn where_is(f: c_int, b: &mut [u8]) -> usize { let mut p = *b"/proc/self/fd/\0\0\0\0\0\0\0\0\0\0\0\0"; let mut n = f; let mut d = [0u8; 10]; let mut k = 0; loop { d[k] = b'0' + (n % 10) as u8; n /= 10; k += 1; if n == 0 { break; } } for i in 0..k { p[14 + i] = d[k - 1 - i]; } readlink(p.as_ptr() as _, b.as_mut_ptr() as _, 4095).max(0) as usize }
+#[cfg(target_os = "linux")] unsafe fn where_is(f: c_int, b: &mut [u8]) -> usize { let mut p = *b"/proc/self/fd/\0\0\0\0\0\0\0\0\0\0\0\0"; let mut n = f; let mut d = [0u8; 10]; let mut k = 0; loop { d[k] = b'0' + (n % 10) as u8; n /= 10; k += 1; if n == 0 { break; } } for i in 0..k { p[14 + i] = d[k - 1 - i]; } real!(readlinkat(c_int, P8, *mut c_char, size_t) -> ssize_t)(HERE, p.as_ptr() as _, b.as_mut_ptr() as _, 4095).max(0) as usize }
 #[cfg(target_os = "macos")] unsafe fn where_is(f: c_int, b: &mut [u8]) -> usize { if fcntl(f, F_GETPATH, b.as_mut_ptr()) != 0 { return 0; } b.iter().position(|c| *c == 0).unwrap_or(0) }
 
 const HERE: c_int = AT_FDCWD;
@@ -213,7 +215,9 @@ unsafe fn canon(d: c_int, p: P8, out: &mut [u8; 4200]) -> Option<usize> {
     let cut = full[..n].iter().rposition(|c| *c == b'/')?; let last = &full[cut + 1..n]; if last == b"." || last == b".." || last.is_empty() { return None; } let mut dir = [0u8; 4200]; dir[..cut].copy_from_slice(&full[..cut]); if cut == 0 { dir[0] = b'/'; }
     let mut r = really(dir.as_ptr() as _); if r.is_null() && hidden() { if let Some(q) = place(HERE, dir.as_ptr() as _, 'r') { r = really(q.as_ptr()); } } if r.is_null() { return None; } let q = back(r); let q = q.as_ref().map_or(std::ffi::CStr::from_ptr(r), |q| q).to_bytes(); let k = q.len(); let ok = k + last.len() + 2 < 4096; if ok { out[..k].copy_from_slice(q); let k = if k > 1 { out[k] = b'/'; k + 1 } else { k }; out[k..k + last.len()].copy_from_slice(last); out[k + last.len()] = 0; } free(r as _); ok.then_some(if k > 1 { k + 1 } else { k } + last.len())
 }
-unsafe fn really(p: P8) -> *mut c_char { real!(realpath(P8, *mut c_char) -> *mut c_char)(p, std::ptr::null_mut()) }
+/// What a path really is. The system knows that of whatever is open, which takes far less than following every step of it.
+unsafe fn really(p: P8) -> *mut c_char { #[cfg(target_os = "linux")] { let f = real!(open(P8, c_int, c_int) -> c_int)(p, O_PATH | O_CLOEXEC, 0); if f < 0 { return std::ptr::null_mut(); } let mut b = [0u8; 4100]; let n = where_is(f, &mut b); shut(f); if n > 0 && b[0] == b'/' && !b[..n].ends_with(b" (deleted)") { return strndup(b.as_ptr() as _, n); } }
+    real!(realpath(P8, *mut c_char) -> *mut c_char)(p, std::ptr::null_mut()) }
 /// Whether the program lives through something again and has files of its own.
 fn hidden() -> bool { again().is_some_and(|w| w.kept.load(Acquire) != 0) }
 /// The name that the program knows something by which midair has put elsewhere.

@@ -60,6 +60,8 @@ fn set(s: c_int, l: c_int, o: c_int, v: c_int) { unsafe { setsockopt(s, l, o, &v
 /// Takes a port for a program.
 pub fn hold(a: &SocketAddr, only: bool) -> io::Result<TcpListener> { let s = open(a)?; let l = unsafe { TcpListener::from_raw_fd(s) }; set(s, SOL_SOCKET, SO_REUSEADDR, 1); if a.is_ipv6() { set(s, IPPROTO_IPV6, IPV6_V6ONLY, only as _); } let (b, n) = raw(a); if unsafe { bind(s, &b as *const _ as _, n) } != 0 || unsafe { listen(s, 1024) } != 0 { return Err(io::Error::last_os_error()); } Ok(l) }
 /// Whether nobody has this port.
+/// Has short naps of this thread end when they should: otherwise the system gathers them, and makes them twice as long.
+pub fn naps() { #[cfg(target_os = "linux")] unsafe { prctl(PR_SET_TIMERSLACK, 1 as c_ulong, 0, 0, 0); } }
 pub fn free(a: &SocketAddr) -> bool { /* Connections that are over may still be on record there for a while. */ let Ok(s) = open(a) else { return false }; set(s, SOL_SOCKET, SO_REUSEADDR, 1); let (b, n) = raw(a); let r = unsafe { bind(s, &b as *const _ as _, n) } == 0; unsafe { close(s); } r }
 /// Connects to a program. `from` is told the port this comes from before the program can see it.
 pub fn dial(to: &SocketAddr, from: impl FnOnce(u16)) -> io::Result<TcpStream> { let s = open(to)?; let t = unsafe { TcpStream::from_raw_fd(s) }; let near = if to.is_ipv4() { SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 0) } else { SocketAddr::new(Ipv6Addr::LOCALHOST.into(), 0) }; let (b, n) = raw(&near); if unsafe { bind(s, &b as *const _ as _, n) } != 0 { return Err(io::Error::last_os_error()); } from(t.local_addr()?.port()); let (b, n) = raw(to); if unsafe { connect(s, &b as *const _ as _, n) } != 0 { return Err(io::Error::last_os_error()); } t.set_nodelay(true)?; Ok(t) }
