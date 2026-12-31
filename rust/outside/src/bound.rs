@@ -16,14 +16,21 @@ unsafe extern "C" fn by_hand(h: *mut c_void, n: P8) -> *mut c_void {
     if dladdr(r, &mut i) != 0 && !i.dli_fname.is_null() { let f = std::ffi::CStr::from_ptr(i.dli_fname).to_bytes(); let f = &f[f.iter().rposition(|c| *c == b'/').map_or(0, |k| k + 1)..]; if [&b"libc.so"[..], b"libc-", b"libpthread", b"libdl", b"librt", b"ld-"].iter().any(|p| f.starts_with(p)) { static OWN: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut()); let mut own = OWN.load(Relaxed); let mut m: Dl_info = std::mem::zeroed(); dladdr(by_hand as *const () as _, &mut m); if own.is_null() { own = real!(dlopen(P8, c_int) -> *mut c_void)(m.dli_fname, RTLD_NOW | RTLD_NOLOAD); OWN.store(own, Relaxed); } if !own.is_null() { let q = real(own, n); let mut k: Dl_info = std::mem::zeroed(); if !q.is_null() && dladdr(q, &mut k) != 0 && k.dli_fbase == m.dli_fbase { o = q; } } } } *errno() = e; o
 }
 #[no_mangle] #[unsafe(naked)] pub unsafe extern "C" fn dlopen(p: P8, f: c_int) -> *mut c_void {
-    #[cfg(target_arch = "x86_64")] std::arch::naked_asm!("test esi, 8", "jnz 1f", "mov rax, [rip + {r}]", "test rax, rax", "jz 1f", "jmp rax", "1: jmp {b}", r = sym REAL_DLOPEN, b = sym rebind);
-    #[cfg(target_arch = "aarch64")] std::arch::naked_asm!("tbnz w1, #3, 1f", "adrp x9, {r}", "ldr x9, [x9, :lo12:{r}]", "cbz x9, 1f", "br x9", "1: b {b}", r = sym REAL_DLOPEN, b = sym rebind);
-    #[cfg(target_arch = "riscv64")] std::arch::naked_asm!("andi t0, a1, 8", "bnez t0, 1f", "lla t1, {r}", "ld t1, 0(t1)", "beqz t1, 1f", "jr t1", "1: tail {b}", r = sym REAL_DLOPEN, b = sym rebind);
+    #[cfg(target_arch = "x86_64")] std::arch::naked_asm!("test esi, 8", "jnz 1f", "mov rax, [rip + {r}]", "test rax, rax", "jz 1f", "jmp rax", "1: mov rdx, [rsp]", "jmp {b}", r = sym REAL_DLOPEN, b = sym rebind);
+    #[cfg(target_arch = "aarch64")] std::arch::naked_asm!("tbnz w1, #3, 1f", "adrp x9, {r}", "ldr x9, [x9, :lo12:{r}]", "cbz x9, 1f", "br x9", "1: mov x2, x30", "b {b}", r = sym REAL_DLOPEN, b = sym rebind);
+    #[cfg(target_arch = "riscv64")] std::arch::naked_asm!("andi t0, a1, 8", "bnez t0, 1f", "lla t1, {r}", "ld t1, 0(t1)", "beqz t1, 1f", "jr t1", "1: mv a2, ra", "tail {b}", r = sym REAL_DLOPEN, b = sym rebind);
 }
 unsafe extern "C" fn count(_: *mut dl_phdr_info, _: size_t, n: *mut c_void) -> c_int { *(n as *mut usize) += 1; 0 }
 struct Bind_ { skip: usize, own: *mut c_void, from: usize, to: usize }
-unsafe extern "C" fn rebind(p: P8, f: c_int) -> *mut c_void {
-    let real = real!(dlopen(P8, c_int) -> *mut c_void); if f & RTLD_DEEPBIND == 0 || world().is_none() { return real(p, f); }
+/// Where whoever asks for a library would find it: the system looks beside whoever it is asked by, and that is midair here.
+unsafe fn beside(p: P8, f: c_int, by: *const c_void) -> Option<std::ffi::CString> { extern "C" { fn dladdr1(a: *const c_void, i: *mut Dl_info, m: *mut *mut c_void, f: c_int) -> c_int; }
+    #[repr(C)] struct Way { name: P8, flags: c_uint } #[repr(C)] struct Ways { size: usize, count: c_uint, first: [Way; 1] }
+    if p.is_null() || !strchr(p, b'/' as c_int).is_null() { return None; } let real = real!(dlopen(P8, c_int) -> *mut c_void); let r = real(p, f | RTLD_NOLOAD); if !r.is_null() { dlclose(r); return None; } let mut i: Dl_info = std::mem::zeroed(); let mut m = std::ptr::null_mut(); if dladdr1(by, &mut i, &mut m, 2) == 0 || m.is_null() { return None; }
+    let mut n: Ways = std::mem::zeroed(); if dlinfo(m, 5, &mut n as *mut _ as _) != 0 { return None; } let mut b = vec![0usize; n.size / 8 + 1]; let w = b.as_mut_ptr() as *mut Ways; if dlinfo(m, 5, w as _) != 0 || dlinfo(m, 4, w as _) != 0 { return None; } let l = std::slice::from_raw_parts(std::ptr::addr_of!((*w).first) as *const Way, (*w).count as usize);
+    l.iter().filter(|x| !x.name.is_null()).find_map(|x| { let q = std::ffi::CString::new([std::ffi::CStr::from_ptr(x.name).to_bytes(), b"/", std::ffi::CStr::from_ptr(p).to_bytes()].concat()).ok()?; (real!(access(P8, c_int) -> c_int)(q.as_ptr(), R_OK) == 0).then_some(q) })
+}
+unsafe extern "C" fn rebind(p: P8, f: c_int, by: *const c_void) -> *mut c_void {
+    let real = real!(dlopen(P8, c_int) -> *mut c_void); let e = *errno(); let q = beside(p, f, by); *errno() = e; let p = q.as_ref().map_or(p, |q| q.as_ptr()); if f & RTLD_DEEPBIND == 0 || world().is_none() { return real(p, f); }
     let mut n = 0usize; dl_iterate_phdr(Some(count), &mut n as *mut _ as _); let r = real(p, f); if r.is_null() { return r; }
     let e = *errno(); let mut i: Dl_info = std::mem::zeroed(); if dladdr(rebind as *const () as _, &mut i) != 0 { let own = real(i.dli_fname, RTLD_NOW | RTLD_NOLOAD); if !own.is_null() { let from = i.dli_fbase as usize; let mut b = Bind_ { skip: n, own, from, to: from }; dl_iterate_phdr(Some(size), &mut b as *mut _ as _); dl_iterate_phdr(Some(change), &mut b as *mut _ as _); dlclose(own); } } *errno() = e; r
 }

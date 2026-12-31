@@ -54,7 +54,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
-      - run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends ocaml ghc libghc-network-dev erlang-base erlang-crypto elixir dotnet-sdk-8.0 lua5.4 lua-socket tcl guile-3.0 sbcl nim gnat gfortran scala r-base-core racket swi-prolog-nox clojure ldc fp-compiler fp-units-net gobjc valac libsoup-3.0-dev polyml pike8.0 crystal kotlin groovy php-cli ruby || true
+      - run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends $(for p in ocaml ghc libghc-network-dev erlang-base erlang-crypto elixir dotnet-sdk-8.0 lua5.4 lua-socket tcl guile-3.0 sbcl nim gnat gfortran scala r-base-core racket swi-prolog-nox clojure ldc fp-compiler fp-units-net gobjc valac libsoup-3.0-dev polyml pike8.0 crystal kotlin groovy php-cli ruby; do apt-cache show $p > /dev/null 2>&1 && echo $p; done)
       - run: npm i -g bun deno && pip install --break-system-packages ziglang==0.14.1 && printf '#!/bin/sh\nexec python3 -m ziglang "$@"\n' | sudo tee /usr/local/bin/zig && sudo chmod +x /usr/local/bin/zig
       - run: cargo build --release -p midair-run -p midair-outside
         working-directory: rust
