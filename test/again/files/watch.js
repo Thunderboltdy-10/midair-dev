@@ -1,0 +1,4 @@
+// Writes files and is told about it. What it hears of has to be its own work, under the names it knows, in every life.
+const fs = require('fs'), http = require('http'); const word = 'ONE'; let n = 0; const heard = new Set(); fs.mkdirSync('w', { recursive: true }); fs.writeFileSync('w/one', '0'); let one = 0;
+fs.watch('w', (_, name) => heard.add(name)); const own = () => fs.watch('w/one', () => { one++; }); own();
+http.createServer(async (q, s) => { const k = ++n; fs.writeFileSync(`w/f${k}.tmp`, word); fs.renameSync(`w/f${k}.tmp`, `w/f${k}`); if (k % 3 === 0) fs.unlinkSync(`w/f${k - 1}`); const was = one; fs.writeFileSync('w/one', String(k)); for (let i = 0; i < 400 && (one === was || !heard.has(`f${k}`)); i++) await new Promise((r) => setTimeout(r, 5)); s.end(`${word} ${k} ${one > was} ${[...heard].sort()}`); }).listen(process.env.PORT);

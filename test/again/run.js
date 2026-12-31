@@ -5,7 +5,7 @@ import { spawn, execSync } from 'node:child_process'; import { cpSync, mkdtempSy
 const here = dirname(fileURLToPath(import.meta.url)), midair = join(here, '../../rust/target/release/midair'), wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const shops = { node: ['shop.js', 'node shop.js'], python: ['shop.py', 'python3 shop.py'], ruby: ['shop.rb', 'ruby shop.rb'], php: ['shop.php', 'php shop.php'], perl: ['shop.pl', 'perl shop.pl'], java: ['Shop.java', 'java Shop.java'], c: ['shop.c', './shop', 'cc -O1 -pthread shop.c -o shop.new'], rust: ['shop.rs', './shop', 'rustc -O shop.rs -o shop.new'], go: ['shop.go', './shop', 'go build -o shop.new shop.go'] };
 const has = (name) => { try { execSync(`${{ c: 'cc', rust: 'rustc', python: 'python3', java: 'javac' }[name] ?? name} ${name === 'go' ? 'version' : '--version'}`, { stdio: 'ignore' }); return true; } catch { return false; } };
-const freePort = () => new Promise((ok) => { const s = net.createServer().listen(0, () => { const { port } = s.address(); s.close(() => ok(port)); }); });
+const freePort = () => new Promise((ok) => { const s = net.createServer().listen(10000 + Math.random() * 20000 | 0, () => { const { port } = s.address(); s.close(() => ok(port)); }); });
 /** One connection that stays open, and asks one thing after another. */
 class Customer {
   constructor(port) { this.got = ''; this.s = net.connect(port, '127.0.0.1'); this.s.on('data', (d) => { this.got += d; this.look(); }); this.s.on('close', () => { this.closed = true; this.no?.(new Error('the connection was lost')); }); this.s.on('error', () => {}); }

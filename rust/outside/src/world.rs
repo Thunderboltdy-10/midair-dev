@@ -4,7 +4,7 @@ pub const SLOTS: usize = 1024; pub const PORTS: usize = 256;
     /** How far the program's clock is behind the real one, in nanoseconds. */ pub lag: AtomicI64,
     /** Whether it is living through something again. */ pub again: AtomicU32,
     /** Whether some files are not where they seem to be. */ pub kept: AtomicU32,
-    /** How many threads wait for midair, and not for the world. */ pub asking: AtomicU32, _a: u32,
+    /** How many threads wait for midair, and not for the world. */ pub asking: AtomicU32, /** How many want to be told when files change. */ pub ears: AtomicU32,
     /** What chance is made from. */ pub seed: Cell<[u8; 32]>,
     pub waits: [Wait; SLOTS],
     /** The ports that the program asked for: which one it really has, which one it thinks it has. */ pub ports: [AtomicU64; PORTS], pub homes: [Cell<Peer>; PORTS],

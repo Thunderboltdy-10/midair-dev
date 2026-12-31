@@ -5,7 +5,7 @@ export const projects = {
   'json-server': {
     from: 'typicode/json-server', only: ['src', 'views', 'package.json'], needs: ['package.json', 'pnpm-lock.yaml'], ready: 'npm install --omit=dev --ignore-scripts --no-audit --no-fund --no-package-lock',
     files: { 'db.json': JSON.stringify({ posts: [{ id: '1', title: 'first', views: 100 }], comments: [{ id: '1', text: 'hello', postId: '1' }] }) }, start: (port) => ['node', '--experimental-strip-types', '--no-warnings', 'src/bin.ts', 'db.json', '--port', port],
-    async use(web, n, me) { const made = await web(`/posts`, json({ title: `post ${n}`, views: n * 7 })); me.last = made.json?.id ?? me.last; await web(`/posts/${me.last}`, json({ views: n * 8 }, 'PATCH')); await web('/posts?_sort=-views'); await web('/posts?_page=1&_per_page=2'); await web('/posts?views_gt=20&_embed=comments'); await web('/nothing'); if (n % 3 === 2) await web(`/posts/${me.last}`, { method: 'DELETE' }); await web('/'); },
+    /* It loses a change now and then, also without midair, if the next one comes while it reads its own file again. */ pace: 40, async use(web, n, me) { const made = await web(`/posts`, json({ title: `post ${n}`, views: n * 7 })); me.last = made.json?.id ?? me.last; await web(`/posts/${me.last}`, json({ views: n * 8 }, 'PATCH')); await web('/posts?_sort=-views'); await web('/posts?_page=1&_per_page=2'); await web('/posts?views_gt=20&_embed=comments'); await web('/nothing'); if (n % 3 === 2) await web(`/posts/${me.last}`, { method: 'DELETE' }); await web('/'); },
   },
   datasette: {
     from: 'simonw/datasette', only: ['datasette', 'pyproject.toml', 'setup.py'], needs: ['pyproject.toml', 'setup.py'], ready: 'python3 -m venv .venv && .venv/bin/pip -q install -e .',

@@ -80,8 +80,10 @@ pub fn guard(dir: &Path) { unsafe {
     let mut p = [0; 2]; if pipe(p.as_mut_ptr()) != 0 { return; } for f in p { fcntl(f, F_SETFD, FD_CLOEXEC); } let k = fork(); if k != 0 { close(p[0]); GUARD.store(p[1], SeqCst); return; }
     setpgid(0, 0); for f in [0, 1, 2, p[1]] { close(f); } for s in [SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGPIPE] { signal(s, SIG_IGN); } let mut l: Vec<i32> = vec![]; let mut b = [0u8; 4];
     loop { let n = read(p[0], b.as_mut_ptr() as _, 4); if n < 0 && io::Error::last_os_error().raw_os_error() == Some(EINTR) { continue; } if n != 4 { break; } let i = i32::from_ne_bytes(b); if i > 0 { l.push(i); } else { l.retain(|x| *x != -i); } }
-    for i in &l { kill_all(*i as u32); } if !l.is_empty() { let _ = std::fs::remove_dir_all(dir); } _exit(0);
+    for i in &l { kill_all(*i as u32); } clear(dir); _exit(0);
 } }
+/// Takes away what midair had put somewhere.
+pub fn clear(dir: &Path) { for d in std::fs::read(dir.join("elsewhere")).unwrap_or_default().split(|c| *c == b'\n').filter(|d| !d.is_empty()) { let d: &std::ffi::OsStr = std::os::unix::ffi::OsStrExt::from_bytes(d); if Path::new(d).file_name().is_some_and(|n| n.to_string_lossy().starts_with(".midair-")) { let _ = std::fs::remove_dir_all(d); } } let _ = std::fs::remove_dir_all(dir); }
 pub fn guarded(pid: u32, on: bool) { let f = GUARD.load(SeqCst); if f >= 0 { let i = if on { pid as i32 } else { -(pid as i32) }; unsafe { write(f, i.to_ne_bytes().as_ptr() as _, 4); } } }
 pub fn kill_all(root: u32) { let l = tree(root); unsafe { kill(-(root as i32), SIGKILL); for p in l { kill(p as i32, SIGKILL); } } }
 pub fn signal_to(root: u32, s: i32) { unsafe { kill(-(root as i32), s); } }
