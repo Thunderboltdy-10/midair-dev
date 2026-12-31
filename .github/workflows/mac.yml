@@ -23,8 +23,6 @@ jobs:
       - run: export PATH="$(brew --prefix)/opt/zig@0.14/bin:$(brew --prefix)/opt/tcl-tk/bin:$PATH"; export DOTNET_ROOT=$(dirname "$(readlink -f "$(command -v dotnet)")"); node test/again/run.js
         env: { PATIENCE: 20000 }
       - if: always()
-        run: mkdir /tmp/t; cp test/again/more/shop.tcl /tmp/t; cd /tmp/t; file /usr/bin/tclsh; echo 'puts [info patchlevel]' > v.tcl; /usr/bin/tclsh v.tcl; (MIDAIR_VERBOSE=1 PORT=4567 $OLDPWD/rust/target/release/midair /usr/bin/tclsh shop.tcl > log 2>&1 &); sleep 4; curl -s localhost:4567/; echo; sed -i '' 's/ONE/TWO/' shop.tcl; sleep 4; curl -s localhost:4567/; cat log; ps ax | grep tclsh; pkill midair; true
-      - if: always()
         run: node test/again/through/run.js
       - run: node test/again/itself/run.js && node test/again/number/run.js python node
       - if: always()

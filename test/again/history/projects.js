@@ -1,6 +1,9 @@
 // Real programs: where they come from, how one starts them, and what somebody does with them. None of this is known to midair: it only gets the command.
 import net from 'node:net';
+import http from 'node:http';
 const json = (body, method = 'POST', more = {}) => ({ method, body: JSON.stringify(body), headers: { 'content-type': 'application/json', ...more } });
+/// A website that others read news from.
+let news; const site = () => news ??= new Promise((r) => { const s = http.createServer((q, a) => { const k = q.url.slice(1); a.setHeader('content-type', 'application/rss+xml'); a.end(`<?xml version="1.0"?><rss version="2.0"><channel><title>News ${k}</title><link>http://127.0.0.1/${k}</link><description>d</description>${[1, 2, 3].map((i) => `<item><title>Item ${k} ${i}</title><link>http://127.0.0.1/${k}/${i}</link><guid>${k}-${i}</guid><pubDate>Mon, 0${i} Jun 2026 10:00:00 GMT</pubDate><description>words &lt;b&gt;${i}&lt;/b&gt;</description></item>`).join('')}</channel></rss>`); }).listen(0, '127.0.0.1', () => { s.unref(); r(s.address().port); }); });
 export const projects = {
   'json-server': {
     from: 'typicode/json-server', only: ['src', 'views', 'package.json'], needs: ['package.json', 'pnpm-lock.yaml'], ready: 'npm install --omit=dev --ignore-scripts --no-audit --no-fund --no-package-lock',
@@ -38,7 +41,7 @@ export const projects = {
   },
   /* A chat in Rails, with Redis beside it. It wants Ruby 4. */
   campfire: {
-    from: 'basecamp/once-campfire', only: ['app', 'lib', 'config', 'db', 'bin', 'public', 'vendor', 'script', 'config.ru', 'Rakefile', 'Gemfile', 'Gemfile.lock', '.ruby-version'], needs: ['Gemfile.lock', 'Gemfile', '.ruby-version'], ready: 'BUNDLE_PATH=gems bundle install -j4', parts: ['gems'], drawn: /eyJ[\w%+=]+--[0-9a-f]{40,64}|(?<=\/(join|qr_code)\/)[\w-]+|(?<=(csrf-token" content|authenticity_token" value|[a-z-]+-session-value|nonce)=")[^"]*|(?<=(signed-stream-name|data-direct-upload-url|data-[a-z-]*(sgid|token)[a-z-]*)=")[^"]*/g,
+    from: 'basecamp/once-campfire', only: ['app', 'lib', 'config', 'db', 'bin', 'public', 'vendor', 'script', 'config.ru', 'Rakefile', 'Gemfile', 'Gemfile.lock', '.ruby-version'], needs: ['Gemfile.lock', 'Gemfile', '.ruby-version'], ready: 'BUNDLE_PATH=gems bundle install -j4', parts: ['gems'], drawn: /(?<=exception-object-id=")\d+|eyJ[\w%+=]+--[0-9a-f]{40,64}|(?<=\/(join|qr_code)\/)[\w-]+|(?<=(csrf-token" content|authenticity_token" value|[a-z-]+-session-value|nonce)=")[^"]*|(?<=(signed-stream-name|data-direct-upload-url|data-[a-z-]*(sgid|token)[a-z-]*)=")[^"]*/g,
     before: () => 'mkdir -p tmp storage/db log && REDIS_URL=redis://localhost:1 BUNDLE_PATH=gems bin/rails db:prepare',
     start: (port) => ['sh', '-c', `redis-server --port ${+port + 1} --save "" > /dev/null & BUNDLE_PATH=gems REDIS_URL=redis://localhost:${+port + 1} PORT=${port} WEB_CONCURRENCY=0 JOB_CONCURRENCY=0 SECRET_KEY_BASE=${'5'.repeat(64)} exec bin/rails server`],
     async use(web, n, me) {
@@ -64,6 +67,16 @@ export const projects = {
     async use(web, n) {
       const z = 't1', flow = (n) => [{ id: z, type: 'tab', label: 'one' }, { id: 'i1', z, type: 'http in', url: '/count', method: 'get', wires: [['f1']] }, { id: 'f1', z, type: 'function', func: `const c = (flow.get('c') || 0) + 1; flow.set('c', c); msg.payload = { c, step: ${n}, q: msg.req.query }; return msg;`, outputs: 1, wires: [['s1']] }, { id: 's1', z, type: 'switch', property: 'payload.c', rules: [{ t: 'lt', v: '1000', vt: 'num' }], wires: [['c1']] }, { id: 'c1', z, type: 'change', rules: [{ t: 'set', p: 'payload.seen', to: 'true', tot: 'bool' }], wires: [['r1']] }, { id: 'r1', z, type: 'http response', wires: [] }, { id: 'j1', z, type: 'inject', repeat: '0.5', props: [{ p: 'payload' }], payload: '1', payloadType: 'num', wires: [['g1']] }, { id: 'g1', z, type: 'function', func: "flow.set('ticks', (flow.get('ticks') || 0) + 1);", wires: [[]] }];
       await web('/flows', json(flow(n))); /* It answers before what was drawn is running. */ await new Promise((r) => setTimeout(r, 200)); await web('/count?a=1'); await web('/count'); await web('/flows'); await web('/flow/t1'); await web('/nodes', { headers: { accept: 'application/json' } }); await web('/context/flow/t1/c'); await web('/settings'); await web('/count?b=2'); await web('/nothing');
+    },
+  },
+  /* A reader of news. Everything it knows is in a PostgreSQL that runs elsewhere: POSTGRES says where, as in postgres://postgres@127.0.0.1:5432. */
+  miniflux: {
+    from: 'miniflux/v2', only: ['internal', 'main.go', 'go.mod'], build: 'go build -o miniflux .', made: ['miniflux'], before: () => 'psql -q $POSTGRES -c "create database \\"$(basename $PWD)\\""', drawn: /(?<="hash":")[0-9a-f]+|(?<=nonce(=\\?"|-))[0-9a-f]+|(?<=csrf[^>]*(value|content)=")[^"]*|(?<="(feed_url|site_url|url|comments_url|icon_url)":")[^"]*/g,
+    start: (port) => ['sh', '-c', `DATABASE_URL="$POSTGRES/$(basename $PWD)?sslmode=disable" RUN_MIGRATIONS=1 CREATE_ADMIN=1 ADMIN_USERNAME=ann ADMIN_PASSWORD=secret-pass-1 FETCHER_ALLOW_PRIVATE_NETWORKS=1 LISTEN_ADDR=127.0.0.1:${port} exec ./miniflux`],
+    async use(web, n) {
+      const port = await site(), as = { authorization: 'Basic ' + Buffer.from('ann:secret-pass-1').toString('base64') }, get = (at) => web(at, { headers: as }), put = (at, o, how = 'POST') => web(at, json(o, how, as));
+      const { json: c } = await put('/v1/categories', { title: `Things ${n}` }); const { json: f } = await put('/v1/feeds', { feed_url: `http://127.0.0.1:${port}/n${n}`, category_id: c?.id }); await get(`/v1/feeds/${f?.feed_id}/entries`); await get('/v1/entries?status=unread&limit=4&order=published_at&direction=desc'); const { json: l } = await get('/v1/entries?limit=1&order=id&direction=desc'); const e = l?.entries?.[0]?.id; await put('/v1/entries', { entry_ids: [e], status: 'read' }, 'PUT'); await put(`/v1/entries/${e}/bookmark`, {}, 'PUT');
+      await put('/v1/users', { username: `user${n}`, password: 'secret-pass-2' }); await get('/v1/users'); await put(`/v1/categories/${c?.id}`, { title: `Other ${n}` }, 'PUT'); if (n % 3 === 2) await web(`/v1/feeds/${f?.feed_id}`, { method: 'DELETE', headers: as }); await get('/v1/categories?counts=true'); await get('/v1/feeds/counters'); await get('/v1/me'); await get('/v1/export'); await web('/'); await web('/nothing');
     },
   },
   kanboard: {
