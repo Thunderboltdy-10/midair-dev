@@ -6,7 +6,7 @@ concurrency: { group: "${{ github.workflow }}-${{ github.ref }}", cancel-in-prog
 permissions: { contents: read }
 jobs:
   windows:
-    strategy: { fail-fast: false, matrix: { include: [{ os: windows-latest, more: deno bun nim erlang elixir racket sbcl groovy scala lua swipl }, { os: windows-11-arm, more: deno }] } }
+    strategy: { fail-fast: false, matrix: { include: [{ os: windows-latest, more: deno bun nim erlang elixir racket sbcl groovy scala zig gcc }, { os: windows-11-arm, more: deno }] } }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
@@ -16,9 +16,9 @@ jobs:
       - run: cd rust; cargo build --release -p midair-run -p midair-outside
       # What takes too long to get is left out, and what is not there is said to be so by the test itself.
       - run: |
-          Set-ExecutionPolicy RemoteSigned -Scope CurrentUser -Force; irm get.scoop.sh -OutFile s.ps1; ./s.ps1 -RunAsAdmin | Out-Null; $env:PATH += ";$HOME\scoop\shims"; "$HOME\scoop\shims" >> $env:GITHUB_PATH
-          foreach ($p in -split "${{ matrix.more }}") { $j = Start-Job { param($p) scoop install $p 2>&1 } -ArgumentList $p; if (-not (Wait-Job $j -Timeout 150)) { Stop-Job $j; "$p took too long" } else { (Receive-Job $j | Select-Object -Last 1) } }
-          if (Get-Command ghc -ErrorAction SilentlyContinue) { $j = Start-Job { cabal update 2>&1 | Out-Null; cabal install --lib network 2>&1 }; Wait-Job $j -Timeout 240 | Out-Null; Receive-Job $j | Select-Object -Last 1 }
+          Set-ExecutionPolicy RemoteSigned -Scope CurrentUser -Force; irm get.scoop.sh -OutFile s.ps1; ./s.ps1 -RunAsAdmin | Out-Null; $env:PATH += ";$HOME\scoop\shims"; "$HOME\scoop\shims" >> $env:GITHUB_PATH; # The programs themselves come before what only starts them.
+          foreach ($p in -split "${{ matrix.more }}") { $j = Start-Job { param($p) scoop install $p 2>&1 } -ArgumentList $p; if (-not (Wait-Job $j -Timeout 150)) { Stop-Job $j; "$p took too long" } else { (Receive-Job $j | Select-Object -Last 1) }; foreach ($d in "", "\bin") { if (Test-Path "$HOME\scoop\apps\$p\current$d") { "$HOME\scoop\apps\$p\current$d" >> $env:GITHUB_PATH } } }
+          if (Get-Command ghc -ErrorAction SilentlyContinue) { $j = Start-Job { cabal update 2>&1 | Out-Null; cabal install --lib network bytestring time 2>&1 }; Wait-Job $j -Timeout 240 | Out-Null; Receive-Job $j | Select-Object -Last 1 }
           exit 0
       - run: node test/again/run.js
         env: { PATIENCE: 20000 }

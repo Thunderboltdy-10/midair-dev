@@ -5,7 +5,7 @@ main() ->
     Name = "ONE", Price = 5, Token = [io_lib:format("~2.16.0b", [X]) || <<X>> <= crypto_free(16)],
     Shop = spawn(fun() -> shop(Name, Price, Token, 0, 0) end),
     {ok, L} = gen_tcp:listen(list_to_integer(os:getenv("PORT")), [binary, {active, false}, {reuseaddr, true}, {packet, http_bin}, {nodelay, true}]), accept(L, Shop).
-crypto_free(N) -> {ok, F} = file:open("/dev/urandom", [read, binary, raw]), {ok, B} = file:read(F, N), file:close(F), B.
+crypto_free(N) -> case file:open("/dev/urandom", [read, binary, raw]) of {ok, F} -> {ok, B} = file:read(F, N), file:close(F), B; _ -> crypto:strong_rand_bytes(N) end.
 accept(L, Shop) -> {ok, S} = gen_tcp:accept(L), P = spawn(fun() -> receive go -> serve(S, Shop) end end), gen_tcp:controlling_process(S, P), P ! go, accept(L, Shop).
 shop(Name, Price, Token, N0, T0) ->
     receive {sale, Who} ->

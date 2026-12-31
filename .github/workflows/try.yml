@@ -5,7 +5,7 @@ permissions: { contents: read }
 jobs:
   windows:
     runs-on: ${{ matrix.os }}
-    strategy: { fail-fast: false, matrix: { include: [{ os: windows-11-arm, what: files/run.js node }, { os: windows-latest, what: run.js r } ] } }
+    strategy: { fail-fast: false, matrix: { include: [{ os: windows-11-arm, what: files/run.js node python go }, { os: windows-latest, what: run.js r r tcl tcl tcl tcl } ] } }
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4

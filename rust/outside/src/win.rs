@@ -56,8 +56,10 @@ unsafe fn works<R>(f: impl FnOnce() -> R) -> R { let Some(w) = again() else { re
 unsafe fn outside<R>(f: impl FnOnce() -> R) -> R { let Some(w) = again().filter(|_| !ours()) else { return f() }; let me = tid(); let s = w.outside.iter().find(|s| s.compare_exchange(0, me, SeqCst, Relaxed).is_ok()); let r = f(); if let Some(s) = s { s.store(0, SeqCst); } r }
 /// Whether something that is open lies on a disk.
 unsafe fn on_disk(h: H) -> bool { #[link(name = "ntdll", kind = "raw-dylib")] extern "system" { fn NtQueryVolumeInformationFile(h: H, i: P, b: P, n: u32, c: u32) -> St; } let (mut i, mut b) = ([0usize; 2], [0u32; 2]); NtQueryVolumeInformationFile(h, i.as_mut_ptr() as P, b.as_mut_ptr() as P, 8, 4) >= 0 && matches!(b[0], 7 | 8 | 0x14) }
-unsafe fn within<R>(f: impl FnOnce() -> R) -> R { let e = GetLastError(); let was = IN.replace(true); let r = f(); IN.set(was); SetLastError(e); r }
-fn ours() -> bool { IN.get() }
+unsafe fn within<R>(f: impl FnOnce() -> R) -> R { if !lives() { return f(); } let e = GetLastError(); let was = IN.replace(true); let r = f(); IN.set(was); SetLastError(e); r }
+fn ours() -> bool { !lives() || IN.get() }
+/// Whether this thread has something of its own. One that ends has nothing any more, but the system still has it do this and that.
+#[inline] fn lives() -> bool { let p: usize; #[cfg(target_arch = "x86_64")] unsafe { std::arch::asm!("mov {}, gs:[0x58]", out(reg) p, options(nostack, readonly, preserves_flags)); } #[cfg(target_arch = "aarch64")] unsafe { std::arch::asm!("ldr {}, [x18, #0x58]", out(reg) p, options(nostack, readonly, preserves_flags)); } p != 0 }
 /// Asks midair something, and waits for the answer.
 fn ask(what: &str) -> Option<String> { let w = world()?; w.asking.fetch_add(1, SeqCst); let r = unsafe { within(|| put(what)) }; w.asking.fetch_sub(1, SeqCst); r }
 unsafe fn put(what: &str) -> Option<String> {
@@ -117,7 +119,10 @@ fn lag() -> i64 { world().map_or(0, |w| w.lag.load(Acquire)) }
 /// What the program's clock says.
 unsafe fn now() -> i64 { real_now() - lag() }
 /// The time of day as the program is told it. Whoever asks for it all the time does not make anything of every answer.
-unsafe fn day() -> i64 { let n = now(); let Some(w) = world() else { return n }; if ours() { return n; } std::thread_local! { static T: std::cell::Cell<(u64, u64, i64)> = const { std::cell::Cell::new((0, 0, 0)) }; } let turn = w.turn.load(SeqCst); let (was, k, last) = T.get(); let k = if was == turn { k } else { 0 }; if doubt() { within(|| tell_all(&format!("clock: {n} the {}th in {turn}", k + 1))); } let n = if k < OFTEN { let me = me().0; books().clock(w, who(), me, k, turn, n) } else { n }.max(if (last - n).abs() < 2 * SEC { last } else { 0 }); T.set((turn, k + 1, n)); n }
+unsafe fn day() -> i64 { let n = now(); let Some(w) = world() else { return n }; if ours() { return n; } std::thread_local! { static T: std::cell::Cell<(u64, u64, i64)> = const { std::cell::Cell::new((0, 0, 0)) }; } let turn = w.turn.load(SeqCst); let (was, k, last) = T.get(); let k = if was == turn { k } else { 0 }; if doubt() { within(|| tell_all(&format!("clock: {n} the {}th in {turn}", k + 1))); } let n = if k < OFTEN { let me = me().0; books().clock(w, CLOCK, who(), me, k, turn, n) } else { n }.max(if (last - n).abs() < 2 * SEC { last } else { 0 }); T.set((turn, k + 1, n)); n }
+/// The time that only ever goes on. What a program makes chance from at its start is often that as well, so there it is told the same again.
+unsafe fn steady(p: *mut i64) { let Some(w) = world() else { return }; if ours() { return; } let r = since_start_rate() as i128; let mut n = (*p as i128 * SEC as i128 / r) as i64 - w.lag.load(Acquire);
+    std::thread_local! { static T: std::cell::Cell<(u64, i64)> = const { std::cell::Cell::new((0, 0)) }; } let (k, last) = T.get(); if w.turn.load(SeqCst) == 0 && k < OFTEN { let me = me().0; n = books().clock(w, STEADY, who(), me, k, 0, n).max(last); T.set((k + 1, n)); } else if last != 0 { if n >= last || last - n > 2 * SEC { T.set((k, 0)); } else { n = last; } } *p = (n as i128 * r / SEC as i128) as i64; }
 fn filetime(n: i64) -> i64 { n / 100 + EPOCH }
 /// The system keeps the time since it was started on a page that everybody can read, in tenths of microseconds.
 unsafe fn since_start(at: usize) -> i64 { let p = at as *const AtomicU32; loop { let hi = (*p.add(1)).load(Acquire); let lo = (*p).load(Acquire); if (*p.add(2)).load(Acquire) == hi { return (hi as i64) << 32 | lo as i64; } } }
@@ -392,8 +397,8 @@ places! {
     "ntdll.dll" NtQueryAttributesFile(o: *mut Attributes, b: P) -> St { let r = match moved(o, 'r') { Some((x, _)) => real::NtQueryAttributesFile(&x.a as *const _ as _, b), None => real::NtQueryAttributesFile(o, b) }; looked(o, r); r }
     "ntdll.dll" NtQueryFullAttributesFile(o: *mut Attributes, b: P) -> St { let r = match moved(o, 'r') { Some((x, _)) => real::NtQueryFullAttributesFile(&x.a as *const _ as _, b), None => real::NtQueryFullAttributesFile(o, b) }; looked(o, r); r }
     "ntdll.dll" NtQueryInformationByName(o: *mut Attributes, i: P, b: P, n: u32, c: u32) -> St { let r = match moved(o, 'r') { Some((x, _)) => real::NtQueryInformationByName(&x.a as *const _ as _, i, b, n, c), None => real::NtQueryInformationByName(o, i, b, n, c) }; looked(o, r); r }
-    "ntdll.dll" RtlQueryPerformanceCounter(p: *mut i64) -> i32 { let r = real::RtlQueryPerformanceCounter(p); let l = lag(); if l != 0 && !ours() { *p -= (l as i128 * since_start_rate() as i128 / SEC as i128) as i64; } r }
-    "ntdll.dll" NtQueryPerformanceCounter(p: *mut i64, f: *mut i64) -> St { let r = real::NtQueryPerformanceCounter(p, f); let l = lag(); if r >= 0 && l != 0 && !ours() { *p -= (l as i128 * since_start_rate() as i128 / SEC as i128) as i64; } r }
+    "ntdll.dll" RtlQueryPerformanceCounter(p: *mut i64) -> i32 { let r = real::RtlQueryPerformanceCounter(p); steady(p); r }
+    "ntdll.dll" NtQueryPerformanceCounter(p: *mut i64, f: *mut i64) -> St { let r = real::NtQueryPerformanceCounter(p, f); if r >= 0 { steady(p); } r }
     "ntdll.dll" NtQuerySystemTime(p: *mut i64) -> St { *p = filetime(day()); 0 }
     "kernelbase.dll" GetSystemTimeAsFileTime(p: *mut i64) -> () { std::ptr::write_unaligned(p, filetime(day())); }
     "kernelbase.dll" GetSystemTimePreciseAsFileTime(p: *mut i64) -> () { std::ptr::write_unaligned(p, filetime(day())); }

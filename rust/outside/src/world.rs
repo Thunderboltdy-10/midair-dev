@@ -56,7 +56,7 @@ pub const PAGES: usize = 1 << 20;
 #[repr(C)] pub struct Entry { pub ready: AtomicU32, pub kind: u32, pub turn: u64, pub who: u64, pub me: u64, pub nth: u64, pub a: u64, pub b: u64 }
 #[repr(C)] pub struct Book { pub count: AtomicU64, /** Where to look first in the book of the life before, and what was already taken out of it. */ pub from: AtomicU64, pub used: [AtomicU64; PAGES / 64], pub list: [std::cell::UnsafeCell<Entry>; PAGES] }
 #[derive(Clone, Copy)] pub struct Books { pub own: *const Book, pub old: *const Book } unsafe impl Send for Books {} unsafe impl Sync for Books {}
-pub const CLOCK: u32 = u32::MAX; pub const OFTEN: u64 = 32;
+pub const CLOCK: u32 = u32::MAX; pub const STEADY: u32 = u32::MAX - 1; pub const OFTEN: u64 = 32;
 impl Books {
     fn put(&self, kind: u32, turn: u64, who: u64, me: u64, nth: u64, a: u64, b: u64) { if self.own.is_null() { return; } let o = unsafe { &*self.own }; if o.count.load(Relaxed) >= PAGES as u64 { return; } let i = o.count.fetch_add(1, SeqCst) as usize; if i >= PAGES { return; } let e = o.list[i].get(); unsafe { (*e).kind = kind; (*e).turn = turn; (*e).who = who; (*e).me = me; (*e).nth = nth; (*e).a = a; (*e).b = b; (*e).ready.store(1, Release); } }
     /// What fits best of what nobody has taken yet: the smaller the rank, the better.
@@ -67,13 +67,13 @@ impl Books {
             let (_, i) = best?; if own.used[i / 64].fetch_or(1 << (i % 64), SeqCst) >> (i % 64) & 1 == 0 { let e = unsafe { &*old.list[i].get() }; return Some((e.a, e.b)); } }
     }
     pub fn chance(&self, w: &World, who: u64, me: u64, nth: u64, b: &mut [u8]) {
-        let (turn, kind) = (w.turn.load(SeqCst), b.len().min(CLOCK as usize - 1) as u32); let then = if w.again.load(SeqCst) != 0 { self.find(turn, |e| (e.kind == kind && e.who == who && e.turn.abs_diff(turn) < 2).then(|| (e.turn != turn, e.me != me))) } else { None };
+        let (turn, kind) = (w.turn.load(SeqCst), b.len().min(STEADY as usize - 1) as u32); let then = if w.again.load(SeqCst) != 0 { self.find(turn, |e| (e.kind == kind && e.who == who && e.turn.abs_diff(turn) < 2).then(|| (e.turn != turn, e.me != me))) } else { None };
         let (k, n) = then.unwrap_or_else(|| (mix(mix(who, me), w.salt.load(SeqCst)), nth)); self.put(kind, turn, who, me, nth, k, n); let seed = w.seed.get();
         for (i, c) in b.chunks_mut(64).enumerate() { let k = block(&seed, i as u32, [k as u32, (k >> 32) as u32 ^ (n >> 32) as u32, n as u32]); c.copy_from_slice(&k[..c.len()]); }
     }
     /// `nth`: how many times this thread asked for the time since the last thing came in.
-    pub fn clock(&self, w: &World, who: u64, me: u64, nth: u64, turn: u64, now: i64) -> i64 {
-        let near = |e: &Entry| (e.a as i64).abs_diff(now); let then = if w.again.load(SeqCst) != 0 { self.find(turn, |e| (e.kind == CLOCK && e.who == who && e.turn == turn && if e.me == me { e.nth == nth && near(e) < 2_000_000_000 } else { near(e) < 50_000_000 }).then(|| (e.me != me, near(e)))) } else { None };
-        let t = then.map_or(now, |x| x.0 as i64); self.put(CLOCK, turn, who, me, nth, t as u64, 0); t
+    pub fn clock(&self, w: &World, kind: u32, who: u64, me: u64, nth: u64, turn: u64, now: i64) -> i64 {
+        let near = |e: &Entry| (e.a as i64).abs_diff(now); let then = if w.again.load(SeqCst) != 0 { self.find(turn, |e| (e.kind == kind && e.who == who && e.turn == turn && if e.me == me { e.nth == nth && near(e) < 2_000_000_000 } else { near(e) < 50_000_000 }).then(|| (e.me != me, near(e)))) } else { None };
+        let t = then.map_or(now, |x| x.0 as i64); self.put(kind, turn, who, me, nth, t as u64, 0); t
     }
 }

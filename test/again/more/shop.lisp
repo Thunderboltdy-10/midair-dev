@@ -1,7 +1,7 @@
 (require :sb-bsd-sockets) (require :sb-posix)
 (defparameter *name* "ONE") (defparameter *price* 5)
 (defvar *n* 0) (defvar *total* 0) (defvar *lock* (sb-thread:make-mutex))
-(defvar *token* (with-open-file (f "/dev/urandom" :element-type '(unsigned-byte 8)) (format nil "~{~2,'0x~}" (loop repeat 16 collect (read-byte f)))))
+(defvar *token* (if (probe-file "/dev/urandom") (with-open-file (f "/dev/urandom" :element-type '(unsigned-byte 8)) (format nil "~{~2,'0x~}" (loop repeat 16 collect (read-byte f)))) (format nil "~x" (random (expt 2 128) (make-random-state t)))))
 (defun sale ()
   (sb-thread:with-mutex (*lock*)
     (incf *n*) (incf *total* *price*)
