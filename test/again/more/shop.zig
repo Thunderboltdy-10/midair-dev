@@ -38,6 +38,6 @@ pub fn main() !void {
     var r: [16]u8 = undefined;
     std.crypto.random.bytes(&r);
     token = std.fmt.bytesToHex(r, .lower);
-    var l = try (try std.net.Address.parseIp("0.0.0.0", try std.fmt.parseInt(u16, std.posix.getenv("PORT").?, 10))).listen(.{ .reuse_address = true });
+    var l = try (try std.net.Address.parseIp("0.0.0.0", try std.fmt.parseInt(u16, try std.process.getEnvVarOwned(std.heap.page_allocator, "PORT"), 10))).listen(.{ .reuse_address = true });
     while (true) { const t = try std.Thread.spawn(.{}, serve, .{try l.accept()}); t.detach(); }
 }

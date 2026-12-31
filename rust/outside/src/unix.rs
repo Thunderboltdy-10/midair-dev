@@ -2,7 +2,7 @@
 use libc::*;
 use std::sync::atomic::{AtomicI64, AtomicPtr, AtomicU32, AtomicU64, Ordering::*};
 
-include!("world.rs");
+include!("world.rs"); include!("room.rs");
 
 /// What is in here must not show in the program: not even in where the program's own things are in its memory, since some draw their luck from
 /// that. So this has a store of its own. Pieces are given out in sizes of powers of two, and a piece that is given back waits for the next one.

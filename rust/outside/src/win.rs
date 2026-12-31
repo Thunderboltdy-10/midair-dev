@@ -4,7 +4,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicI64, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
 
 type H = *mut c_void; type P = *mut c_void; type St = i32;
-include!("world.rs"); include!("inject.rs"); include!("length.rs"); include!("ticks.rs");
+include!("world.rs"); include!("room.rs"); include!("inject.rs"); include!("length.rs"); include!("ticks.rs");
 
 #[link(name = "kernel32")] extern "system" {
     fn GetEnvironmentVariableW(n: *const u16, b: *mut u16, k: u32) -> u32; fn ReadFile(f: H, b: P, n: u32, r: *mut u32, o: P) -> i32; fn WriteFile(f: H, b: *const c_void, n: u32, w: *mut u32, o: P) -> i32;

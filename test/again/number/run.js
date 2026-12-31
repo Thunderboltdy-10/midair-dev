@@ -13,5 +13,5 @@ let bad = 0; for (const name of process.argv.length > 2 ? process.argv.slice(2) 
     await check('ONE'); await call(); await check('ONE'); if (!windows) hups++; await check('ONE', windows ? '/' : '/self'); await call();
     for (let k = 1; k < 4; k++) { const at = said.length; writeFileSync(join(dir, file), readFileSync(join(dir, file), 'utf8').replace(/ONE|N\d/, `N${k}`)); make(); for (let i = 0; !/updated in/.test(said.slice(at)); i++) { if (i > 1000) throw new Error('nothing happened'); await wait(10); } await check(`N${k}`); await call(); await check(`N${k}`); if (!windows) hups++; await check(`N${k}`, windows ? '/' : '/self'); }
     console.log(`${name}: one number, and ${hups} signals that every version knows of`);
-  } catch (e) { bad = 1; console.log(`${name}: ${e.message}\n${said.trim().split('\n').slice(-6).join('\n')}`); } finally { p.kill(); await new Promise((ok) => p.exitCode !== null || p.signalCode ? ok() : p.on('exit', ok)); rmSync(dir, { recursive: true, force: true, maxRetries: 9 }); }
+  } catch (e) { bad = 1; console.log(`${name}: ${e.message}\n${said.trim().split('\n').slice(-40).join('\n')}`); } finally { p.kill(); await new Promise((ok) => p.exitCode !== null || p.signalCode ? ok() : p.on('exit', ok)); rmSync(dir, { recursive: true, force: true, maxRetries: 9 }); }
 } process.exit(bad);
