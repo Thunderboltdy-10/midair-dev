@@ -172,8 +172,8 @@ where
 
 /-! ## Reading and writing
 
-Two forms are read. In the one a build tool writes, parts are in any order and refer to each other by name. In the one that is signed, they are
-in order and refer to each other by place, and everything is as short as it can be. -/
+Parts refer to each other by their place in the list, and to what is put into cells by its place in a table of texts, because the same few texts come
+back very often. A build tool may have both lists in any order. In the form that is signed they are in order. -/
 
 def Kind.num : Kind → Nat | .code => 0 | .cell => 1 | .contract => 2 | .start => 3
 def Kind.of? : Nat → Option Kind | 0 => some .code | 1 => some .cell | 2 => some .contract | 3 => some .start | _ => none
@@ -186,28 +186,29 @@ def Val.text? : Val → Option Name | .text t => some t | _ => none
 def Val.list? : Val → Option (List Val) | .list l => some l | _ => none
 def Val.many {α : Type} (f : Val → Option α) : Val → Option (List α) | .list l => l.mapM f | _ => none
 
-def Part.val (p : Part) : Val :=
-  .list [.text p.name, .num p.role, .num p.kind.num, .text p.digest, .num p.marks, .list (p.uses.map .num),
-    .list (match p.first with | none => [] | some f => [.text f]), .list (p.writes.map fun w => .list [.num w.1, .text w.2]), .list (p.holds.map .num)]
-def Map.val (m : Map) : Val := .list [.num 1, .text m.app, .text m.build, .list (m.roles.map .text), .list (m.parts.toList.map Part.val)]
+/-- Reads places in turn: who puts something in, and what. -/
+def fillsOf (texts : Array Name) : List Val → List (Nat × Name) → Option (List (Nat × Name))
+  | [], out => some out.reverse
+  | .num u :: .num t :: l, out => match texts[t]? with | some n => fillsOf texts l ((u, n) :: out) | none => none
+  | _, _ => none
 
-/-- Reads a part whose references are read by `ref`. -/
-def Part.read (ref : Val → Option Nat) : Val → Option Part
-  | .list [.text name, .num role, .num kind, .text digest, .num marks, uses, first, writes, holds] => do
+def Part.read (texts : Array Name) : Val → Option Part
+  | .list [.text name, .num role, .num kind, .text digest, .num marks, uses, first, .list writes, holds] => do
     let kind ← Kind.of? kind
     guard (marks < 32)
-    let uses ← uses.many ref
+    let uses ← uses.many Val.nat?
     let first ← match first with | .list [] => some none | .list [.text f] => some (some f) | _ => none
-    let writes ← writes.many fun | .list [u, .text t] => (ref u).map (·, t) | _ => none
-    let holds ← holds.many ref
+    let writes ← fillsOf texts writes []
+    let holds ← holds.many Val.nat?
     some { name, role, kind, digest, uses, first, writes, holds, root := marks % 2 == 1, unknown := marks / 2 % 2 == 1, hidden := marks / 4 % 2 == 1, uncounted := marks / 8 % 2 == 1, late := marks / 16 % 2 == 1 }
   | _ => none
 
 /-- The form that is signed. -/
 def Map.read : Val → Option Map
-  | .list [.num 1, .text app, .text build, roles, parts] => do
+  | .list [.num 2, .text app, .text build, roles, texts, parts] => do
     let roles ← roles.many Val.text?
-    let parts ← parts.many (Part.read Val.nat?)
+    let texts ← texts.many Val.text?
+    let parts ← parts.many (Part.read texts.toArray)
     let m : Map := { app, build, roles, parts := parts.toArray }
     if m.tidy then some m else none
   | _ => none
@@ -216,7 +217,7 @@ theorem Map.read_tidy {v : Val} {m : Map} (h : Map.read v = some m) : m.tidy = t
   unfold Map.read at h
   split at h
   · simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at h
-    obtain ⟨_, _, _, _, h⟩ := h
+    obtain ⟨_, _, _, _, _, _, h⟩ := h
     split at h
     · next t => simp only [Option.some.injEq] at h; subst h; exact t
     · simp at h
@@ -227,21 +228,41 @@ def dedup {α : Type} [BEq α] (l : List α) : List α :=
   (l.foldl (fun out a => match out with | b :: _ => if a == b then out else a :: out | [] => [a]) []).reverse
 def sortNats (l : List Nat) : List Nat := dedup (l.mergeSort (· ≤ ·))
 
-/-- From the form a build tool writes to the one that is signed. The order in which a tool found things makes no difference. -/
-def Map.make : Val → Except Name Map
-  | .list [.num 1, .text app, .text build, roles, .list parts] => Id.run do
-    let bad (s : String) : Except Name Map := .error s.toUTF8.toList
-    let some roles := roles.many Val.text? | bad "roles"
-    let nameOf : Val → Name := fun | .list (.text n :: _) => n | _ => []
-    let sorted := (parts.toArray.map fun p => (nameOf p, p)).toList.mergeSort (fun a b => !Name.lt b.1 a.1)
-    let blank : Part := default
-    let index : Map := { app, build, roles, parts := (sorted.map fun p => { blank with name := p.1 }).toArray }
-    let mut out := #[]
-    for (n, p) in sorted do
-      let some q := Part.read (fun | .text t => index.find t | _ => none) p | return .error n
-      out := out.push { q with uses := sortNats q.uses, holds := sortNats q.holds, writes := dedup (q.writes.mergeSort fun a b => a.1 < b.1 || a.1 == b.1 && !Name.lt b.2 a.2) }
-    let m : Map := { index with parts := out }
-    if m.tidy then .ok m else bad "two parts with one name, or a role that is not there"
+/-- In order, and where each one has gone. -/
+def ranks (l : List Name) : List (Name × Nat) × Array Nat := Id.run do
+  let order := l.zipIdx.mergeSort fun a b => !Name.lt b.1 a.1
+  let mut out := Array.replicate order.length 0
+  let mut i := 0
+  for (_, was) in order do
+    out := out.set! was i
+    i := i + 1
+  return (order, out)
+
+def moved (to : Array Nat) : Val → Option Nat | .num i => to[i]? | _ => none
+def movedPairs (parts texts : Array Nat) : List Val → List (Nat × Nat) → Option (List (Nat × Nat))
+  | [], out => some out
+  | .num u :: .num t :: l, out => match parts[u]?, texts[t]? with | some u, some t => movedPairs parts texts l ((u, t) :: out) | _, _ => none
+  | _, _ => none
+def flat (l : List (Nat × Nat)) : List Val := (l.foldl (fun out p => .num p.2 :: .num p.1 :: out) []).reverse
+
+/-- From the form a build tool writes to the one that is signed. The order in which a tool found things makes no difference. What comes out can be read. -/
+def Map.make : Val → Except Name Val
+  | .list [.num 2, .text app, .text build, roles, texts, .list parts] => Id.run do
+    let bad (s : String) : Except Name Val := .error s.toUTF8.toList
+    let some texts := texts.many Val.text? | bad "texts"
+    let (texts, toText) := ranks texts
+    let given := parts.toArray
+    let (order, toPart) := ranks (parts.map fun | .list (.text n :: _) => n | _ => [])
+    let mut out := []
+    for (n, i) in order do
+      let some (.list [name, role, kind, digest, marks, uses, first, .list writes, holds]) := given[i]? | return .error n
+      let some uses := uses.many (moved toPart) | return .error n
+      let some writes := movedPairs toPart toText writes [] | return .error n
+      let some holds := holds.many (moved toPart) | return .error n
+      let writes := dedup (writes.mergeSort fun a b => a.1 < b.1 || a.1 == b.1 && a.2 ≤ b.2)
+      out := .list [name, role, kind, digest, marks, .list ((sortNats uses).map .num), first, .list (flat writes), .list ((sortNats holds).map .num)] :: out
+    let v : Val := .list [.num 2, .text app, .text build, roles, .list (texts.map fun t => .text t.1), .list out.reverse]
+    if (Map.read v).isSome then .ok v else bad "two parts with one name, or something that is not in its form"
   | _ => .error "form".toUTF8.toList
 
 end Midair

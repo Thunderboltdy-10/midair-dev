@@ -92,7 +92,7 @@ def maps (a b : Val) : Option (Map × Map) := do some (← Map.read a, ← Map.r
 def answer (c : Core) (op : Nat) (v : Val) : Core × Val :=
   match op, v with
   -- 0: from what a build tool found to the map that is signed.
-  | 0, v => (c, match Map.make v with | .ok m => .list [.num 1, m.val] | .error e => .list [.num 0, .text e])
+  | 0, v => (c, match Map.make v with | .ok m => .list [.num 1, m] | .error e => .list [.num 0, .text e])
   -- 1: a plan for two maps, or why there is none.
   | 1, .list [a, b] => (c, match maps a b with
     | none => fault "map"

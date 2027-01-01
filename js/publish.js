@@ -37,7 +37,7 @@ export function release(o) {
   const steps = [], report = [];
   for (const n of before) {
     const old = readRecord(fs.readFileSync(path.join(o.work, n + '.release'))); if (old.build === build || steps.some((s) => s.base === old.build)) continue; const oldMap = unpack(fs.readFileSync(path.join(objects, old.map.digest))), r = core.plan(oldMap, map);
-    if (r.reasons) { report.push({ from: n, reasons: r.reasons }); continue; } const p = readPlan(r.plan), names = new Set(oldMap[4].map((x) => x[0]));
+    if (r.reasons) { report.push({ from: n, reasons: r.reasons }); continue; } const p = readPlan(r.plan), names = new Set(oldMap[5].map((x) => x[0]));
     try { steps.push({ base: old.build, plan: put(pack(r.plan)), patches: o.code.map((c) => ({ role: c.role, ...put(make[c.role].patch(p.swaps, p.runs, names)) })) }); report.push({ from: n, waits: p.waits }); } catch (e) { report.push({ from: n, reasons: [{ why: 0, text: e.message, part: '' }] }); }
   }
   const record = write({ app: o.app, channel, sequence, build, loader: LOADER, platforms: o.platforms ?? [], files, map: put(pack(map)), steps }); readRecord(record);

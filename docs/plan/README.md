@@ -24,7 +24,7 @@
 | 0 · Expose the risk | **Done.** [The experiment](../../trials/mixed/README.md) gives a mixed result even when both sides are ready at the same time. |
 | 1 · Shared core | **Done, and proven** for the functions that are shipped. [What is and is not proven](../../core/README.md). |
 | 2 · Real delivery | **Works, tested.** Signed releases with TUF, a decision on the disk that survives a stop at each step. |
-| 3 · Installed desktop | **Works** with an installer on Linux x64, Windows x64 and macOS on both processors ([run](https://github.com/Thunderboltdy-10/midair-dev/actions/runs/53198608494), at 28bbca0). Linux and Windows on ARM: open. |
+| 3 · Installed desktop | **Works** with an installer on Linux, Windows and macOS, each on both kinds of processor ([run](https://github.com/Thunderboltdy-10/midair-dev/actions/runs/53200358547), at 8f43213). |
 | 4 · Reliability and proof | **Begun.** The background can die before an update. Long runs, many updates in a row and a second application: not tried. |
 | 5 · Breadth | **Not begun.** |
 
@@ -32,9 +32,9 @@ The installed run is [one program for all systems](../../test/desktop/installed.
 
 What this does not show: the applications are signed with test keys and not for any store, notarization is not tried, the user of the build machines on Windows and macOS has more rights than most, and the editor was written for this.
 
-**Known limits.** One window. Only releases whose kept data means the same ([what that allows](../javascript.md#when-an-update-can-go-in-live)). Programs the size of React are followed far too slowly.
+**Known limits.** One window. Only releases whose kept data means the same ([what that allows](../javascript.md#when-an-update-can-go-in-live)). A program with React in it can be followed (five seconds for 675 KB), but not even another text can go in live: React keeps what it has shown, and compares with it.
 
-**Next.** Follow large programs in reasonable time, many updates in a row, then a second application and a field that is added to something kept.
+**Next.** Many updates in a row, a way for what is only kept to be shown (as in React), then a second application and a field that is added to something kept.
 
 ## When the core is ready for its first host
 

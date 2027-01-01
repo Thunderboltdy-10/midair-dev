@@ -2,7 +2,7 @@
 // a new version takes the place of the one that runs. It contains nothing of the application, and no update changes it.
 import { app, BrowserWindow, ipcMain, MessageChannelMain, net, protocol, utilityProcess } from 'electron';
 import fs from 'node:fs'; import path from 'node:path'; import { fileURLToPath } from 'node:url';
-import { Core } from '../core.js'; import { Coordinator } from '../coordinator.js'; import { Store, RecoveryNeeded } from '../store.js'; import { Updater } from '../updater.js'; import { controlServer } from '../node/control-server.js';
+import { Core } from '../core.js'; import { Coordinator } from '../coordinator.js'; import { Store, RecoveryNeeded } from '../store.js'; import { Updater } from '../updater.js'; import { controlServer } from '../node/control-server.js'; import { examineElsewhere } from '../node/examine-elsewhere.js';
 const here = path.dirname(fileURLToPath(import.meta.url)), TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json', '.woff2': 'font/woff2' };
 const CSP = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
@@ -43,7 +43,7 @@ export function midair(o) {
   };
   app.on('before-quit', () => { app.quitting = true; }); app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } }); app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); }); app.on('will-quit', () => control?.close());
   app.whenReady().then(async () => {
-    const updater = new Updater({ core, store, dir, root: fs.readFileSync(path.join(first, 'root.json')), url: o.url, channel: o.channel ?? 'stable', platform, fetch: net.fetch.bind(net) });
+    const updater = new Updater({ core, store, dir, root: fs.readFileSync(path.join(first, 'root.json')), url: o.url, channel: o.channel ?? 'stable', platform, fetch: net.fetch.bind(net), examine: examineElsewhere(path.join(here, 'examine-worker.js'), wasm) });
     try { running = store.start(); } catch (e) { note({ result: 'recovery needed', why: String(e.message) }); if (!(e instanceof RecoveryNeeded) && !/missing or was changed/.test(e.message)) throw e; const r = await updater.check(store.shipped).catch(() => null); if (!r?.record) { const { dialog } = await import('electron'); dialog.showErrorBox(app.getName(), 'The installed version is damaged and could not be repaired. Connect to the internet and open the application again, or install it once more.'); app.exit(1); return; } store.decide(r.record.build); store.secure(); running = r.record; }
     coord = new Coordinator(core.another(), { version: running.build, send: (to, order) => members.get(to)?.say(['order', order]), store: async (v) => { store.decide(v); return true; }, look: async () => (store.decided()?.build ?? store.shipped.build), admit: (who, version) => members.get(who)?.admit?.(version),
       result: ({ result, more }) => { note({ result, sequence: next?.record.sequence, more }); if (result === 'active' && next) running = next.record; if (result === 'complete') { next = null; store.secure(); store.clean([running.build]); } } });

@@ -12,7 +12,8 @@ export class Unit {
 const isFn = (n) => n.type === 'FunctionDeclaration' || n.type === 'FunctionExpression' || n.type === 'ArrowFunctionExpression';
 const skip = new Set(['type', 'start', 'end', 'loc', 'range', 'raw', 'unit', 'scope', 'ref', 'parent', 'sourceType']);
 /** The nodes inside a node, in the order of the text. */
-export function* inside(n) { for (const k in n) { if (skip.has(k)) continue; const v = n[k]; if (Array.isArray(v)) { for (const x of v) if (x && typeof x.type === 'string') yield x; } else if (v && typeof v.type === 'string') yield v; } }
+const kids = new WeakMap();
+export const inside = (n) => { let l = kids.get(n); if (l) return l; l = []; for (const k in n) { if (skip.has(k)) continue; const v = n[k]; if (Array.isArray(v)) { for (const x of v) if (x && typeof x.type === 'string') l.push(x); } else if (v && typeof v.type === 'string') l.push(v); } kids.set(n, l); return l; };
 
 /** Names in a pattern such as `{ a, b: [c] }`. */
 export function* names(p) {
