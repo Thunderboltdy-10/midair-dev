@@ -11,5 +11,5 @@ const ask = () => new Promise((ok, no) => { const r = http.get({ port, host: '12
 const took = []; try {
   for (let i = 0; ; i++) { try { await ask(); break; } catch (e) { if (i > 400) throw e; await wait(20); } }
   for (let n = 1; n <= 8; n++) { const was = said.split('updated in').length, at = Date.now(); writeFileSync(join(dir, 'shop.js'), shop('V' + n)); for (let i = 0; said.split('updated in').length === was; i++) { if (/did not work/.test(said) || Date.now() - at > 60000) throw new Error('nothing happened'); await wait(10); } took.push(Date.now() - at); await wait(50); const r = await ask(); if (r !== `V${n} 0 times gone, never`) throw new Error('it says ' + r); }
-  console.log('always: 8 new versions, and none of them ever missed a file; ' + took.join(', ') + ' ms after the changes');
+  console.log('always: 8 new versions, and none of them ever missed a file; ' + took.join(', ') + ' ms after the changes'); /* Why it took that long. */ for (const l of said.match(/updated in .*|the clock went on .*/g) ?? []) console.log('  ' + l);
 } catch (e) { bad = 1; console.log(e.message, said.slice(process.env.MIDAIR_LOUD ? -9000 : -1500)); } if (p.exitCode === null) { p.kill(); await new Promise((r) => p.on('exit', r)); } away(dir); process.exit(bad);
