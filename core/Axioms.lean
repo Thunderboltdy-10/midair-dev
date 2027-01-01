@@ -9,3 +9,5 @@ import Midair
 #print axioms Midair.missed_nothing
 #print axioms Midair.still_there
 #print axioms Midair.nothing_wild
+#print axioms Midair.Place.judge_take
+#print axioms Midair.decided_or_not

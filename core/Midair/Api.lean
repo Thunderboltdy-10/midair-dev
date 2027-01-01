@@ -1,5 +1,6 @@
 import Midair.Planner
 import Midair.Coord
+import Midair.Release
 /-!
 # The one door
 
@@ -120,6 +121,17 @@ def answer (c : Core) (op : Nat) (v : Val) : Core × Val :=
       match c.member with | none => .list [] | some m => .list [.num m.gate.num, .num m.attempt, .num m.jobs.length, .num (if m.busy then 1 else 0),
         .list (m.jobs.filterMap fun j => if j.atHome && m.waits.contains j.name then some (.text j.name) else none), .text m.version],
       match c.coord with | none => .list [] | some k => .list [.num k.phase.num, .num k.attempt, .text k.version, .list (k.members.map .num), .list (k.waiting.map .num)]])
+  -- 8: is this release for us?
+  | 8, .list [.list [.text a, .text ch, .text pl, .num l, .text b, .num s], .list (.num 1 :: .text ra :: .text rch :: .num rs :: .text rb :: .num rl :: rp :: bases :: _)] =>
+    (c, match rp.many Val.text?, bases.many Val.text? with
+      | some rp, some bases => match ({ app := a, channel := ch, platform := pl, loader := l, build := b, sequence := s } : Place).judge { app := ra, channel := rch, sequence := rs, build := rb, loader := rl, platforms := rp, bases } with
+        | .take => .list [.num 0] | .same => .list [.num 1] | .noWay => .list [.num 2] | .refuse w => .list [.num 3, .num w]
+      | _, _ => fault "release")
+  -- 9: what was decided last, and where the next decision goes.
+  | 9, .list [.list [.num wa, .num ca, .text ba], .list [.num wb, .num cb, .text bb]] =>
+    let a : Slot := ⟨wa == 1, ca, ba⟩
+    let b : Slot := ⟨wb == 1, cb, bb⟩
+    (c, .list [.num (nextPlace a b), match decided a b with | none => .list [] | some s => .list [.num s.count, .text s.build]])
   | _, _ => (c, fault "question")
 
 @[export midair_call]
