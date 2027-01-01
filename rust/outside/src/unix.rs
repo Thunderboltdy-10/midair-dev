@@ -272,8 +272,10 @@ unsafe fn looked(d: c_int, p: P8, r: c_int) {
 /// How often the program went to another directory.
 static WHERE: AtomicU32 = AtomicU32::new(0);
 const LIST: c_int = -1;
-unsafe fn note(b: &mut [u8], n: usize) {
-    let Some(w) = world() else { return }; let h = b[..n].iter().fold(11, |h, c| mix(h, *c as u64)) | 1; let s = &w.said[(h >> 8) as usize % 8192]; if s.load(Relaxed) == h { return; }
+unsafe fn note(b: &mut [u8], n: usize) { write_down(b, n, false); }
+/// `again`: also if that was said before.
+unsafe fn write_down(b: &mut [u8], n: usize, again: bool) {
+    let Some(w) = world() else { return }; let h = b[..n].iter().fold(11, |h, c| mix(h, *c as u64)) | 1; let s = &w.said[(h >> 8) as usize % 8192]; if !again && s.load(Relaxed) == h { return; }
     let Some(d) = env(c"MIDAIR_LIFE") else { return }; let f = real!(open(P8, c_int, c_int) -> c_int)(join(d.to_bytes(), b"/files").as_ptr() as _, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0o600); if f >= 0 { b[n] = b'\n'; write(f, b.as_ptr() as _, n + 1); shut(f); s.store(h, Relaxed); } else if let Ok(t) = std::str::from_utf8(&b[..n]) { /* It cannot get there any more. */ let e = *errno(); if ask(&format!("noted {t}")).is_some() { s.store(h, Relaxed); } *errno() = e; }
 }
 /// The directory that a program has locked itself into: what it is called, where it is, and a way to ask the system that still works from in there.
@@ -348,7 +350,7 @@ thread_local! { static HAND: std::cell::Cell<bool> = const { std::cell::Cell::ne
 }
 /// Whoever wants to hear of a change hears of it before the one who made it goes on, as with the system itself.
 #[inline] unsafe fn told() { if again().is_some_and(|w| w.ears.load(Relaxed) != 0) { let e = *errno(); ask("told"); *errno() = e; } }
-#[cfg_attr(not(target_os = "macos"), no_mangle)] pub unsafe extern "C" fn close(f: c_int) -> c_int { #[cfg(target_os = "linux")] if EARS.load(Relaxed) != 0 { closed(f); } if a_die(f) { DICE[f as usize / 64].fetch_and(!(1 << (f % 64)), SeqCst); } let r = real!(close(c_int) -> c_int)(f); told(); r }
+#[cfg_attr(not(target_os = "macos"), no_mangle)] pub unsafe extern "C" fn close(f: c_int) -> c_int { #[cfg(target_os = "linux")] if EARS.load(Relaxed) != 0 { closed(f); } if a_die(f) { DICE[f as usize / 64].fetch_and(!(1 << (f % 64)), SeqCst); } /* Who only read from it changed nothing. */ let wrote = again().is_some_and(|w| w.ears.load(Relaxed) != 0) && { let e = *errno(); let k = fcntl(f, F_GETFL); *errno() = e; k >= 0 && k & O_ACCMODE != O_RDONLY }; let r = real!(close(c_int) -> c_int)(f); if wrote { told(); } r }
 /// Functions that take a path: which argument it is, what they do with it, and what they take besides it.
 macro_rules! paths { ($($how:literal $n:ident(p $(, $a:ident: $t:ty)*);)*) => { $(#[cfg_attr(not(target_os = "macos"), no_mangle)] pub unsafe extern "C" fn $n(p: P8 $(, $a: $t)*) -> c_int { let q = place(HERE, p, $how); let r = real!($n(P8 $(, $t)*) -> c_int)(or(p, &q) $(, $a)*); told(); r })* } }
 macro_rules! looks { ($($n:ident(p $(, $a:ident: $t:ty)*);)*) => { $(#[cfg_attr(not(target_os = "macos"), no_mangle)] pub unsafe extern "C" fn $n(p: P8 $(, $a: $t)*) -> c_int { let q = place(HERE, p, 'r'); let r = real!($n(P8 $(, $t)*) -> c_int)(or(p, &q) $(, $a)*); looked(HERE, p, r); r })* } }
@@ -365,8 +367,8 @@ paths_at! { 'w' utimensat(d, p, t: *const timespec, f: c_int); 'w' fchmodat(d, p
 #[cfg(target_os = "linux")] looks_at! { fstatat64(d, p, b: *mut stat64, f: c_int); statx(d, p, f: c_int, m: c_uint, b: *mut c_void); }
 /// How programs that were made for older systems ask what a file is like.
 #[cfg(all(target_os = "linux", target_env = "gnu"))] mod older { use super::*; #[cfg_attr(not(target_os = "macos"), no_mangle)] pub unsafe extern "C" fn __xstat(v: c_int, p: P8, b: *mut stat) -> c_int { let q = place(HERE, p, 'r'); let r = real!(__xstat(c_int, P8, *mut stat) -> c_int)(v, or(p, &q), b); looked(HERE, p, r); r } #[cfg_attr(not(target_os = "macos"), no_mangle)] pub unsafe extern "C" fn __lxstat(v: c_int, p: P8, b: *mut stat) -> c_int { let q = place(HERE, p, 'r'); real!(__lxstat(c_int, P8, *mut stat) -> c_int)(v, or(p, &q), b) } #[cfg_attr(not(target_os = "macos"), no_mangle)] pub unsafe extern "C" fn __xstat64(v: c_int, p: P8, b: *mut stat) -> c_int { let q = place(HERE, p, 'r'); let r = real!(__xstat64(c_int, P8, *mut stat) -> c_int)(v, or(p, &q), b); looked(HERE, p, r); r } #[cfg_attr(not(target_os = "macos"), no_mangle)] pub unsafe extern "C" fn __lxstat64(v: c_int, p: P8, b: *mut stat) -> c_int { let q = place(HERE, p, 'r'); real!(__lxstat64(c_int, P8, *mut stat) -> c_int)(v, or(p, &q), b) } }
-/// A file that was written under another name first.
-unsafe fn moved(p: P8) { if world().is_none() { return; } let e = *errno(); if let Some(r) = really(p) { let s = r.to_bytes(); if s.len() < 4096 { let mut b = [0u8; 4100]; b[0] = b'w'; b[1..=s.len()].copy_from_slice(s); note(&mut b, s.len() + 1); } } *errno() = e; }
+/// A file that was written under another name first. With a directory comes all that is in it, each time.
+unsafe fn moved(p: P8) { if world().is_none() { return; } let e = *errno(); if let Some(r) = really(p) { let s = r.to_bytes(); if s.len() < 4096 { let mut b = [0u8; 4100]; let all = { let mut s: stat = std::mem::zeroed(); real!(lstat(P8, *mut stat) -> c_int)(r.as_ptr(), &mut s) == 0 && s.st_mode & S_IFMT == S_IFDIR }; b[0] = if all { b'm' } else { b'w' }; b[1..=s.len()].copy_from_slice(s); write_down(&mut b, s.len() + 1, all); } } *errno() = e; }
 #[cfg_attr(not(target_os = "macos"), no_mangle)] pub unsafe extern "C" fn rename(a: P8, b: P8) -> c_int { renameat(HERE, a, HERE, b) }
 #[cfg_attr(not(target_os = "macos"), no_mangle)] pub unsafe extern "C" fn renameat(d: c_int, a: P8, e: c_int, b: P8) -> c_int { let (x, y) = (place(d, a, 'm'), place(e, b, 'm')); let r = real!(renameat(c_int, P8, c_int, P8) -> c_int)(d, or(a, &x), e, or(b, &y)); told(); if r == 0 && y.is_none() && (e == HERE || *b == b'/' as c_char) { moved(b); } r }
 #[cfg(target_os = "linux")] #[cfg_attr(not(target_os = "macos"), no_mangle)] pub unsafe extern "C" fn renameat2(d: c_int, a: P8, e: c_int, b: P8, f: c_uint) -> c_int { let (x, y) = (place(d, a, 'm'), place(e, b, 'm')); let r = real!(renameat2(c_int, P8, c_int, P8, c_uint) -> c_int)(d, or(a, &x), e, or(b, &y), f); told(); if r == 0 && y.is_none() && (e == HERE || *b == b'/' as c_char) { moved(b); } r }

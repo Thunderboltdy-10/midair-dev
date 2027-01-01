@@ -22,21 +22,21 @@ pub fn open(life: u32, out: OwnedFd) -> Option<u64> {
 pub fn watch(h: &mut Hub, ino: u64, mask: u32, p: PathBuf) -> i32 {
     let Some(life) = h.ears.get(&ino).map(|e| e.life) else { return -EBADF }; let real = |h: &Hub, p: &Path| if h.front == life { Some(p.to_path_buf()).filter(|p| p.symlink_metadata().is_ok()) } else { seen(h, life, p) };
     let mut p = p; let Some(mut r) = real(h, &p) else { return -ENOENT }; if mask & IN_DONT_FOLLOW == 0 && r.is_symlink() { let Ok(q) = r.canonicalize() else { return -ENOENT }; p = back(h, life, &q).unwrap_or(q.clone()); r = q; } if mask & IN_ONLYDIR != 0 && !r.is_dir() { return -ENOTDIR; }
-    let e = h.ears.get_mut(&ino).unwrap(); let n = if let Some(w) = e.watches.iter_mut().find(|w| w.1 == p) { w.2 = if mask & IN_MASK_ADD != 0 { w.2 | mask } else { mask }; w.0 } else { e.next += 1; e.watches.push((e.next, p, mask)); e.next }; attach(h, ino); n
+    let e = h.ears.get_mut(&ino).unwrap(); let n = if let Some(w) = e.watches.iter_mut().find(|w| w.1 == p) { w.2 = if mask & IN_MASK_ADD != 0 { w.2 | mask } else { mask }; w.0 } else { e.next += 1; e.watches.push((e.next, p, mask)); e.next }; attach(h, ino, Some(n)); n
 }
 pub fn unwatch(h: &mut Hub, ino: u64, n: i32) -> i32 { listen(h, ino); let Some(e) = h.ears.get_mut(&ino) else { return -EBADF }; if !e.watches.iter().any(|w| w.0 == n) { return -EINVAL; } e.watches.retain(|w| w.0 != n); send(e, vec![event(n, IN_IGNORED, 0, b"")]); 0 }
-/// Looks at the places where the files of this life are now.
-fn attach(h: &mut Hub, ino: u64) {
-    let Some(e) = h.ears.get(&ino) else { return }; let front = h.front == e.life; let mut l: Vec<(PathBuf, PathBuf, u32)> = vec![]; for (_, p, m) in &e.watches { let r = if front { Some(p.clone()) } else { seen(h, e.life, p) }; let d = if r.is_some_and(|r| r.is_dir() && !r.is_symlink()) { p.as_path() } else { p.parent().unwrap_or(Path::new("/")) }; if let Some(r) = if front { Some(d.to_path_buf()) } else { seen(h, e.life, d) } { l.push((r, d.to_path_buf(), *m)); } }
+/// Looks at the places where the files of this life are now: at all of them, or at the one that has this number.
+fn attach(h: &mut Hub, ino: u64, only: Option<i32>) {
+    let Some(e) = h.ears.get(&ino) else { return }; let front = h.front == e.life; let mut l: Vec<(PathBuf, PathBuf, u32)> = vec![]; for (_, p, m) in e.watches.iter().filter(|w| only.is_none_or(|n| n == w.0)) { let r = if front { Some(p.clone()) } else { seen(h, e.life, p) }; let d = if r.is_some_and(|r| r.is_dir() && !r.is_symlink()) { p.as_path() } else { p.parent().unwrap_or(Path::new("/")) }; if let Some(r) = if front { Some(d.to_path_buf()) } else { seen(h, e.life, d) } { l.push((r, d.to_path_buf(), *m)); } }
     if !front && !l.is_empty() { let m = l.iter().fold(0, |m, l| m | l.2); for d in crate::shadows() { l.push((d.clone(), d, m)); } }
     let e = h.ears.get_mut(&ino).unwrap(); for (r, d, m) in l { let Ok(c) = std::ffi::CString::new(r.as_os_str().as_bytes()) else { continue }; let n = unsafe { inotify_add_watch(e.eyes.as_raw_fd(), c.as_ptr(), m & ALL | IN_CREATE | IN_DELETE | IN_MOVE | IN_ATTRIB | SELF | IN_MASK_ADD) }; if n >= 0 { e.dirs.insert(n, (r, d)); } }
 }
 /// After something became a directory of its own.
-pub fn moved(h: &mut Hub, life: u32) { let l: Vec<u64> = h.ears.iter().filter(|e| e.1.life == life).map(|e| *e.0).collect(); for i in l { attach(h, i); } }
+pub fn moved(h: &mut Hub, life: u32) { let l: Vec<u64> = h.ears.iter().filter(|e| e.1.life == life).map(|e| *e.0).collect(); for i in l { attach(h, i, None); } }
 /// Hands on everything that a life has to hear of by now, and says whether there was anything.
 pub fn all(h: &mut Hub, life: u32) -> bool { if h.ears.is_empty() { return false; } let l: Vec<u64> = h.ears.iter().filter(|e| e.1.life == life).map(|e| *e.0).collect(); let mut any = false; for i in l { any |= listen(h, i); } any }
 /// From now on this life has the real files. What midair moved to get there is nothing that happened.
-pub fn settled(h: &mut Hub, life: u32) { let l: Vec<u64> = h.ears.iter().filter(|e| e.1.life == life).map(|e| *e.0).collect(); for i in l { let e = h.ears.get_mut(&i).unwrap(); let f = e.eyes.as_raw_fd(); unsafe { for n in e.dirs.keys() { inotify_rm_watch(f, *n); } let mut b = [0u64; 512]; while read(f, b.as_mut_ptr() as _, 4096) > 0 {} } e.dirs.clear(); attach(h, i); let e = h.ears.get_mut(&i).unwrap(); if e.polled { send(e, vec![event(-1, IN_IGNORED, 0, b"")]); } } }
+pub fn settled(h: &mut Hub, life: u32) { let l: Vec<u64> = h.ears.iter().filter(|e| e.1.life == life).map(|e| *e.0).collect(); for i in l { let e = h.ears.get_mut(&i).unwrap(); let f = e.eyes.as_raw_fd(); unsafe { for n in e.dirs.keys() { inotify_rm_watch(f, *n); } let mut b = [0u64; 512]; while read(f, b.as_mut_ptr() as _, 4096) > 0 {} } e.dirs.clear(); attach(h, i, None); let e = h.ears.get_mut(&i).unwrap(); if e.polled { send(e, vec![event(-1, IN_IGNORED, 0, b"")]); } } }
 pub fn polled(h: &mut Hub, ino: u64) { if let Some(e) = h.ears.get_mut(&ino) { e.polled = true; } }
 /// The system's own ears for a program that is in front now, with every number standing for what it stood for before. Not if there is still something to hear.
 pub fn real(h: &mut Hub, ino: u64) -> Option<OwnedFd> {
@@ -49,7 +49,9 @@ pub fn gone(h: &mut Hub, life: u32) { h.ears.retain(|_, e| e.life != life); }
 
 fn shadow(r: &Path) -> bool { crate::shadows().iter().any(|d| d == r) }
 fn event(n: i32, m: u32, cookie: u32, name: &[u8]) -> Vec<u8> { let k = if name.is_empty() { 0 } else { (name.len() + 16) & !15 }; let mut o = vec![]; for x in [n as u32, m, cookie, k as u32] { o.extend_from_slice(&x.to_ne_bytes()); } o.extend_from_slice(name); o.resize(16 + k, 0); o }
-fn send(e: &mut Ear, l: Vec<Vec<u8>>) { for x in l { if e.late.len() > 16384 { let full = event(-1, IN_Q_OVERFLOW, 0, b""); if e.late.back() != Some(&full) { e.late.push_back(full); } break; } e.late.push_back(x); } while let Some(x) = e.late.front() { let mut b = x.clone(); let mut n = 1; while let Some(y) = e.late.get(n).filter(|y| b.len() + y.len() <= 4096) { b.extend_from_slice(y); n += 1; } if unsafe { write(e.out.as_raw_fd(), b.as_ptr() as _, b.len()) } < 0 { break; } e.late.drain(..n); } }
+/// What comes at once is cut off where the program's room ends, and then the last event would be half of one. Everybody has room for as much as this: it is what the
+/// longest event needs, and who has less gets nothing from the system itself.
+fn send(e: &mut Ear, l: Vec<Vec<u8>>) { for x in l { if e.late.len() > 16384 { let full = event(-1, IN_Q_OVERFLOW, 0, b""); if e.late.back() != Some(&full) { e.late.push_back(full); } break; } e.late.push_back(x); } while let Some(x) = e.late.front() { let mut b = x.clone(); let mut n = 1; while let Some(y) = e.late.get(n).filter(|y| b.len() + y.len() <= 272) { b.extend_from_slice(y); n += 1; } if unsafe { write(e.out.as_raw_fd(), b.as_ptr() as _, b.len()) } < 0 { break; } e.late.drain(..n); } }
 fn listen(h: &mut Hub, ino: u64) -> bool {
     let Some(e) = h.ears.get(&ino) else { return false }; let (life, f) = (e.life, e.eyes.clone()); let front = h.front == life; let mut o: Vec<Vec<u8>> = vec![];
     loop { let mut b = [0u64; 2048]; let n = unsafe { read(f.as_raw_fd(), b.as_mut_ptr() as _, 16384) }; if n <= 0 { break; } let b = unsafe { std::slice::from_raw_parts(b.as_ptr() as *const u8, n as usize) }; let mut i = 0; while i + 16 <= b.len() {

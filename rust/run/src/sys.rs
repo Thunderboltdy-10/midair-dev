@@ -88,6 +88,8 @@ pub fn give_to(p: &Path, who: u32) { if unsafe { geteuid() } == 0 { let _ = std:
 pub fn same_owner(a: &std::fs::Metadata, b: &Path) { use std::os::unix::fs::MetadataExt; if unsafe { geteuid() } == 0 && (a.uid(), a.gid()) != (0, 0) { let _ = std::os::unix::fs::lchown(b, Some(a.uid()), Some(a.gid())); } }
 /// The one way in which a path is written.
 pub fn path(p: std::path::PathBuf) -> std::path::PathBuf { p }
+/// The files that what midair and the program say goes to, if it goes to files.
+pub fn said_to() -> Vec<std::path::PathBuf> { (1..3).filter_map(|f| { #[cfg(target_os = "macos")] let p = { let mut b = [0u8; 1024]; if unsafe { fcntl(f, F_GETPATH, b.as_mut_ptr()) } < 0 { return None; } std::path::PathBuf::from(std::ffi::CStr::from_bytes_until_nul(&b).ok()?.to_str().ok()?) }; #[cfg(not(target_os = "macos"))] let p = std::fs::read_link(format!("/proc/self/fd/{f}")).ok()?; p.is_file().then_some(p) }).collect() }
 /// A path as the program's processes name it.
 pub fn path_bytes(p: &Path) -> std::borrow::Cow<'_, [u8]> { std::os::unix::ffi::OsStrExt::as_bytes(p.as_os_str()).into() }
 /// Whether everybody may put something into this directory, and nobody may take away what others have put there.
