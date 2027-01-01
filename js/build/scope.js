@@ -70,7 +70,7 @@ export function read(text, file = 'app.js') {
       case 'ThisExpression': { let u = unit; while (u.arrow && u.up) { u.self = true; u = u.up; } return; }
       case 'Super': case 'MetaProperty': if (n.type === 'Super' || n.meta.name === 'new') unit.fixed ??= n.type === 'Super' ? 'super' : 'new.target'; return;
       case 'WithStatement': dynamic.push(n); break;
-      case 'CallExpression': if (n.callee.type === 'Identifier' && n.callee.name === 'eval') dynamic.push(n); break;
+      case 'CallExpression': if (n.callee.type === 'Identifier' && /^(eval|Function)$/.test(n.callee.name)) dynamic.push(n); break; case 'NewExpression': if (n.callee.type === 'Identifier' && n.callee.name === 'Function') dynamic.push(n); break;
       case 'YieldExpression': break; case 'PrivateIdentifier': unit.fixed ??= 'a private name'; return; case 'AwaitExpression': if (unit.top) unit.fixed = 'waits at the top'; break;
     }
     for (const x of inside(n)) walk(x, s, unit);
