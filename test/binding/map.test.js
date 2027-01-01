@@ -18,6 +18,7 @@ yes('a new function that is called from an old one', [['window', 'function label
 yes('a handler that is written in place', [['window', 'show(`${clicks} clicks`)', 'show(`${clicks} times`)']], [CLICK]);
 yes('a number that is written in the code', [['window', 'let opened = 0;', 'let opened = 0;\nconst LIMIT = 3;'], ['window', 'w.length > 0', 'w.length > LIMIT']], []);
 yes('a message that gets one more part', [['window', '{ title: note.title, text }', '{ title: note.title, text, at: Date.now() }'], ['background', '{ title, text })', '{ title, text, at })'], ['background', 'log.write(line(title, text));', 'log.write(line(title, text) + at);']], [KEY]);
+yes('something is worked out in what is tried', [['window', '{ return `Saved ${n} times`; }', '{ const l = editor.value.split(/\\s+/).filter(Boolean).length; return `${l} words, saved ${n} times`; }'], ['background', '${text.length}', '${text.split(/\\s+/).filter(Boolean).length}']], [KEY]);
 no('the unit of a number that is kept', [['background', 'count += 1;', 'count += 1000;'], ['window', 'label(note.saves)', 'label(note.saves / 1000)']], 4);
 no('a check before something is kept', [['window', 'note.saves = answer.count;', 'if (answer.count > 1) note.saves = answer.count;']], 4);
 no('a check far away from what is kept', [['background', 'async function handle(message) {', 'async function handle(message) {\n  if (!message.body.text) return;']], 4);
