@@ -45,7 +45,7 @@ export function describe(files, { app, build }) {
   };
   const first = (t, at) => { let lo = 0, hi = t.length; while (lo < hi) { const m = lo + hi >> 1; if (t[m].start < at) lo = m + 1; else hi = m; } return lo; };
   // A variable that never changes and begins with a plain value is that value.
-  for (const { prog } of roles) for (const u of prog.units) { for (const v of u.vars) { const d = v.decl; if (v.kind === 'const' && d?.type === 'VariableDeclarator' && d.id.type === 'Identifier' && literal(d.init)) inline.set(v, d.init); v.outer = v.scope === prog.top.scope; } }
+  for (const { prog } of roles) for (const u of prog.units) { for (const v of u.vars) { const d = v.decl; if ((v.kind === 'const' || (v.kind === 'let' || v.kind === 'var') && (stores.get(v) ?? []).length === 1) && d?.type === 'VariableDeclarator' && d.id.type === 'Identifier' && literal(d.init)) inline.set(v, d.init); v.outer = v.scope === prog.top.scope; } }
   const nameUnit = (u) => [nameOf.get(u.up) + (u.up.top ? '' : '/'), hint(u.node)];
   const nameVars = (u) => { const seen = new Map(), at = nameOf.get(u); for (const v of u.vars) { const k = (seen.get(v.name) ?? 0) + 1; seen.set(v.name, k); varName.set(v, `${at}${u.top ? '' : '.'}${v.name}${k > 1 ? '#' + k : ''}`); } };
   const nameKids = (u) => { nameVars(u); const by = new Map(); for (const k of u.kids) { const [b, h] = nameUnit(k); count(by, b + h, k); }

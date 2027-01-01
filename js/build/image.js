@@ -65,7 +65,7 @@ export function images(d, role) {
       else if (u.up === top && u.node.type === 'FunctionDeclaration') news.push(`$m.add(${str(short(u.node.id.ref))}, ${fn(u.node, u)});`); }
     for (const n of prog.ast.body) { if (n.type === 'ClassDeclaration' && !old.has(`${role}:${n.id.name}@class`)) news.push(`$m.add(${str(short(n.id.ref))}, ${gen(n, NONE)});`);
       if (!runs.includes(at.get(n))) continue; if (n.type === 'ImportDeclaration') { imports.push(src.slice(n.start, n.end)); for (const v of top.vars) if (n.specifiers.includes(v.decl)) news.push(`$m.add(${str(short(v))}, ${v.name});`); } else for (const x of n.declarations) news.push(`$m.add(${str(short(x.id.ref))}, ${x.init ? gen(x.init, NONE) : 'undefined'});`); }
-    return `${imports.join('\n')}\nconst $m = globalThis[Symbol.for('midair')], $g = $m.g;\n${slotLines()}\n$m.ready(() => {\n${[...put, ...news].join('\n')}\n});\n`;
+    return `${imports.join('\n')}\nconst $m = globalThis[Symbol.for('midair')], $g = $m.g;\n${slotLines()}\n$m.ready(${str(d.raw[2])}, () => {\n${[...put, ...news].join('\n')}\n});\n`;
   };
   return { image, patch };
 }

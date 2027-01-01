@@ -39,8 +39,11 @@ export class Store {
   }
   /** Writes the last decision in the other place too. After that, one of them can be lost. */
   secure() { const d = this.decided(); if (d && [0, 1].some((i) => { const s = this.#slot(i); return !s[0] || s[1] !== d.count; })) this.#writeSlot(d.place, d.count, d.build); }
-  /** What starts now: what was decided, or what the installer brought if that is newer. */
-  start() { const s = this.shipped, d = this.decided(); if (!d) return s; const r = this.record(d.build); for (const f of needs(r)) this.get(f); return s.sequence > r.sequence ? s : r; }
+  /** There is no way to this one while the application runs. It is for the next time that somebody opens it. */
+  later(build) { this.#whole(path.join(this.#dir, 'later'), Buffer.from(build)); }
+  /** What starts now: what was decided, or what is newer and came with the installer or could not be reached while the application ran. */
+  start() { const r = this.#chosen(), f = path.join(this.#dir, 'later'); let l = null; try { l = this.record(fs.readFileSync(f, 'utf8')); for (const x of needs(l)) this.get(x); } catch {} if (l && l.sequence > r.sequence) { this.decide(l.build); return l; } return r; }
+  #chosen() { const s = this.shipped, d = this.decided(); if (!d) return s; const r = this.record(d.build); for (const f of needs(r)) this.get(f); return s.sequence > r.sequence ? s : r; }
   /** Deletes what none of these builds needs. */
   clean(builds) { const keep = new Set(), names = new Set(builds); for (const b of builds) try { for (const f of needs(this.record(b))) keep.add(f.digest); } catch {} for (const f of fs.readdirSync(path.join(this.#dir, 'objects'))) if (!keep.has(f)) fs.rmSync(path.join(this.#dir, 'objects', f)); for (const f of fs.readdirSync(path.join(this.#dir, 'builds'))) if (!names.has(f)) fs.rmSync(path.join(this.#dir, 'builds', f)); }
 }
