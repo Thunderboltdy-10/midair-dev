@@ -27,7 +27,9 @@ jobs:
         env: { PATIENCE: 20000 }
       # Seen once more from close up, if it went wrong on that one.
       - if: failure() && matrix.os == 'windows-11-arm'
-        run: (Get-Command perl).Source; perl -V:archname; mkdir tell; $env:MIDAIR_TELL = "$PWD\tell"; $env:MIDAIR_LOUD = "1"; $env:LINES_SHOWN = "250"; foreach ($i in 1..3) { node test/again/run.js perl }; exit 0
+        run: (Get-Command perl).Source; perl -V:archname; mkdir tell; $env:MIDAIR_TELL = "$PWD\tell"; $env:MIDAIR_LOUD = "1"; $env:LINES_SHOWN = "250"; node test/again/run.js perl; $env:MIDAIR_TELL = $null; $env:MIDAIR_LOUD = $null; foreach ($m in "target/release/x64/midair.exe", "target/release/midair.exe", "") { "== with $m"; $env:PORT = "1877$($m.Length % 10)"; $a = @("perl", "test/again/shop.pl"); if ($m) { $a = @("rust/$m") + $a }; $p = Start-Process $a[0] $a[1..9] -PassThru -NoNewWindow; Start-Sleep 3; foreach ($i in 1..3) { curl.exe -s -S -m 5 "http://127.0.0.1:$env:PORT/"; "" }; "ended: $($p.HasExited) $($p.ExitCode)"; taskkill /F /T /PID $p.Id }; Get-WinEvent -FilterHashtable @{ LogName = "Application"; Id = 1000, 1001 } -MaxEvents 6 -ErrorAction SilentlyContinue | ForEach-Object { $_.Message -split "`n" | Select-Object -First 14 }; exit 0
+      - if: failure() && matrix.os == 'windows-latest'
+        run: mkdir tell; $env:MIDAIR_TELL = "$PWD\tell"; $env:LINES_SHOWN = "220"; foreach ($i in 1..8) { node test/again/run.js bun }; exit 0
       - if: always()
         run: foreach ($t in "calls", "files", "number", "itself", "through", "store") { "== $t"; $env:MIDAIR_LOUD = $(if ($t -eq "number") { "1" } else { $null }); node test/again/$t/run.js; if ($LASTEXITCODE -ne 0) { $bad = 1 } }; foreach ($t in "late", "doors", "slow", "calls/idle", "calls/twice") { "== $t"; node test/again/$t.js; if ($LASTEXITCODE -ne 0) { $bad = 1 } }; exit [int]$bad
       # Nothing that midair started may still be there.

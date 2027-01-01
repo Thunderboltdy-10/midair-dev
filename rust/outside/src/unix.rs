@@ -296,7 +296,7 @@ unsafe fn place(d: c_int, p: P8, how: char) -> Option<std::ffi::CString> {
     let r = (|| { let mut b = [0u8; 4200]; let n = canon(d, p, &mut b)?; let s = &b[..n]; if [&b"/proc/"[..], b"/sys/", b"/dev/"].iter().any(|p| s.starts_with(p)) || s.contains(&b'\n') { return None; }
         if !hidden { static DONE: [AtomicU64; 1024] = [const { AtomicU64::new(0) }; 1024]; let h = s.iter().fold(13, |h, c| mix(h, *c as u64)) | 1; if DONE[(h >> 8) as usize % 1024].swap(h, Relaxed) == h { return None; } }
         if how == 'r' && !w.marked(s, false) { return if *p != b'/' as c_char && up(std::ffi::CStr::from_ptr(p).to_bytes()) { std::ffi::CString::new(s).ok() } else { None }; }
-        if how == 'r' || hidden && w.ears.load(Relaxed) == 0 { if let Some(q) = w.room(s, false, how == 'r') { if how != 'r' { let mut b = [0u8; 4202]; b[0] = b'w'; b[1..=n].copy_from_slice(s); note(&mut b, n + 1); } return std::ffi::CString::new(q).ok(); } }
+        if how == 'r' || hidden && w.ears.load(Relaxed) == 0 { if let Some(q) = w.room(s, false, matches!(how, 'r' | 'w')) { if how != 'r' { let mut b = [0u8; 4202]; b[0] = b'w'; b[1..=n].copy_from_slice(s); note(&mut b, n + 1); } return std::ffi::CString::new(q).ok(); } }
         let a = ask(&format!("file {how} {}", std::str::from_utf8(s).ok()?))?; if a == "=" && hidden && *p != b'/' as c_char && up(std::ffi::CStr::from_ptr(p).to_bytes()) { return std::ffi::CString::new(s).ok(); } (!a.is_empty() && a != "=").then(|| std::ffi::CString::new(a).unwrap()) })(); *errno() = e; r
 }
 fn or(p: P8, q: &Option<std::ffi::CString>) -> P8 { q.as_ref().map_or(p, |q| q.as_ptr()) }

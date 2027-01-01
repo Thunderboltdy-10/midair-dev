@@ -231,8 +231,8 @@ exec php artisan serve --host=127.0.0.1 --port=$1\n` },
       const who = async (name, o) => { const c = new Mqtt(web.port, name, o); web.heard(`${name} is let in: ${await c.in}`); return c; };
       if (!me.all) { me.all = await who('all', { stays: true, will: ['gone/all', 'bye'] }); web.heard(`all: ${await me.all.listen('#', 1)}`); me.old = await who('old', { stays: true, v: 5 }); web.heard(`old: ${await me.old.listen('room/+/+', 1)}`); }
       const a = await who(`a${n}`, { will: [`gone/a${n}`, `a${n} is gone`] }), b = await who(`b${n % 2}`, { stays: true }); web.heard(`b: ${await b.listen(`room/${n % 2}/+`, 1)}`); web.heard(`a: ${await a.listen('room/+/state', 1)}`);
-      web.heard(`said ${await a.say(`room/${n % 2}/talk`, `hello ${n}`, 1)}`); await me.old.say(`room/${n % 2}/state`, `open ${n}`, 1, true); await a.say('room/1/talk', 'quick', 0); web.heard(`b hears ${await b.hears(n % 2 ? 3 : 2)}`);
-      b.leave(); await new Promise((r) => setTimeout(r, 30)); await a.say(`room/${n % 2}/talk`, `while you were away ${n}`, 1); const again = await who(`b${n % 2}`, { stays: true }); web.heard(`b hears ${await again.hears(1)}`); web.heard(`gone: ${await again.forget(`room/${n % 2}/+`)}`); again.leave(); a.cut(); if (n % 3 === 2) await me.old.say(`room/${n % 2}/state`, '', 1, true);
+      web.heard(`said ${await a.say(`room/${n % 2}/talk`, `hello ${n}`, 1)}`); await me.old.say(`room/${n % 2}/state`, `open ${n}`, 1, true); await a.say('room/1/talk', 'quick', 0); web.heard(`b hears ${await b.hears(`room/${n % 2}/state=open ${n}`, n % 2 ? 'room/1/talk=quick' : '')}`);
+      b.leave(); await new Promise((r) => setTimeout(r, 30)); await a.say(`room/${n % 2}/talk`, `while you were away ${n}`, 1); const again = await who(`b${n % 2}`, { stays: true }); web.heard(`b hears ${await again.hears(`room/${n % 2}/talk=while you were away ${n}`)}`); web.heard(`gone: ${await again.forget(`room/${n % 2}/+`)}`); again.leave(); a.cut(); if (n % 3 === 2) await me.old.say(`room/${n % 2}/state`, '', 1, true);
       await me.all.say('end', `${n}`, 1); web.heard(`all hears ${await me.all.until('end')}`); web.heard(`old hears ${await me.old.settled()}`); web.heard(`still there: ${await me.all.ping()}`);
     },
   },
@@ -253,7 +253,7 @@ class Mqtt {
   answer(kind) { return this.when(() => { const i = (this.answers ?? []).findIndex((x) => x[0] === kind); return i < 0 ? undefined : this.answers.splice(i, 1)[0][1]; }); } id() { this.n++; return Buffer.from([this.n >> 8, this.n & 255]); }
   async listen(t, q) { this.send(0x82, this.id(), this.none, this.t(t), Buffer.from([q])); return [...await this.answer(9)].join(); } async forget(t) { this.send(0xa2, this.id(), this.none, this.t(t)); return [...await this.answer(11)].join(); }
   async say(t, x, q, keep) { this.send(0x30 | q << 1 | (keep ? 1 : 0), this.t(t), ...q ? [this.id()] : [], this.none, Buffer.from(x)); return q ? [...await this.answer(4)].join() : ''; } async ping() { this.send(0xc0); await this.answer(13); return 'yes'; }
-  async hears(n) { await this.when(() => this.got.length >= n || undefined); return this.got.splice(0).sort().join('; '); } async until(t) { await this.when(() => this.got.some((x) => x.startsWith(t + '=')) || undefined); return this.got.splice(0).sort().join('; '); } async settled() { await this.ping(); return this.got.splice(0).sort().join('; '); } leave() { this.send(0xe0); this.s.end(); } cut() { this.s.destroy(); }
+  async hears(...all) { await this.when(() => all.every((x) => !x || this.got.includes(x)) || undefined); return this.got.splice(0).sort().join('; '); } async until(t) { await this.when(() => this.got.some((x) => x.startsWith(t + '=')) || undefined); return this.got.splice(0).sort().join('; '); } async settled() { await this.ping(); return this.got.splice(0).sort().join('; '); } leave() { this.send(0xe0); this.s.end(); } cut() { this.s.destroy(); }
 }
 /// Somebody who speaks LDAP, as far as it is needed here.
 class Ldap {
