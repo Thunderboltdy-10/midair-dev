@@ -1,6 +1,6 @@
 # The first midair: TypeScript and Python, by plan
 
-This is how midair began: it compares two versions of a program, plans what has to change, and changes it inside the running program. It still works as said here, but what midair is now is in the [README](../README.md): it needs nothing in the program and knows no language.
+This document describes the original in-place prototype. It compares two versions, plans a change and applies it in the running program. See the [implementation plan](plan/README.md) for what carries forward into the installed product.
 
 Update running programs without stopping them. No restart, no maintenance window, no lost memory.
 

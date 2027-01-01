@@ -1,6 +1,23 @@
-# midair
+# Midair
 
-Run a program with `midair` in front of its command, and it takes on new versions of itself while it runs. Nobody is disconnected, nothing it had in memory is lost, and nothing has to be added to it, whichever language it is written in.
+Midair aims to deliver signed application updates while people keep working. Developers embed a package at build time. Users open the app normally. Their open window, unsaved edits and connections should survive an update without an input history.
+
+**Status · research prototypes.** The first product milestone is an installed desktop editor that changes its window and background behavior together during a save. The [existing Electron test](test/desktop.test.js) covers typing in a development build. Installation and a coordinated switch across processes remain open.
+
+**[Start with the implementation plan](docs/plan/README.md)** · [Shared protocol](docs/plan/protocol.md) · [Verification and test runs](docs/plan/verification.md)
+
+- The [original in-place prototype](docs/typescript.md) implements parts of [protocol v1](PROTOCOL.md).
+- The [language factory](docs/factory.md) explores generating runtime facts from interpreters.
+- The [research record](docs/plan/research.md) separates earlier results from what the shipped package needs to establish.
+
+## Replay prototype
+
+> **Developer experiments with synthetic data only.** This separate prototype records incoming activity and replays it. Its language counts, performance and proofs apply to replay. It is excluded from the installed product.
+
+<details>
+<summary>Historical usage, experiments and limits</summary>
+
+To try replay with a test program, put `midair` in front of its command.
 
 ```sh
 midair node server.js
@@ -11,8 +28,6 @@ midair ./my-server --port 8080
 Now change one of its files, or build it anew. A moment later the new version is running, and it is as if it had been there all along.
 
 **Status: working prototype.** Not used in production. What is missing is said [below](#what-it-cannot-do-yet).
-
-**Where this is going.** Midair is meant to bring updates to the people who use an app, while they use it, with midair built into the app. What is described on this page writes down everything that comes into a program, and lives through all of it again. That is not something to do on a user's computer, and it takes longer the longer an app is open. So apps are updated in place instead: the program goes on running, and only the code that changed is replaced. Nothing that comes in is written down. That way is described in [docs/typescript.md](docs/typescript.md), works for TypeScript, web pages and Python so far, and has been tried in a desktop app with its window open (`test/desktop.test.js`). What is described here stays as a way for developers to compare versions before a release.
 
 ## How it works
 
@@ -62,7 +77,7 @@ There is nothing to set. These help to see what happens:
 | `MIDAIR_JOURNAL=<folder>` | writes down what came in and who got what, so that it can be proven that an update was right (see below) |
 | `MIDAIR_CHANCE=<any text>` | the program's chance falls the same way each time it is run, to compare two runs |
 
-### For coding agents
+### Trying a change in the replay prototype
 
 To try a change in a program that runs under `midair`, save the file and look at the program: do not start it again. What midair says goes to the error output: `<files>: updated in …` when the new version is in front, or `the program goes on as it was. The new version did not work: …` and the reason. Nothing in the program has to be written in a special way, and data that is only in memory needs no conversion.
 
@@ -112,3 +127,5 @@ There is a second part, about languages instead of updates: [a map of everything
 - `rust/run` is midair, `rust/outside` the library that stands between a program and its system, `test/again` what tries them.
 - `proofs` are the proofs, `factory` and `rust/read` [the maps of languages](docs/factory.md).
 - `src`, `python` and `native` are [the first midair](docs/typescript.md), which plans an update for TypeScript or Python and makes it inside the program.
+
+</details>

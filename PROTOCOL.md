@@ -1,5 +1,7 @@
 # The midair protocol, version 1
 
+> This document describes the original in-place prototype. For the planned shared protocol, including application-wide activation, verification and recovery, see the [core design](docs/plan/protocol.md) and [implementation order](docs/plan/README.md). The new design has no assigned wire version yet.
+
 Updating a running program has parts that are the same in every language and parts that are not. This file describes the shared parts, so that a new language only has to supply the rest.
 
 Sections 1 to 5 describe what exists. Section 6 is the design for values that change their meaning; its last part lists what is built.

@@ -1,0 +1,31 @@
+# Midair implementation plan
+
+**Start here.** Build a shared live-update protocol first. Prove it against an installed desktop app early. This is a work plan. The baseline at [c2157d8](https://github.com/Thunderboltdy-10/midair-dev/tree/c2157d8) has prototypes and model proofs. No milestone below is claimed complete by this plan.
+
+**First user outcome.** Open an installed editor normally. While typing and saving, receive one signed release that changes the open window and background behavior. Keep the same session, edits, undo, focus and connection, and save exactly once. Later launch offline into the new version. No special command, input log, prompts, reload or restart to activate.
+
+## Work in this order
+
+| Step | Build and demonstrate before expanding scope |
+|---|---|
+| 0 · Expose the risk | [Delay a save](verification.md#first-experiment) between two participants. Reproduce a mixed result under deliberately independent switching. Keep the smallest failing schedule. |
+| 1 · Shared core | Implement the [contract](protocol.md) as a deterministic planner, checker and transition function. Drive it with two in-memory participants, a controllable clock and storage faults. Start the Lean model here. Demonstrate progress for a supported case and safety on refusal. |
+| 2 · Real delivery | Connect the same core to one [signed release and durable loader](delivery.md). Exercise two real processes and offline recovery. Try packaging with normal security controls before investing further in integration. |
+| 3 · Installed desktop | Meet the [desktop acceptance criteria](delivery.md#installed-desktop-milestone) on one real installation first. Repeat on Windows, macOS and Linux, distinguishing each CPU and channel. |
+| 4 · Reliability and proof | Tie build and device checks to runtime behavior, inject failures, test repeated updates and measure long sessions. Use a second independently written desktop app. |
+| 5 · Breadth | [Freeze the interface](research.md#portability) and test an unseen language, then a different runtime. Exercise a server request and a live web tab. Expand supported edits based on measured misses. |
+
+**Begin with steps 0 and 1.** Run the experiment, then implement the smallest real path from two build descriptions to one checked decision. Continue into subsequent steps when their dependencies are ready. Keep detailed category work behind the shared contract.
+
+## When the core is ready for its first host
+
+- Two build maps and a capability description yield the same plan regardless of input order. Drop a required edge from the plan and the checker catches it. Supply an unknown capability and the planner defers.
+- Two simulated roles use the same commands and guards that the first real host will use. Run [C1–C7](verification.md#core-cases) without a browser or app-specific branches. A delayed reply cannot disappear between counting and activation.
+- The first Lean result names the invariant, modeled transitions and assumptions. Keep unproved implementation gaps visible. The test driver has a short, documented command.
+
+## Working rules
+
+- Evaluate existing code against the invariants. Reuse it, adapt it or replace it with evidence. Preserve prior experiments. The [research record](research.md) covers alternatives, known limits, prior art and adoption.
+- Keep production free of input recording and replay. No separate updater per language, app-specific decisions in the core or guesses about unknown state. Defer automatically when safety is unclear. Count deferrals against coverage.
+- Use [focused tests and GitHub Actions](verification.md#execution-budget). Commit coherent increments. Keep private keys, personal details and machine paths out of this public repo.
+- Update this page at each milestone with the tested commit, checks, result, limits and next unblocked task. Label proposals, experiments, installed results and proofs separately. Keep counterexamples. Get agreement before changing direction.
