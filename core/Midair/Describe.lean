@@ -151,7 +151,7 @@ def describe (given : Program) (show_ : Bool) : Option Answer := do
       for c in [0:cs.size] do
         let cell := (cs[c]?).getD default
         if !(fills[cell.place]?).getD false then continue
-        let r := l.slice names fns [cell.place] []
+        let r := { l with lives := true }.slice names fns [cell.place] []
         if r.text.isEmpty then continue
         if show_ then shown := (role fn.role (p.text fn.name ++ str "()"), cell.name, r.text) :: shown
         begun := begun.modify c ((x, r) :: ·)

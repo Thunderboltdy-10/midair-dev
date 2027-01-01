@@ -5,7 +5,7 @@ const here = fileURLToPath(new URL('.', import.meta.url)), root = fs.mkdtempSync
 const freePort = () => new Promise((ok) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => ok(port)); }); });
 const until = async (what, f, ms = 30000) => { const end = Date.now() + ms; for (;;) { const r = await f(); if (r) return r; if (Date.now() > end) throw new Error('never: ' + what); await wait(30); } };
 
-for (const lang of Object.keys(SHOP)) { const L = LANGS[lang]; if (!L.start || only && !only.includes(lang)) continue;
+for (const lang of Object.keys(SHOP)) { const L = LANGS[lang]; if (!L || only && !only.includes(lang)) continue;
   test(lang, { timeout: 120000 }, async (t) => {
     const d = path.join(root, lang), p = (...x) => path.join(d, ...x); let n = 0;
     createKeys(p('keys')); const make = async (edits) => { const dir = p('src' + n++); fs.mkdirSync(dir, { recursive: true }); let s = fs.readFileSync(here + 'shop/' + SHOP[lang], 'utf8'); for (const [a, b] of edits) { assert.equal(s.split(a).length, 2, a); s = s.replace(a, () => b); } const f = path.join(dir, SHOP[lang]); fs.writeFileSync(f, s); return releaseOf({ repo: p('repo'), work: p('work'), keys: p('keys'), app: 'shop', ...await L.build(f, dir) }); };

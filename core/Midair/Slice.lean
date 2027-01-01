@@ -47,6 +47,10 @@ structure Look where
   fails : Array Bool
   /-- Something outside that it asks can fail. -/
   asks : Array Bool
+  /-- For each function that is a start: the steps after which it can only end with a failure. -/
+  doomed : Array (Array Bool) := #[]
+  /-- What is asked about is a program whose start did not fail. It is running, so that is known. -/
+  lives : Bool := false
 deriving Inhabited
 
 def Look.topic (l : Look) (t : Nat) : Nat := l.s.has.size + t
@@ -149,7 +153,7 @@ def alive (f : Fn) : Nat → List Nat → Array Bool → Array Bool
   | n + 1, i :: l, a => if (a[i]?).getD true then alive f n l a else
     alive f n (((f.tries.filter fun (x, y, _, _) => x ≤ i && i < y).map (·.2.2.1)) ++ f.after i ++ l) (a.set! i true)
 
-def prepare (p : Program) (s : Flow) : Look := Id.run do
+def prepare_ (p : Program) (s : Flow) : Look := Id.run do
   let mut known : Array (Option Ask) := Array.replicate (p.texts.size + 1) none
   let mut topics := []
   for k in p.asks do
@@ -203,8 +207,8 @@ def Look.failure (l : Look) (f i : Nat) : Option Nat :=
   | some (.fail _) => some (c.getD (size + 1))
   | _ => if e.gos.any (fun g => (l.fails[g]?).getD false) then some (c.getD (size + 1)) else if c.isSome && (e.risky || e.gos.any fun g => (l.asks[g]?).getD false) then c else none
 
-/-- Where it can go on after this step. -/
-def Look.next (l : Look) (f i : Nat) : List Nat :=
+/-- Where it can go on after this step, as it is written. -/
+def Look.all (l : Look) (f i : Nat) : List Nat :=
   let size := (l.p.fn f).code.size
   match ((l.p.fn f).code[i]?) with
   | none => []
@@ -213,6 +217,27 @@ def Look.next (l : Look) (f i : Nat) : List Nat :=
   | some (.ret _) => [size]
   | some (.fail _) => (l.failure f i).toList
   | _ => (i + 1) :: (l.failure f i).toList
+
+/-- From here, only failures. Where something goes round for ever, that is not said. -/
+def Look.doom (l : Look) (f : Nat) : Array Bool :=
+  let size := (l.p.fn f).code.size
+  let rec go : Nat → Array Bool → Array Bool
+    | 0, a => a
+    | n + 1, a =>
+      let (b, more) := (List.range size).foldr (fun i (a, more) =>
+        if (a[i]?).getD true then (a, more) else
+        let t := l.all f i
+        if !t.isEmpty && t.all (fun j => (a[j]?).getD false) then (a.set! i true, true) else (a, more)) (a, false)
+      if more then go n b else b
+  go (size + 1) ((Array.replicate (size + 1) false).push true)
+/-- Where it can go on after this step. -/
+def Look.next (l : Look) (f i : Nat) : List Nat :=
+  let t := l.all f i
+  if l.lives && (l.p.fn f).start then t.filter fun j => !(((l.doomed[f]?).getD #[])[j]?).getD false else t
+
+def prepare (p : Program) (s : Flow) : Look :=
+  let l := prepare_ p s
+  { l with doomed := ((List.range p.fns.size).map fun f => if (p.fn f).start then l.doom f else #[]).toArray }
 
 /-- For each step, the steps that matter which can be the first to come. -/
 def Look.firsts (l : Look) (f : Nat) (s : State) : Nat → Array (List Nat) → Array (List Nat)

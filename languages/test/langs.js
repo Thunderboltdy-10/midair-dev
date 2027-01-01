@@ -3,7 +3,16 @@ import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'
 const here = fileURLToPath(new URL('.', import.meta.url)), ENGINE = process.env.MIDAIR_ENGINE ?? path.join(here, '../../engine/target/release', { win32: 'midair.dll', darwin: 'libmidair.dylib' }[process.platform] ?? 'libmidair.so');
 let made; const java = () => { if (!made) { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'midair-')); process.on('exit', () => fs.rmSync(dir, { recursive: true, force: true })); made = host(path.join(dir, 'midair.jar')); } return made; };
 for (const k of ['JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS', 'JDK_JAVA_OPTIONS']) delete process.env[k]; // they make it say something
+/** Compilers that do not come with the machine are fetched by tools.js. Without them, these languages are left out. */
+const TOOLS = process.env.MIDAIR_TOOLS ?? fileURLToPath(new URL('../../.midair/tools', import.meta.url)), tool = (f) => path.join(TOOLS, f), jars = (...l) => l.map(tool).join(path.delimiter), clean = (file, dir, run) => { fs.mkdirSync(dir + '/out', { recursive: true }); run(dir + '/out'); return [dir + '/out']; }, quiet = { stdio: ['ignore', 'ignore', 'pipe'] };
+const KOTLIN = ['kotlin-compiler-embeddable-2.0.21.jar', 'kotlin-stdlib-2.0.21.jar', 'kotlin-reflect-1.6.10.jar', 'trove4j-1.0.20200330.jar', 'kotlinx-coroutines-core-jvm-1.6.4.jar', 'annotations-13.0.jar'];
+/** What each compiler for the Java virtual machine writes, and what has to come with it. The rest is the same for all of them. */
+export const JVM = {
+  java: { main: 'Shop', with: [], compile: (file, dir) => clean(file, dir, (out) => execFileSync('javac', ['-d', out, file], quiet)) },
+  kt: { needs: KOTLIN, main: 'ShopKt', with: [tool(KOTLIN[1])], compile: (file, dir) => clean(file, dir, (out) => execFileSync('java', ['-cp', jars(...KOTLIN), 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-no-stdlib', '-no-reflect', '-nowarn', '-cp', tool(KOTLIN[1]), '-d', out, file], quiet)) },
+};
+for (const [k, l] of Object.entries(JVM)) if (l.needs?.some((f) => !fs.existsSync(tool(f)))) delete JVM[k];
 export const LANGS = {
+  ...Object.fromEntries(Object.entries(JVM).map(([k, l]) => [k, { build: (file, dir) => jvm({ app: 'shop', main: l.main, classes: l.compile(file, dir), with: l.with, host: java() }), start: (config) => ['java', ['-jar', java(), config], { MIDAIR_ENGINE: ENGINE }] }])),
   py: { build: (file) => python([file], 'shop'), start: (config) => [process.env.PYTHON ?? 'python3', ['-m', 'midair', config], { PYTHONPATH: path.join(here, '../python'), MIDAIR_ENGINE: ENGINE }] },
-  java: { build: (file, dir) => { execFileSync('javac', ['-d', dir + '/out', file], { stdio: ['ignore', 'ignore', 'pipe'] }); return jvm({ app: 'shop', main: 'Shop', classes: [dir + '/out'], host: java() }); }, start: (config) => ['java', ['-jar', java(), config], { MIDAIR_ENGINE: ENGINE }] },
 };
