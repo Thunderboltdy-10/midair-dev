@@ -1,0 +1,21 @@
+name: probe
+# Looks at one thing on one system, without everything else: gh workflow run probe.yml -f os=windows-11-arm -f run="node test/again/secrets.js"
+on:
+  workflow_dispatch:
+    inputs:
+      os: { description: "which system", required: true, default: windows-11-arm }
+      run: { description: "what to run there (bash)", required: true }
+permissions: { contents: read }
+jobs:
+  probe:
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: cargo build --release -p midair-run -p midair-outside
+        working-directory: rust
+      - run: eval "$WHAT"
+        shell: bash
+        env: { WHAT: "${{ inputs.run }}" }
