@@ -1,0 +1,24 @@
+name: web
+on:
+  push: { paths: ["js/**", "core/out/**", "examples/board/**", "examples/todo/**", "test/web/**", "package-lock.json", ".github/workflows/web.yml"] }
+  pull_request: { paths: ["js/**", "core/out/**", "examples/board/**", "examples/todo/**", "test/web/**", "package-lock.json", ".github/workflows/web.yml"] }
+concurrency: { group: "web-${{ github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+jobs:
+  # Pages that are open in real browsers while releases come.
+  pages:
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-latest, windows-latest, macos-latest] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci --ignore-scripts --no-audit --no-fund && npm install --no-save --no-audit --no-fund playwright@1.56.1
+      - run: npx playwright install --with-deps chromium firefox webkit
+      - uses: actions/checkout@v4
+        with: { repository: tastejs/todomvc, ref: ff43b02e59dfa604386bb382034b2cd07c2bcd8a, path: others/todomvc, sparse-checkout: examples/react, persist-credentials: false }
+      - run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+        working-directory: others/todomvc/examples/react
+      - run: node --test --test-concurrency=1 --test-reporter=spec test/web/page.test.js
+        env: { BROWSERS: "chromium,firefox,webkit", TODO: "${{ github.workspace }}/others/todomvc/examples/react" }

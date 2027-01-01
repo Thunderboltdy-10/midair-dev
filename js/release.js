@@ -1,9 +1,8 @@
 // What a release is made of, for those who make one and for those who get one. Everything in it is found through its digest, and the one record that
 // holds the digests is what is signed.
-import { createHash } from 'node:crypto';
-import { pack, unpack } from './core.js';
+import { pack, unpack } from './core.js'; import { sha } from './sha.js';
+export { sha };
 export const LOADER = 1;
-export const sha = (b) => createHash('sha256').update(b).digest('hex');
 /** A build is its files: which process each is for, what it is called, and what is in it. */
 export const buildId = (app, files) => sha(pack([app, files.map(([role, name, digest]) => [role, name, digest])]));
 const text = (x) => typeof x === 'string', num = (x) => typeof x === 'number', list = (f) => (x) => Array.isArray(x) && x.every(f), tuple = (...fs) => (x) => Array.isArray(x) && x.length === fs.length && fs.every((f, i) => f(x[i])), digest = (x) => text(x) && /^[0-9a-f]{64}$/.test(x);

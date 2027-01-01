@@ -23,8 +23,8 @@ export class Coordinator {
       case 2: this.#host.look().then((v) => this.#on([6, c[1], v]), () => this.#wait(1000, () => this.#on([5, c[1], 2]))); break;
       case 3: this.#host.admit(c[1], c[2]); break; case 4: this.#wait(this.#host.patience ?? 2000, () => this.#on([4, c[1], c[2]])); break;
       case 5: { const [n, ...more] = c[2], result = RESULT[n]; this.#host.result?.({ result, attempt: c[1], more }); if (result === 'complete') this.#offer = null;
-        // Somebody was busy, or the disk was full. It is tried again, soon at first and then less and less often.
-        if (result === 'deferred' && this.#offer) this.#wait(Math.min(60000, 50 * 2 ** this.#tries++) * (0.5 + Math.random() / 2), () => this.#offer && this.#on([0, this.#offer.version, this.#offer.waits])); if (result === 'stuck') this.#wait(1000, () => this.#on([7])); break; }
+        // Somebody was busy, or the disk was full. It is tried again, soon at first and then every few seconds. An attempt that comes to nothing costs next to nothing.
+        if (result === 'deferred' && this.#offer) this.#wait(Math.min(4000, 50 * 2 ** this.#tries++) * (0.5 + Math.random() / 2), () => this.#offer && this.#on([0, this.#offer.version, this.#offer.waits])); if (result === 'stuck') this.#wait(1000, () => this.#on([7])); break; }
     }
   }
 }
