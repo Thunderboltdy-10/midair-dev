@@ -142,7 +142,7 @@ fn asked(id: u32, pid: u32, line: &str) -> Option<String> { let w: Vec<&str> = l
         #[cfg(target_os = "linux")] ("told", _) => { ears::all(&mut h, id); Some("0".into()) }
         #[cfg(target_os = "linux")] ("unhear", [ino, n]) => Some(ears::unwatch(&mut h, ino.parse().ok()?, n.parse().ok()?).to_string()),
         // The one in front has really asked. Whoever lives through it again gets what was said at that time.
-        ("named", [k]) => { let at = if h.front == id { None } else { h.lives.get(&id).map(|l| l.till) }; Some(at.and_then(|at| { let l = h.stood.get(*k)?; l.iter().rev().find(|x| x.0 <= at).or(l.first()).map(|x| x.1.clone()) }).unwrap_or("=".into())) }
+        ("named", [k]) => { let at = if h.front == id { None } else { h.lives.get(&id).map(|l| if l.met { l.till } else { l.at }) }; Some(at.and_then(|at| { let l = h.stood.get(*k)?; l.iter().rev().find(|x| x.0 <= at).or(l.first()).map(|x| x.1.clone()) }).unwrap_or("=".into())) }
         ("name", [k, v]) => { let front = h.front == id; let at = if front { h.log.len() } else { h.lives.get(&id)?.at }; let l = h.stood.entry(k.to_string()).or_default(); if l.is_empty() || front && l.last().is_some_and(|x| x.1 != *v) { l.push((at, v.to_string())); } Some(String::new()) }
         ("list", _) => Some(listed(&h, id, &sys::path(line.splitn(2, ' ').nth(1).unwrap_or("").into()))),
         ("loose", _) => { let d = h.lives.get(&id).map(|l| l.dir.clone()); drop(h); if let Some(d) = d { sys::mapped(line.splitn(2, ' ').nth(1).unwrap_or(""), &d); } Some(String::new()) }

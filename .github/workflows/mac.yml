@@ -31,7 +31,7 @@ jobs:
       - if: always()
         run: node test/again/slow.js
       - if: always()
-        run: node test/again/early.js && node test/again/calls/idle.js && MIDAIR_LOUD=1 node test/again/calls/twice.js && node test/again/files/always.js && node test/again/shared.js
+        run: node test/again/early.js && node test/again/calls/idle.js && MIDAIR_LOUD=1 node test/again/calls/twice.js && MIDAIR_LOUD=1 node test/again/files/always.js && node test/again/shared.js
       - if: always()
         run: node test/again/number/run.js python node
         env: { MIDAIR_VERBOSE: 1, MIDAIR_LOUD: 1 }
