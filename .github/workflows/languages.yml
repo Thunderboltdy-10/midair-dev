@@ -8,7 +8,7 @@ jobs:
   servers:
     strategy: { fail-fast: false, matrix: { os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest, windows-11-arm] } }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -24,6 +24,10 @@ jobs:
             engine/target
             ~/.cargo/registry
           key: engine-${{ matrix.os }}-${{ hashFiles('engine/Cargo.lock') }}
+      - uses: actions/cache@v4
+        with: { path: .midair/tools, key: "tools-${{ hashFiles('languages/test/tools.js') }}", enableCrossOsArchive: true }
+      - name: Compilers that do not come with the machine
+        run: node languages/test/tools.js
       - run: cargo build --release
         working-directory: engine
       - name: The same edits and the same answers in every language
