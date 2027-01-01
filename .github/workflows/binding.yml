@@ -1,0 +1,45 @@
+name: binding
+on:
+  push: { paths: ["js/**", "core/out/**", "examples/editor/**", "test/binding/**", "test/desktop/**", "package-lock.json", ".github/workflows/binding.yml"] }
+  pull_request: { paths: ["js/**", "core/out/**", "examples/editor/**", "test/binding/**", "test/desktop/**", "package-lock.json", ".github/workflows/binding.yml"] }
+  workflow_dispatch:
+concurrency: { group: "${{ github.workflow }}-${{ github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+env: { ELECTRON: 45.8.3 }
+jobs:
+  # Maps, replaced code, releases and the disk, without a desktop.
+  parts:
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-latest, windows-latest, macos-latest] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci --no-audit --no-fund
+      - run: node --test --test-reporter=spec "test/binding/*.test.js"
+  # A real installer, installed and used as a person would, with the protections of the system on.
+  installed:
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-24.04, ubuntu-24.04-arm, windows-latest, windows-11-arm, macos-latest, macos-15-intel] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci --no-audit --no-fund && npm install --no-save --no-audit --no-fund electron@${{ env.ELECTRON }}
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq xvfb xdotool openbox imagemagick libnss3-tools libgtk-3-0t64 libnss3 libxss1 libasound2t64
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: if (-not (Test-Path 'C:\Program Files (x86)\NSIS\makensis.exe')) { choco install nsis -y --no-progress }
+      - if: runner.os == 'Linux'
+        run: sudo "$(which node)" test/desktop/installed.js "$RUNNER_TEMP/desk" node_modules/electron/dist
+      - if: runner.os != 'Linux'
+        run: node test/desktop/installed.js "${{ runner.temp }}/desk" node_modules/electron/dist
+      - if: always()
+        run: mkdir -p shots && cp "${{ runner.temp }}"/desk/*.png shots/ || true
+        shell: bash
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "seen-${{ matrix.os }}", path: shots, if-no-files-found: ignore }
