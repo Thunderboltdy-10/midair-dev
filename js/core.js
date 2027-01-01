@@ -35,6 +35,8 @@ export class Core {
   /** @param {WebAssembly.Module} module */
   constructor(module) { this.#module = module; this.#x = new WebAssembly.Instance(module, {}).exports; }
   another() { return new Core(this.#module); }
+  /** How much memory it has. It never gives any back, so this shows whether it needs more and more. */
+  get size() { return this.#x.memory.buffer.byteLength; }
   ask(op, v) {
     const b = pack(v), x = this.#x, at = x.midair_room(b.length) >>> 0; new Uint8Array(x.memory.buffer, at, b.length).set(b);
     const r = x.midair_ask(op, b.length) >>> 0, m = new DataView(x.memory.buffer), out = unpack(new Uint8Array(x.memory.buffer, r + 4, m.getUint32(r, true)));

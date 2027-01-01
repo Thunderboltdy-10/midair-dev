@@ -57,15 +57,15 @@ export function images(d, role) {
     const code = rest.map((n) => gen(n, null)).join('\n'), vars = top.vars.filter((v) => v.outer && !info.inline.has(v));
     return `${imports.map((n) => src.slice(n.start, n.end)).join('\n')}\nconst $m = globalThis[Symbol.for('midair')], $g = $m.g;\n${slotLines()}\n$m.define({ ${vars.map((v) => `get ${str(short(v))}() { return ${v.name}; }${v.kind === 'const' || v.kind === 'import' || v.kind === 'class' ? '' : `, set ${str(short(v))}($v) { ${v.name} = $v; }`}`).join(',\n  ')} });\n$m.start();\n${code}\n$m.started();\n`;
   };
-  /** What turns a running version into this one: `swaps` and `runs` come from the plan, `old` has the names of every part of the version that runs. */
+  /** What turns a running version into this one. It is a script and not a module, because a module stays in memory for as long as the program runs: `swaps` and `runs` come from the plan, `old` has the names of every part of the version that runs. */
   const patch = (swaps, runs, old) => {
-    slots.clear(); const put = [], news = [], imports = [], want = new Set(swaps);
+    slots.clear(); const put = [], news = [], want = new Set(swaps);
     for (const { unit: u, name: n } of info.units) { if (u.role !== role || !want.has(n)) continue;
       if (old.has(n)) { if (u.fixed) throw new Error(`midair: ${n} cannot be replaced`); const fnText = u.arrow ? `(${u.async ? 'async ' : ''}(${parameters(u, u)}) => { ${body(u, u)} })` : `${u.async ? 'async ' : ''}function ${u.node.id?.name ?? ''}(${parameters(u, u)}) { ${body(u, u)} }`; put.push(`${slot(u)}.f = function ($e) { return ${fnText}; };`); }
       else if (u.up === top && u.node.type === 'FunctionDeclaration') news.push(`$m.add(${str(short(u.node.id.ref))}, ${fn(u.node, u)});`); }
     for (const n of prog.ast.body) { if (n.type === 'ClassDeclaration' && !old.has(`${role}:${n.id.name}@class`)) news.push(`$m.add(${str(short(n.id.ref))}, ${gen(n, NONE)});`);
-      if (!runs.includes(at.get(n))) continue; if (n.type === 'ImportDeclaration') { imports.push(src.slice(n.start, n.end)); for (const v of top.vars) if (n.specifiers.includes(v.decl)) news.push(`$m.add(${str(short(v))}, ${v.name});`); } else for (const x of n.declarations) news.push(`$m.add(${str(short(x.id.ref))}, ${x.init ? gen(x.init, NONE) : 'undefined'});`); }
-    return `${imports.join('\n')}\nconst $m = globalThis[Symbol.for('midair')], $g = $m.g;\n${slotLines()}\n$m.ready(${str(d.raw[2])}, () => {\n${[...put, ...news].join('\n')}\n});\n`;
+      if (!runs.includes(at.get(n))) continue; if (n.type === 'ImportDeclaration') { const from = `process.getBuiltinModule(${str(n.source.value)})`; for (const v of top.vars) if (n.specifiers.includes(v.decl)) { const d = v.decl, what = d.imported?.name ?? d.imported?.value ?? 'default'; news.push(`$m.add(${str(short(v))}, ${d.type === 'ImportNamespaceSpecifier' ? `{ __proto__: null, ...${from}, default: ${from} }` : what === 'default' ? from : `${from}[${str(what)}]`});`); } } else for (const x of n.declarations) news.push(`$m.add(${str(short(x.id.ref))}, ${x.init ? gen(x.init, NONE) : 'undefined'});`); }
+    return `(() => { 'use strict';\nconst $m = globalThis[Symbol.for('midair')], $g = $m.g;\n${slotLines()}\n$m.ready(${str(d.raw[2])}, () => {\n${[...put, ...news].join('\n')}\n});\n})();\n`;
   };
   return { image, patch };
 }

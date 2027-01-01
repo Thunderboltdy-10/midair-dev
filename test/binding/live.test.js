@@ -11,6 +11,11 @@ test('the window and the background change together between two saves, and every
     await app.until(() => ['window', 'background'].every((r) => app.side[r].stand()[2] === 0), 'work that ends');
   } finally { app.close(); }
 });
+test('an update can need something of the system that was not there before', async () => {
+  const C = { ...B, background: "import os, { EOL } from 'node:os';\nimport * as util from 'node:util';\n" + B.background.replace('letters\\n`', 'letters, ${typeof os.cpus} ${EOL.length} ${typeof util.inspect}\\n`') }, app = await open(source); try {
+    assert.equal(app.offer(C, 'C'), null); await app.until(() => app.results.includes('complete')); app.type('hi'); app.save(); await app.until(() => app.told.length === 1); assert.match(app.told[0], /^stored Untitled, 2 letters, function \d function$/);
+  } finally { app.close(); }
+});
 test('a save that is under way ends as it began, and typing goes on', async () => {
   const app = await open(source); try {
     let go; app.slow = new Promise((r) => { go = r; }); app.type('abc'); app.save(); app.offer(B, 'B'); await new Promise((r) => setTimeout(r, 100));
