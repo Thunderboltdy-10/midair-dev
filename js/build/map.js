@@ -1,7 +1,7 @@
 // Writes down what the flow analysis found, in the form that the core reads: every part of the application, what it can reach, and what fills each cell.
 import { createHash } from 'node:crypto'; import { isBuiltin } from 'node:module';
 import { inside, names, read } from './scope.js';
-import { flow, key, propKey, AT_ONCE } from './flow.js'; import { view } from './view.js'; import { PLATFORM, FIELDS } from './platform.js';
+import { flow, key, propKey, AT_ONCE } from './flow.js'; import { view } from './view.js'; import { PLATFORM, FIELDS, METHODS } from './platform.js';
 
 const hash = (s) => createHash('sha256').update(s).digest('hex').slice(0, 32);
 const ROOT = 1, UNKNOWN = 2, HIDDEN = 4, UNCOUNTED = 8, LATE = 16;
@@ -91,7 +91,7 @@ export function describe(files, { app, build, libraries = new Map(), strange: ot
   const begun = new Set(); for (const u of units) if (isRoot(u) || [...handlers.values()].some((l) => l.includes(u))) for (const x of reach(u)) begun.add(x);
   // Somebody may read a field by a name that is worked out, or all that a thing has of its own. Of the fields that things of a page have from the beginning
   // only those can be meant that the program names somewhere.
-  const named = new Map(roles.map(({ role, prog }) => { const s = new Set(), all = [prog.ast]; for (let n; (n = all.pop());) { for (const x of inside(n)) all.push(x); if (n.type === 'Literal' && typeof n.value === 'string') s.add(n.value); else if (n.type === 'TemplateLiteral') n.quasis.forEach((q) => s.add(q.value.cooked)); else if (n.type === 'Property' && n.parent.type === 'ObjectExpression' && !n.computed) s.add(String(n.key.name ?? n.key.value)); } return [role, s]; }));
+  const put = new Set(), named = new Map(roles.map(({ role, prog }) => { const s = new Set(), all = [prog.ast]; for (let n; (n = all.pop());) { for (const x of inside(n)) all.push(x); if (n.type === 'Literal' && typeof n.value === 'string') s.add(n.value); else if (n.type === 'TemplateLiteral') n.quasis.forEach((q) => s.add(q.value.cooked)); else if ((n.type === 'Property' && n.parent.type === 'ObjectExpression' || n.type === 'MethodDefinition' || n.type === 'PropertyDefinition') && !n.computed) s.add(String(n.key.name ?? n.key.value)); else if (n.type === 'AssignmentExpression' && n.left.type === 'MemberExpression' && !n.left.computed) put.add(n.left.property.name); } return [role, s]; }));
   // The document is an object of its own, and everybody has it under that name. What is put into one of its fields is not put into a field of the program with
   // the same name. But it has to be sure that nobody has the document under another name as well.
   const isDoc = (n) => n?.type === 'Identifier' && !n.ref && n.name === 'document', alias = new Map(roles.map(({ role, prog }) => { let leads = false, hears = false, aims = false; const all = [prog.ast];
@@ -176,12 +176,13 @@ export function describe(files, { app, build, libraries = new Map(), strange: ot
   /** What a method of the system changes that the program looks at later. */
   const puts = (role, m) => m === null ? [] : [...Object.keys(KEPT).filter((k) => KEPT[k][0].test(m) && asked.has(`${role}:${k}`)), ...TELLS.test(m) ? ['message'] : [], ...BYTES.test(m) && m[0] === 's' && asked.has(`${role}:.*`) ? ['.*'] : []].map((k) => `${role}:${k}`);
   /** Has the program given away a function, or something that may be one, under this name? */
-  const givenAway = (f) => [...F.outside.get(f) ?? []].some((o) => o === W || o.kind === 'fn');
+  const anyName = [...F.outside.get(null) ?? []].some((o) => o === W || o.kind === 'fn'), isNamed = (f) => !METHODS.has(f) && !FIELDS.has(f) && !PLATFORM.has(f) || put.has(f) || [...named.values()].some((s) => s.has(f)); // under a name that is worked out, it may be any, but one that the page has from the beginning only if the program writes it somewhere
+  const givenAway = (f) => [...F.outside.get(f) ?? []].some((o) => o === W || o.kind === 'fn') || anyName && isNamed(f);
   /** Under which names may a function of the program be found outside? Somebody may also have taken it from one name to another. */
   const given1 = new Set([...F.outside].filter(([, l]) => [...l].some((o) => o.kind === 'fn')).map(([f]) => f));
   const oursBy = (e, been = new Set()) => { // may this be a function of the program that was given away before?
     if (!e || been.has(e) || !F.pts.get(e)?.has(W)) return false; been.add(e); switch (e.type) {
-      case 'MemberExpression': return key(e) === null ? given1.size > 0 : given1.has(key(e)) || given1.has(null); case 'Identifier': return e.ref ? (stores.get(e.ref) ?? []).some((s) => s.expr.start !== undefined && oursBy(s.expr, been)) : given1.has(e.name);
+      case 'MemberExpression': return key(e) === null ? given1.size > 0 : given1.has(key(e)) || given1.has(null) && isNamed(key(e)); case 'Identifier': return e.ref ? (stores.get(e.ref) ?? []).some((s) => s.expr.start !== undefined && oursBy(s.expr, been)) : given1.has(e.name) || given1.has(null) && isNamed(e.name);
       case 'ConditionalExpression': return oursBy(e.consequent, been) || oursBy(e.alternate, been); case 'LogicalExpression': return oursBy(e.left, been) || oursBy(e.right, been); case 'AssignmentExpression': return oursBy(e.right, been); case 'SequenceExpression': return oursBy(e.expressions.at(-1), been); case 'ParenthesizedExpression': case 'ChainExpression': return oursBy(e.expression, been); case 'CallExpression': return e.callee.type === 'MemberExpression' && oursBy(e.callee.object, been); default: return false; } };
   for (let n = -1; n !== given1.size;) { n = given1.size; for (const s of F.stores) if (!s.v && s.objs.has(W) && s.expr.start !== undefined && oursBy(s.expr)) given1.add(s.f); }
   /** Is something called here that came from outside? It may lead to any function of the program that was ever given away. */
