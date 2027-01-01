@@ -25,14 +25,14 @@ export function signRepository(repo, keys, record, { expires = {} } = {}) {
 }
 
 /**
- * @param {{repo: string, work: string, app: string, channel?: string, platforms?: string[], code: {role: string, name: string, text: string}[], assets?: {role: string, name: string, bytes: Uint8Array}[], libraries?: Map<string, Record<string, string>>, keys?: string, expires?: any}} o
- *   `work` is a folder of the developer that remembers what was released. `code` has one file for each process.
+ * @param {{repo: string, work: string, app: string, channel?: string, platforms?: string[], code: {role: string, name: string, text: string}[], assets?: {role: string, name: string, bytes: Uint8Array}[], library?: {files: {name: string, bytes: Uint8Array}[], libraries: Map<string, Record<string, string>>}, keys?: string, expires?: any}} o
+ *   `work` is a folder of the developer that remembers what was released. `code` has one file for each process. `library` is what js/build/library.js gives back.
  */
 export function release(o) {
   const core = loadCore(), channel = o.channel ?? 'stable', objects = path.join(o.repo, 'objects'), put = (b) => { b = Buffer.from(b); const digest = sha(b), f = path.join(objects, digest); if (!fs.existsSync(f)) fs.writeFileSync(f, b); return { digest, size: b.length }; };
   fs.mkdirSync(objects, { recursive: true }); fs.mkdirSync(o.work, { recursive: true });
-  const assets = (o.assets ?? []).map((a) => ({ role: a.role, name: a.name, ...put(a.bytes) })), sources = o.code.map((c) => ({ role: c.role, text: c.text, file: c.name, assets: Object.fromEntries(assets.filter((a) => a.role === c.role).map((a) => [a.name, a.digest])) }));
-  const d = describe(sources, { app: o.app, build: '', libraries: o.libraries }), make = Object.fromEntries(o.code.map((c) => [c.role, images(d, c.role)])), files = [...o.code.map((c) => ({ role: c.role, name: c.name, ...put(make[c.role].image()) })), ...assets];
+  const assets = [...o.library?.files.map((f) => ({ role: 'window', ...f })) ?? [], ...o.assets ?? []].map((a) => ({ role: a.role, name: a.name, ...put(a.bytes) })), sources = o.code.map((c) => ({ role: c.role, text: c.text, file: c.name, assets: Object.fromEntries(assets.filter((a) => a.role === c.role).map((a) => [a.name, a.digest])) }));
+  const d = describe(sources, { app: o.app, build: '', libraries: o.library?.libraries, strange: (o.assets ?? []).filter((a) => /\.[cm]?js$/.test(a.name)).map((a) => a.name) }), make = Object.fromEntries(o.code.map((c) => [c.role, images(d, c.role)])), files = [...o.code.map((c) => ({ role: c.role, name: c.name, ...put(make[c.role].image()) })), ...assets];
   const build = buildId(o.app, files.map((f) => [f.role, f.name, f.digest])); d.raw[2] = build; const map = core.map(d.raw), before = fs.readdirSync(o.work).filter((f) => /^\d+\.release$/.test(f)).map((f) => parseInt(f)).sort((a, b) => a - b), sequence = (before.at(-1) ?? 0) + 1;
   const steps = [], report = [];
   for (const n of before) {

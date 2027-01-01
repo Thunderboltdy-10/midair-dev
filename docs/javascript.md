@@ -19,11 +19,13 @@ If everything that is kept in memory would be the same had the new version been 
 
 ## React
 
-A library such as React is not followed. It is treated like the page: as surroundings, of which a short list says what they do. The list for React ([js/libraries/react.js](../js/libraries/react.js)) names each function with one of five words, and the rest of the build knows only these words. `js/build/library.js` puts the library into files of its own, which stay the same in every version.
+A library such as React is not followed. It is treated like the page: as surroundings, of which a short list says what they do. The list for React ([js/libraries/react.js](../js/libraries/react.js)) says in a few words what each name does, and the rest of the build knows only these words. `js/build/library.js` puts the library into files of its own, which stay the same in every version.
 
-What is only shown may change: texts, looks, pieces that keep nothing, and what handlers do. What React keeps by itself may not: where a state begins, the order of hooks, which parts there are, in which order and with which keys. After an update everything is shown once more, so the new words are there at once, in the same elements.
+What is only shown may change: texts, looks, and pieces that keep nothing. What a handler does may change too, as long as nothing that is kept comes out differently. What React keeps by itself may not: where a state begins, the order of hooks, which parts there are, in which order and with which keys. After an update everything is shown once more, so the new words are there at once, in the same elements. React leaves out a part when nothing above it has changed. So every part hears of the version through a context of its own, which changes nothing about what React keeps.
 
-For now, classes that extend something of the library are not supported, and neither are functions that the list does not name. A program with one of them gets no live updates at all.
+The router has [a list too](../js/libraries/react-router.js). For now, classes that extend something of a library are not supported, and neither are functions that no list names. The same goes for any other library that is loaded from outside, or a name like `jQuery` that neither the program nor the system defines. A program with one of these gets no live updates at all.
+
+What a `useMemo` works out counts as kept, although React could work it out again. So a list that is filtered in another way has to wait for the next start.
 
 The first attempt was to follow React like any other code. It took far too long for half a megabyte, and the answer was always no: React keeps what it has shown and compares with it later, so every other word was something else that is kept.
 
@@ -33,7 +35,8 @@ The map follows values through the whole program and errs by seeing too much. Wh
 
 - **What is on the screen is not worked out again**, except with React. Text that the old version has written stays until the program writes it anew.
 - **What outside code keeps** is only seen for the parts of the system that are listed in `KEPT` in `js/build/map.js`: classes, attributes, storage, styles, the tree of the page, and bytes. A native module with a memory of its own is not seen.
-- **A name that is worked out does not hit something of the system that the program also fills by its plain name**, as `element[name]` with `name` being `"title"`.
+- **A name of something in the page stands in the program.** With `element[name]` the program may reach any field of a page whose name it writes somewhere. It is taken as given that it does not put the name together from pieces or get it from elsewhere.
+- **The document is not reached in a hidden way.** `document.title` is not the title of something in a list, unless the program could have the document under another name too, such as `element.ownerDocument`.
 - **React may show things again at any time.** It says so itself. An effect that counts how often something was shown would count one more.
 - **Nobody changes what belongs to the language**, such as `Array.prototype`.
 - **Saved files** are as with any update: the new version has to be able to read what the old one wrote.

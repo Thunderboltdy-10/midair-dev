@@ -167,6 +167,17 @@ export const WAYS = {
   'outside keeps what a function gives back, and the function comes from elsewhere': ['const state = { n: 0 }; const change = window.keeper(state); const more = (n) => { const r = n + AMOUNT; return r; };', 'change(more);'],
   'how often outside is asked to call us': ['const state = { n: 0 }; window.inc = () => { state.n++; };', 'for (let i = 0; i < AMOUNT; i++) window.inc();'],
   'how often something from outside is called': ['const state = { n: 0 }; window.inc = () => { state.n++; }; window.keep = (f) => { for (let i = 0; i < AMOUNT; i++) f(); };', 'window.go(window.keep);'],
+  'in the title': ['document.title = "0";', 'document.title = String(+document.title + AMOUNT);', '(+document.title)'],
+  'in the title, read by another way': ['document.title = "0";', 'document.title = String(+document.title + AMOUNT);', '(+button.ownerDocument.title)'],
+  'in the title, written by another way': ['document.title = "0";', 'const d = button.ownerDocument; d.title = String(+d.title + AMOUNT);', '(+document.title)'],
+  'in the title, and the document is somewhere else too': ['document.title = "0"; const all = { at: document };', 'all.at.title = String(+document.title + AMOUNT);', '(+document.title)'],
+  'in the title, and the document is given away': ['document.title = "0"; window.hold = document;', 'window.hold.title = String(+document.title + AMOUNT);', '(+document.title)'],
+  'in the title, and the document is what an event is about': ['document.title = "0"; document.addEventListener("x", (e) => { e.target.title = String(+e.target.title + AMOUNT); });', 'document.dispatchEvent(new Event("x"));', '(+document.title)'],
+  'in the title, and the document is this': ['document.title = "0"; document.addEventListener("x", function () { this.title = String(+this.title + AMOUNT); });', 'document.dispatchEvent(new Event("x"));', '(+document.title)'],
+  'in the title, and the name of the field is worked out': ['document.title = "0"; const f = ["title"];', 'document[f[0]] = String(+document.title + AMOUNT);', '(+document.title)'],
+  'in something of the page, and the name of the field is worked out': ['screen.lang = "0"; const f = ["lang"];', 'screen[f[0]] = String(+screen.lang + AMOUNT);', '(+screen.lang)'],
+  'in something of the page, and it is read by a name that is worked out': ['screen.lang = "0"; const f = ["lang"];', 'screen.lang = String(+screen.lang + AMOUNT);', '(+screen[f[0]])'],
+  'in a field with the name title, next to the title': ['const state = { title: 0 }; window.hold = state; document.title = "x";', 'window.hold.title += AMOUNT;', 'state.title'],
   'eval': ['const state = { n: 0 };', 'eval("state.n += AMOUNT");'],
 };
 const make = ([before, act, read = 'state.n'], amount, unit, text = 'Now') => HEAD + `${before}\nbutton.addEventListener('pointerdown', () => { ${act} });`.replaceAll('AMOUNT', amount) + SHOW.replace('READ', read).replace('UNIT', unit).replace('TEXT', text);

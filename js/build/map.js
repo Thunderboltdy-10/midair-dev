@@ -1,11 +1,13 @@
 // Writes down what the flow analysis found, in the form that the core reads: every part of the application, what it can reach, and what fills each cell.
 import { createHash } from 'node:crypto'; import { isBuiltin } from 'node:module';
 import { inside, names, read } from './scope.js';
-import { flow, key, AT_ONCE } from './flow.js'; import { view } from './view.js'; import { PLATFORM } from './platform.js';
+import { flow, key, propKey, AT_ONCE } from './flow.js'; import { view } from './view.js'; import { PLATFORM, FIELDS } from './platform.js';
 
 const hash = (s) => createHash('sha256').update(s).digest('hex').slice(0, 32);
 const ROOT = 1, UNKNOWN = 2, HIDDEN = 4, UNCOUNTED = 8, LATE = 16;
 /** A wait that ends by itself. What is handed to one of these is called once and then forgotten. */
+/** What may lead to the document, and what the one who is asked may be when something happens. */
+const LEADS = /^(ownerDocument|document|contentDocument|parentNode|getRootNode|startContainer|endContainer|commonAncestorContainer|anchorNode|focusNode|baseNode|extentNode|offsetNode|composedPath)$/, AIMS = /^(target|currentTarget|srcElement|relatedTarget|originalTarget)$/;
 const ONCE = new Set(['setTimeout', 'setImmediate', 'queueMicrotask', 'requestAnimationFrame', 'requestIdleCallback', 'nextTick']);
 /** What a page or a system keeps for a program through its methods: who changes it, and who can see that. Plain properties need no such list. */
 const KEPT = { class: [/^(add|remove|toggle|replace)$/, /^contains$/], attribute: [/^(setAttribute|removeAttribute|toggleAttribute)$/, /^(getAttribute|hasAttribute|getAttributeNames)$/], item: [/^(setItem|removeItem)$/, /^getItem$/], property: [/^(setProperty|removeProperty)$/, /^getPropertyValue$/],
@@ -23,9 +25,9 @@ const pure = (n) => !n || literal(n) || n.type === 'ArrowFunctionExpression' || 
   || n.type === 'ClassExpression' && !n.superClass && n.body.body.every((m) => m.type !== 'StaticBlock' && !m.static && !m.computed);
 
 /** @param {{role: string, text: string, file?: string}[]} files one built file for each process @param {{app: string, build: string, libraries?: Map<string, Record<string, string>>}} about `libraries` says for some imported files what each of their names does. */
-export function describe(files, { app, build, libraries = new Map() }) {
+export function describe(files, { app, build, libraries = new Map(), strange: others = [] }) {
   const roles = files.map((f) => ({ role: f.role, prog: read(f.text, f.file ?? f.role + '.js') })), F = flow(roles), W = F.world,
-    strange = roles.flatMap(({ role, prog }) => { const l = [...prog.globals].filter((g) => !PLATFORM.has(g) && !F.outside.has(g)).concat(prog.ast.body.filter((n) => n.source && !(libraries.has(n.source.value) || role !== 'window' && isBuiltin(n.source.value))).map((n) => n.source.value)); if (l.length) prog.dynamic = true; return l.map((x) => `${role}: ${x}`); }), // what nobody has described may keep anything
+    strange = roles.flatMap(({ role, prog }) => { const l = [...prog.globals].filter((g) => !PLATFORM.has(g) && !F.outside.has(g)).concat(prog.ast.body.filter((n) => n.source && !(libraries.has(n.source.value) || role !== 'window' && isBuiltin(n.source.value))).map((n) => n.source.value)); if (l.length || role === 'window' && others.length) prog.dynamic = true; return [...l, ...role === 'window' ? others : []].map((x) => `${role}: ${x}`); }), // what nobody has described may keep anything
     V = view(roles, F, libraries);
   const progOf = new Map(), nameOf = new Map(), varName = new Map(), inline = new Map(), stmtOf = new Map(), units = [];
   const stores = new Map(), count = (m, k, v) => { let l = m.get(k); if (!l) m.set(k, l = []); l.push(v); };
@@ -39,7 +41,7 @@ export function describe(files, { app, build, libraries = new Map() }) {
     if (p.type === 'VariableDeclarator' && p.init === n && p.id.type === 'Identifier') return p.id.name; if (p.type === 'AssignmentExpression') return label(p.left); if (p.type === 'AssignmentPattern') return label(p.left);
     if (p.type === 'Property') return (p.kind === 'init' ? '' : p.kind + ' ') + (p.computed ? '[]' : String(p.key.name ?? p.key.value)) + (p.parent.type === 'ObjectExpression' && hint(p.parent) ? '@' + hint(p.parent) : '');
     if (p.type === 'MethodDefinition' || p.type === 'PropertyDefinition') return `${hint(p.parent.parent)}.${p.static ? 'static ' : ''}${p.kind === 'get' || p.kind === 'set' ? p.kind + ' ' : ''}${p.computed ? '[]' : p.key.name ?? p.key.value}`;
-    if (p.type === 'CallExpression' || p.type === 'NewExpression') { const i = p.arguments.indexOf(n); return i < 0 ? '' : `${label(p.callee)}(${p.arguments.slice(0, i).map((a) => a.type === 'Literal' ? a.raw : '').join()})#${i}`; }
+    if (p.type === 'CallExpression' || p.type === 'NewExpression') { const i = p.arguments.indexOf(n); const to = /^(VariableDeclarator|AssignmentExpression)$/.test(p.parent?.type) ? hint(p) : ''; return i < 0 ? '' : `${to && to + '='}${label(p.callee)}(${p.arguments.slice(0, i).map((a) => a.type === 'Literal' ? a.raw : '').join()})#${i}`; }
     return p.type === 'ReturnStatement' ? 'return' : p.type === 'AwaitExpression' || p.type === 'ConditionalExpression' || p.type === 'LogicalExpression' ? hint(p) : ''; };
   for (const { role, prog } of roles) { const all = [prog.ast]; for (let n; (n = all.pop());) { progOf.set(n, prog); for (const x of inside(n)) all.push(x); } nameOf.set(prog.top, role + ':'); prog.top.role = role; for (const u of prog.units) { u.role = role; u.prog = prog; if (!u.top) units.push(u); } }
 
@@ -85,8 +87,18 @@ export function describe(files, { app, build, libraries = new Map() }) {
 
   // What the program itself puts into a page or a system, and what it asks back later.
   const begun = new Set(); for (const u of units) if (isRoot(u) || [...handlers.values()].some((l) => l.includes(u))) for (const x of reach(u)) begun.add(x);
+  // Somebody may read a field by a name that is worked out, or all that a thing has of its own. Of the fields that things of a page have from the beginning
+  // only those can be meant that the program names somewhere.
+  const named = new Map(roles.map(({ role, prog }) => { const s = new Set(), all = [prog.ast]; for (let n; (n = all.pop());) { for (const x of inside(n)) all.push(x); if (n.type === 'Literal' && typeof n.value === 'string') s.add(n.value); else if (n.type === 'TemplateLiteral') n.quasis.forEach((q) => s.add(q.value.cooked)); else if (n.type === 'Property' && n.parent.type === 'ObjectExpression' && !n.computed) s.add(String(n.key.name ?? n.key.value)); } return [role, s]; }));
+  // The document is an object of its own, and everybody has it under that name. What is put into one of its fields is not put into a field of the program with
+  // the same name. But it has to be sure that nobody has the document under another name as well.
+  const isDoc = (n) => n?.type === 'Identifier' && !n.ref && n.name === 'document', alias = new Map(roles.map(({ role, prog }) => { let leads = false, hears = false, aims = false; const all = [prog.ast];
+    for (let n; (n = all.pop());) { for (const x of inside(n)) all.push(x); if (isDoc(n) && !(n.parent.type === 'MemberExpression' && n.parent.object === n)) leads ||= !(n.parent.type === 'UnaryExpression' && n.parent.operator === 'typeof'); if (n.type === 'ThisExpression') aims = true;
+      const k = n.type === 'MemberExpression' ? key(n) : n.type === 'Property' ? propKey(n) : undefined; if (k === undefined) continue; if (k === null ? [...named.get(role)].some((x) => LEADS.test(x)) : LEADS.test(k)) leads = true; if (k !== null && AIMS.test(k)) aims = true; if (k === 'addEventListener' || /^on[a-z]/.test(k)) { const o = n.object; if (!o || o.type === 'Identifier' && !o.ref) hears = true; } }
+    return [role, leads || hears && aims || prog.globals.has('addEventListener') && aims]; }));
+  const reached = (r, f, at) => asked.has(`${r}:${at}any`) && (!FIELDS.has(f) || asked.has(`${r}:${at}some`) && named.get(r).has(f));
   const asked = new Set(), unitAt = new Map();
-  for (const r of F.reads) if (r.objs.has(W) && begun.has(r.unit) && !V.ofPart(r)) { if (numeric(r.f)) asked.add(`${r.unit.role}:.*`); if (r.f === null) continue; asked.add(`${r.unit.role}:.${r.f}`); if (r.f === 'className') asked.add(r.unit.role + ':class'); if (TREE.test(r.f)) asked.add(r.unit.role + ':tree'); }
+  for (const r of F.reads) if (r.objs.has(W) && begun.has(r.unit) && !V.ofPart(r)) { if (numeric(r.f)) asked.add(`${r.unit.role}:.*`); const doc = isDoc(r.node?.object), to = [...doc ? [] : [''], ...doc || alias.get(r.unit.role) ? ['document.'] : []]; if (r.f === null) { const c = r.node?.parent; if (r.whole || r.node && !(c.type === 'CallExpression' && c.callee === r.node)) for (const t of to) { asked.add(`${r.unit.role}:${t}any`); if (r.node) asked.add(`${r.unit.role}:${t}some`); } continue; } if (doc || alias.get(r.unit.role)) asked.add(`${r.unit.role}:document.${r.f}`); if (!doc) asked.add(`${r.unit.role}:.${r.f}`); if (r.f === 'className') asked.add(r.unit.role + ':class'); if (TREE.test(r.f)) asked.add(r.unit.role + ':tree'); }
   const methods = (u, f) => { const l = [u.top ? null : u.node.body]; for (let n; (n = l.pop());) { if (n.type === 'CallExpression' && n.callee.type === 'MemberExpression' && (F.pts.get(n.callee.object)?.has(W))) f(key(n.callee), n); for (const x of inside(n)) if (!x.unit) l.push(x); } };
   for (const u of units) if (begun.has(u)) methods(u, (m, n) => { if (m === null) return; for (const k in KEPT) if (KEPT[k][1].test(m)) asked.add(`${u.role}:${k}`); if (BYTES.test(m) && m[0] === 'g') asked.add(`${u.role}:.*`); if (/^(querySelector|querySelectorAll|closest|matches)$/.test(m)) { const a = n.arguments[0]; if (a?.type !== 'Literal' || !/^#[\w-]+$/.test(a.value)) for (const k of ['class', 'attribute', 'tree']) asked.add(`${u.role}:${k}`); } if (/^getElementsByClassName$/.test(m)) asked.add(u.role + ':class'); });
 
@@ -156,7 +168,7 @@ export function describe(files, { app, build, libraries = new Map() }) {
   }
 
   // ---- What a piece of code does to what is kept, step by step, and nothing else about it ------------------------------------------------
-  const ours = F.objs.filter((o) => o.out && hasCells(o)), sets = (how) => /=$|^(\+\+|--|init|next)$/.test(how), cells = new Map(), cellsOf = (s) => { const out = []; if (s.v) { if (isCell(s.v)) out.push(varName.get(s.v)); } else for (const o of s.objs) { if (o === W) { const r = s.unit.role; for (const k of [s.f === null ? null : `${r}:.${s.f}`, s.f === 'className' ? r + ':class' : null, TREE_SET.test(s.f) ? r + ':tree' : null]) if (k && asked.has(k)) out.push(k); if (numeric(s.f) && !/^(add|delete|clear|pop|shift)$/.test(s.how) && asked.has(`${r}:.*`)) out.push(`${r}:.*`); for (const x of ours) if (s.f === null ? sets(s.how) || x.list : x.fields.has(s.f)) out.push(fieldCell(x, s.f)); } else if (hasCells(o)) { out.push(fieldCell(o, s.f)); } } return [...new Set(out)]; };
+  const ours = F.objs.filter((o) => o.out && hasCells(o)), sets = (how) => /=$|^(\+\+|--|init|next)$/.test(how), cells = new Map(), cellsOf = (s) => { const out = []; if (s.v) { if (isCell(s.v)) out.push(varName.get(s.v)); } else for (const o of s.objs) { if (o === W) { const r = s.unit.role, doc = isDoc(s.on); for (const k of [...s.f === null && sets(s.how) ? [...asked].filter((k) => (!doc && k.startsWith(r + ':.')) || (doc || alias.get(r)) && k.startsWith(r + ':document.') || !doc && k === r + ':class' || k === r + ':tree') : [], s.f !== null && !doc && reached(r, s.f, '') ? r + ':any' : null, s.f !== null && (doc || alias.get(r)) && reached(r, s.f, 'document.') ? r + ':document.any' : null, s.f === null || doc ? null : `${r}:.${s.f}`, s.f !== null && (doc || alias.get(r)) ? `${r}:document.${s.f}` : null, s.f === 'title' ? r + ':tree' : null, s.f === 'className' ? r + ':class' : null, TREE_SET.test(s.f) ? r + ':tree' : null]) if (k && asked.has(k)) out.push(k); if (numeric(s.f) && !/^(add|delete|clear|pop|shift)$/.test(s.how) && asked.has(`${r}:.*`)) out.push(`${r}:.*`); if (!doc) for (const x of ours) if (s.f === null ? sets(s.how) || x.list : x.fields.has(s.f)) out.push(fieldCell(x, s.f)); } else if (hasCells(o)) { out.push(fieldCell(o, s.f)); } } return [...new Set(out)]; };
   const storeAt = new Map(); for (const s of F.stores) { const c = s.how === 'init' && !s.v && [...s.objs].every((o) => !hasCells(o)) ? [] : cellsOf(s); if (c.length) { s.cells = c; count(storeAt, s.unit.top ? s.expr : s.unit, s); } }
   const handAt = new Map(); for (const h of F.hands) { const c = h.call.callee, f = c.type === 'MemberExpression' ? key(c) : c.name; if (V.shows(h.call) || V.kind(h.call) === 'part' || h.at || ONCE.has(f) && F.pts.get(c)?.has(W) && h.call.arguments.length <= (/^set/.test(f) ? 2 : 1)) continue; for (const o of F.pts.get(h.expr) ?? []) if (o.kind === 'fn') count(handAt, h.call, o.unit); }
   /** What a method of the system changes that the program looks at later. */
@@ -209,7 +221,7 @@ export function describe(files, { app, build, libraries = new Map() }) {
   const effect = (x) => hash([...reach(x)].filter(mattersTo).map(stepsAs).sort().join());
 
   // ---- The parts ------------------------------------------------------------------------------------------------------------------------
-  const parts = new Map(), index = Object.fromEntries(roles.map((r, i) => [r.role, i])); const info = { stepsOf, units: [], vars: varName, inline, nameOf, isCell, lasting, late: [], roles, flow: F, siteName, libraries, strange };
+  const parts = new Map(), index = Object.fromEntries(roles.map((r, i) => [r.role, i])); const info = { stepsOf, units: [], vars: varName, inline, nameOf, isCell, lasting, late: [], roles, flow: F, siteName, libraries, strange, shows: V.parts };
   const part = (name, role, kind, o) => { const p = { name, role: index[role], kind, digest: '', marks: 0, uses: new Set(), first: null, writes: [], holds: [], ...o }; parts.set(name, p); return p; };
   const cell = (name, role, firstValue = null) => parts.get(name) ?? part(name, role, 1, { digest: 'value', first: firstValue });
   const owners = [...units], starts = [];

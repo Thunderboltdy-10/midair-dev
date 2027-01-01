@@ -25,16 +25,18 @@
 | 1 · Shared core | **Done, and proven** for the functions that are shipped. [What is and is not proven](../../core/README.md). |
 | 2 · Real delivery | **Works, tested.** Signed releases with TUF, a decision on the disk that survives a stop at each step. |
 | 3 · Installed desktop | **Works** with an installer on Linux, Windows and macOS, each on both kinds of processor ([run](https://github.com/Thunderboltdy-10/midair-dev/actions/runs/53200358547), at 8f43213). |
-| 4 · Reliability and proof | **Begun.** The background can die before an update. A hundred updates in a row leave nothing behind ([test](../../test/binding/many.test.js)). Long runs and a second application: not tried. |
+| 4 · Reliability and proof | **Begun.** The background can die before an update. A hundred updates in a row leave nothing behind ([test](../../test/binding/many.test.js)). [A second application](../../test/desktop/todo.js), TodoMVC with React as others have written it, is installed and updated twice on Linux x64. Long runs: not tried. |
 | 5 · Breadth | **Not begun.** |
 
 The installed run is [one program for all systems](../../test/desktop/installed.js). Somebody types and saves through the keyboard of the system. A release that cannot follow changes nothing. Another one comes while a save is stuck: it waits, typing goes on, and it goes in when the save is over (the stuck save is only tried on Linux and macOS). Window and background then behave in the new way, in the same processes, with the same connection, every key and each save once. Undo still works, and the next start without a network is the new version.
 
 What this does not show: the applications are signed with test keys and not for any store, notarization is not tried, the user of the build machines on Windows and macOS has more rights than most, and the editor was written for this.
 
-**Known limits.** One window. Only releases whose kept data means the same ([what that allows](../javascript.md#when-an-update-can-go-in-live)). [React](../javascript.md#react) works with function components, in a test with a made-up page, and not yet in an installed application.
+**The second application** has one line more than its authors wrote, which puts the list into the title of the window, so that it can be seen from outside. Somebody writes one thing after another while an update comes. Another update comes when half a word is written, and the word goes on. This run found two mistakes that no test had: a `title` in a list was taken for the title of the page, and React did not show a part anew when nothing above it had changed. The updates themselves were written for the test. Since 2023 its authors have changed the code of this application three times. One of these changes makes no difference to the built program, and the other two would have to wait for the next start: a field that got another attribute, and a larger rewrite.
 
-**Next.** A second application, with React, installed. Then a field that is added to something kept, and long runs.
+**Known limits.** One window. Only releases whose kept data means the same ([what that allows](../javascript.md#when-an-update-can-go-in-live)). [React](../javascript.md#react) works with function components only.
+
+**Next.** What real changes of real applications need most often, measured on their histories. Then a field that is added to something kept, and long runs.
 
 ## When the core is ready for its first host
 

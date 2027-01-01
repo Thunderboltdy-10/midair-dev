@@ -32,7 +32,8 @@ export function images(d, role) {
   }
   const unitOf = (n) => { while (n && !n.unit) n = n.parent; return n && n.unit !== top ? n.unit : null; };
   const given = (u, here) => { const l = [...u.holds].filter((v) => !v.outer && !info.inline.has(v)); return l.length ? `{ ${l.map((v) => `get ${str(short(v))}() { return ${name(v, here)}; }${v.kind === 'const' || v.kind === 'class' || v.kind === 'self' ? '' : `, set ${str(short(v))}($v) { ${name(v, here)} = $v; }`}`).join(', ')} }` : 'null'; };
-  const inner = (u, here) => { const b = u.node.body; return b.type === 'BlockStatement' ? kids(b, here, b.start + 1, b.end - 1) : `return (${gen(b, here)});`; };
+  /** A part that shows something says so each time, and is asked again when there is a new version. */
+  const inner = (u, here) => { const b = u.node.body; return (info.shows.has(u) ? '$m.look(); ' : '') + (b.type === 'BlockStatement' ? kids(b, here, b.start + 1, b.end - 1) : `return (${gen(b, here)});`); };
   /** The parameters as they are written, for a function that is never replaced from inside, or as a list that can be handed on. */
   const plain = (u) => u.node.params.every((p) => p.type === 'Identifier');
   const parameters = (u, here) => { const ps = u.node.params; return ps.length ? kids({ ...u.node, body: null, id: null, params: ps }, here, ps[0].start, ps.at(-1).end) : ''; };

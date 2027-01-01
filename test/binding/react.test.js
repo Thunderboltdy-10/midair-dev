@@ -41,6 +41,10 @@ test('everything stays where it is, and the new words are there at once', async 
     assert.deepEqual(app.errors, []); assert.deepEqual([...app.agent.strange], []);
   } finally { app.close(); }
 });
+test('a part is shown anew although nothing above it has changed', async () => {
+  const text = source.replace('createRoot(document.getElementById(\'root\')).render(<App />);', "function Frame({ children }) { const [n] = useState(0); return <section>{children}</section>; }\nconst Plain = memo(function Plain() { return <p>first words</p>; });\nconst inside = <Frame><App /><Plain /></Frame>;\nfunction Top() { return inside; }\ncreateRoot(document.getElementById('root')).render(<Top />);"); assert.notEqual(text, source);
+  const app = await open(text), { $, until } = app; try { app.type('tea'); assert.equal(await app.offer(text.replace('first words', 'other words').replace('things to do', 'tasks left'), 'B'), null); await until('the new words', () => $('p').textContent === 'other words' && $('h1').textContent === '0 tasks left'); assert.equal($('input').value, 'tea'); assert.deepEqual(app.errors, []); } finally { app.close(); }
+});
 test('twenty versions in a row, with something written in each', async () => {
   const app = await open(source), { $, until } = app; try {
     for (let v = 1; v <= 20; v++) { assert.equal(await app.offer(source.replace('things to do', 'in version ' + v), 'V' + v), null); app.type('x' + v); app.send(); await until('a row', () => $('h1').textContent === `${v} in version ${v}`); } assert.deepEqual(app.errors, []);

@@ -35,3 +35,7 @@ no('code that is put together while it runs', [['window', 'show(text) {', 'show(
 test('a library that nobody has described may keep anything, so nothing goes in', () => {
   for (const [role, line] of [['window', "import { keep } from '/keep.js'; keep(1);\n"], ['window', 'jQuery(document);\n'], ['background', "import keep from 'keep'; keep(1);\n"]]) { const t = { ...A, [role]: line + A[role] }, b = { ...t, [role]: t[role].replace(...role === 'window' ? ['times', 'x'] : ['saved', 'stored']) }; assert.notEqual(t[role], b[role]); assert.ok(core.plan(map(t, 'A'), map(b, 'B')).reasons, line); }
 });
+test('the title of the page is not the title of something in a list', () => {
+  const text = (way) => `const list = []; window.keep(list); document.querySelector('#add').addEventListener('click', () => { list.push({ title: 'x', done: false }); document.title = ${way}; });`, one = (t, build) => core.map(describe([{ role: 'window', text: t }], { app: 'x', build }).raw);
+  assert.equal(core.plan(one(text("list.map((t) => t.title).join(' ')"), 'A'), one(text("list.length + ': ' + list.map((t) => t.title).join(', ')"), 'B')).reasons, undefined); assert.ok(core.plan(one(text("''"), 'A'), one(text("''").replace("title: 'x'", "title: 'y'"), 'B')).reasons);
+});

@@ -16,6 +16,10 @@ export const react = {
   'react-dom': { createPortal: 'keeps', flushSync: 'holds' },
   'react-dom/client': { createRoot: 'uses' },
 };
-/** Shows everything once more, as React may do at any time. It is added to the file of the library. */
-export const again = { 'react-dom/client': { createRoot: `(...a) => { const root = M.createRoot(...a), render = root.render; let last = null; root.render = (x) => { last = x; render.call(root, x); };
-  (globalThis[Symbol.for('midair.shown')] ??= new Set()).add(() => { if (last) render.call(root, { ...last, props: { ...last.props } }); }); return root; }` } };
+/** Shows everything once more, as React may do at any time. This is added to the file of the library. A part is left out when nothing above it has changed, so
+ *  each part hears of the version through a context, which changes nothing about what React keeps for it. `''` is what all of it has in common. */
+export const again = { 'react-dom/client': {
+  '': `import * as R0 from 'react'; const R = R0.default ?? R0, Version = R.createContext(0), roots = new Set(); let version = 0; const draw = (r) => r.render0(R.createElement(Version.Provider, { value: version }, r.last));
+    (globalThis[Symbol.for('midair.shown')] ??= new Set()).add({ look() { R.useContext(Version); }, again() { version++; roots.forEach(draw); } });
+    const begin = (root) => { const r = { last: null, render0: root.render.bind(root) }, unmount = root.unmount; root.render = (x) => { r.last = x; roots.add(r); draw(r); }; root.unmount = function () { roots.delete(r); return unmount.call(root); }; return root; };`,
+  createRoot: '(...a) => begin(M.createRoot(...a))' } };
