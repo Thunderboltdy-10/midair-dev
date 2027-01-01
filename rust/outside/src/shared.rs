@@ -1,0 +1,24 @@
+// ---- Memory and the like that processes share by a number or a name. The whole computer has one set of these, and a program that finds its own number
+// taken thinks that it runs already. What an older version has made under a number or a name the newer one gets under another one, and never notices.
+
+/// What `key` is really called for this life. `makes`: it is to be made if it is not there yet. `there`: whether it is.
+fn goes_by(kind: &str, key: &str, makes: bool, there: impl FnOnce() -> bool) -> Option<String> { world()?; let e = unsafe { *errno() }; let r = ask(&format!("key {kind} {} {} {key}", makes as u8, (makes && there()) as u8)); unsafe { *errno() = e; } r.filter(|r| !r.is_empty() && r != key) }
+unsafe fn by_key(kind: &str, k: key_t, f: c_int, there: impl FnOnce() -> bool) -> key_t { if k == IPC_PRIVATE { return k; } goes_by(kind, &k.to_string(), f & IPC_CREAT != 0, there).and_then(|r| r.parse().ok()).unwrap_or(k) }
+unsafe fn by_name(kind: &str, n: P8, makes: bool, there: impl FnOnce() -> bool) -> Option<std::ffi::CString> { let n = (!n.is_null()).then(|| std::ffi::CStr::from_ptr(n).to_str().ok())??; if n.contains('\n') { return None; } std::ffi::CString::new(goes_by(kind, n, makes, there)?).ok() }
+unsafe fn or_(n: P8, r: &Option<std::ffi::CString>) -> P8 { r.as_ref().map_or(n, |r| r.as_ptr()) }
+unsafe fn shm_there(k: key_t) -> bool { real!(shmget(key_t, size_t, c_int) -> c_int)(k, 0, 0) >= 0 || *errno() != ENOENT }
+unsafe fn sem_there(k: key_t) -> bool { real!(semget(key_t, c_int, c_int) -> c_int)(k, 0, 0) >= 0 || *errno() != ENOENT }
+unsafe fn msg_there(k: key_t) -> bool { real!(msgget(key_t, c_int) -> c_int)(k, 0) >= 0 || *errno() != ENOENT }
+#[cfg_attr(not(target_os = "macos"), no_mangle)] pub unsafe extern "C" fn shmget(k: key_t, n: size_t, f: c_int) -> c_int { real!(shmget(key_t, size_t, c_int) -> c_int)(by_key("m", k, f, || shm_there(k)), n, f) }
+#[cfg_attr(not(target_os = "macos"), no_mangle)] pub unsafe extern "C" fn semget(k: key_t, n: c_int, f: c_int) -> c_int { real!(semget(key_t, c_int, c_int) -> c_int)(by_key("s", k, f, || sem_there(k)), n, f) }
+#[cfg_attr(not(target_os = "macos"), no_mangle)] pub unsafe extern "C" fn msgget(k: key_t, f: c_int) -> c_int { real!(msgget(key_t, c_int) -> c_int)(by_key("q", k, f, || msg_there(k)), f) }
+#[cfg(target_os = "linux")] #[no_mangle] pub unsafe extern "C" fn shm_open(n: P8, f: c_int, m: mode_t) -> c_int { let go = real!(shm_open(P8, c_int, mode_t) -> c_int); let r = by_name("shm", n, f & O_CREAT != 0, || { let s = go(n, O_RDONLY, 0); if s >= 0 { shut(s); } s >= 0 || *errno() != ENOENT }); go(or_(n, &r), f, m) }
+#[cfg(target_os = "macos")] pub unsafe fn shm_open(n: P8, f: c_int, m: c_int) -> c_int { let r = by_name("shm", n, f & O_CREAT != 0, || { let s = libc::shm_open(n, O_RDONLY, 0); if s >= 0 { shut(s); } s >= 0 || *errno() != ENOENT }); libc::shm_open(or_(n, &r), f, m) }
+#[cfg_attr(not(target_os = "macos"), no_mangle)] pub unsafe extern "C" fn shm_unlink(n: P8) -> c_int { let r = by_name("shm", n, false, || false); real!(shm_unlink(P8) -> c_int)(or_(n, &r)) }
+#[cfg(target_os = "linux")] #[no_mangle] pub unsafe extern "C" fn sem_open(n: P8, f: c_int, m: mode_t, v: c_uint) -> *mut sem_t { let go = real!(sem_open(P8, c_int, mode_t, c_uint) -> *mut sem_t); let r = by_name("sem", n, f & O_CREAT != 0, || { let s = go(n, 0, 0, 0); if s != SEM_FAILED { sem_close(s); } s != SEM_FAILED || *errno() != ENOENT }); go(or_(n, &r), f, m, v) }
+#[cfg(target_os = "macos")] pub unsafe fn sem_open(n: P8, f: c_int, m: c_int, v: c_uint) -> *mut sem_t { let r = by_name("sem", n, f & O_CREAT != 0, || { let s = libc::sem_open(n, 0); if s != SEM_FAILED { sem_close(s); } s != SEM_FAILED || *errno() != ENOENT }); libc::sem_open(or_(n, &r), f, m, v) }
+#[cfg_attr(not(target_os = "macos"), no_mangle)] pub unsafe extern "C" fn sem_unlink(n: P8) -> c_int { let r = by_name("sem", n, false, || false); real!(sem_unlink(P8) -> c_int)(or_(n, &r)) }
+#[cfg(target_os = "linux")] #[no_mangle] pub unsafe extern "C" fn mq_open(n: P8, f: c_int, m: mode_t, a: *const mq_attr) -> mqd_t { let go = real!(mq_open(P8, c_int, mode_t, *const mq_attr) -> mqd_t); let r = by_name("mq", n, f & O_CREAT != 0, || { let s = go(n, O_RDONLY, 0, std::ptr::null()); if s >= 0 { shut(s); } s >= 0 || *errno() != ENOENT }); go(or_(n, &r), f, m, a) }
+#[cfg(target_os = "linux")] #[no_mangle] pub unsafe extern "C" fn mq_unlink(n: P8) -> c_int { let r = by_name("mq", n, false, || false); real!(mq_unlink(P8) -> c_int)(or_(n, &r)) }
+/// The same for whoever asks the system without its library's own words for it.
+#[cfg(target_os = "linux")] unsafe fn keyed(n: c_long, a: &mut [c_long; 6]) { let k = a[0] as key_t; a[0] = match n { SYS_shmget => by_key("m", k, a[2] as _, || shm_there(k)), SYS_semget => by_key("s", k, a[2] as _, || sem_there(k)), SYS_msgget => by_key("q", k, a[1] as _, || msg_there(k)), _ => return } as _; }

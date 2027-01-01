@@ -2,9 +2,12 @@
 //! other system has.
 use super::*;
 pub static READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+extern "C" { pub fn msgget(k: key_t, f: c_int) -> c_int; }
 pub unsafe extern "C" fn open3(p: P8, f: c_int, m: c_int) -> c_int { libc::open(p, f, m) }
 pub unsafe extern "C" fn openat3(d: c_int, p: P8, f: c_int, m: c_int) -> c_int { libc::openat(d, p, f, m) }
 unsafe extern "C" fn open_v(p: P8, f: c_int, mut a: ...) -> c_int { let m = if f & O_CREAT != 0 { a.next_arg::<c_int>() } else { 0 }; once::open(p, f, m) }
+unsafe extern "C" fn shm_open_v(p: P8, f: c_int, mut a: ...) -> c_int { let m = if f & O_CREAT != 0 { a.next_arg::<c_int>() } else { 0 }; crate::shm_open(p, f, m) }
+unsafe extern "C" fn sem_open_v(p: P8, f: c_int, mut a: ...) -> *mut sem_t { let (m, v) = if f & O_CREAT != 0 { (a.next_arg::<c_int>(), a.next_arg::<c_uint>()) } else { (0, 0) }; crate::sem_open(p, f, m, v) }
 unsafe extern "C" fn openat_v(d: c_int, p: P8, f: c_int, mut a: ...) -> c_int { let m = if f & O_CREAT != 0 { a.next_arg::<c_int>() } else { 0 }; once::openat(d, p, f, m) }
 
 // ---- Clocks. The system's own libraries use them for one another, so what those are told stays the real time: the program is told the other one at the end.
@@ -96,6 +99,7 @@ unsafe extern "C" fn pclose_(f: *mut FILE) -> c_int { let x = { let mut l = OPEN
 #[repr(C)] struct Swap(*const c_void, *const c_void); unsafe impl Sync for Swap {}
 macro_rules! swap { ($($new:path = $old:path $(, $more:literal)*;)*) => { $(const _: () = { #[used] #[link_section = "__DATA,__interpose"] static T: Swap = Swap($new as *const c_void, $old as *const c_void); $({ extern "C" { #[link_name = $more] fn old(); } #[used] #[link_section = "__DATA,__interpose"] static T: Swap = Swap($new as *const c_void, old as *const c_void); })* };)* } }
 #[allow(deprecated)] mod table { use super::*; swap! {
+    shm_open_v = libc::shm_open; sem_open_v = libc::sem_open; crate::shm_unlink = libc::shm_unlink; crate::sem_unlink = libc::sem_unlink; crate::shmget = libc::shmget; crate::semget = libc::semget; crate::msgget = super::msgget;
     open_v = libc::open, "open$NOCANCEL"; openat_v = libc::openat, "openat$NOCANCEL"; once::creat = libc::creat; close_ = libc::close, "close$NOCANCEL"; once::fopen = libc::fopen;
     once::stat = libc::stat; crate::fstat = libc::fstat; once::lstat = libc::lstat; once::fstatat = libc::fstatat; once::access = libc::access; once::faccessat = libc::faccessat; once::unlink = libc::unlink; once::unlinkat = libc::unlinkat; once::rmdir = libc::rmdir; once::remove = libc::remove;
     once::chown = libc::chown; once::lchown = libc::lchown; once::truncate = libc::truncate; once::chmod = libc::chmod; once::fchmodat = libc::fchmodat; once::utimensat = libc::utimensat; once::chdir = libc::chdir; crate::fchdir = libc::fchdir;

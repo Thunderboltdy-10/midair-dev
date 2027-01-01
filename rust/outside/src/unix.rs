@@ -20,7 +20,7 @@ fn locked<R>(f: impl FnOnce() -> R) -> R { while TAKEN.swap(1, Acquire) != 0 { s
 /// The system's own function with this name.
 #[cfg(not(target_os = "macos"))] macro_rules! real { ($n:ident($($a:ty),*) -> $r:ty) => {{ static P: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut()); #[cfg(target_os = "linux")] #[used] #[link_section = "midair_real"] static E: Real = Real(concat!(stringify!($n), "\0").as_ptr() as _, &P); let mut p = P.load(Relaxed); if p.is_null() { p = next(concat!(stringify!($n), "\0").as_ptr() as _); P.store(p, Relaxed); } std::mem::transmute::<*mut c_void, unsafe extern "C" fn($($a),*) -> $r>(p) }}; }
 /// On a Mac a library that takes the place of something still reaches it by its name.
-#[cfg(target_os = "macos")] macro_rules! real { (open($($a:ty),*) -> $r:ty) => { mac::open3 as unsafe extern "C" fn($($a),*) -> $r }; (openat($($a:ty),*) -> $r:ty) => { mac::openat3 as unsafe extern "C" fn($($a),*) -> $r }; ($n:ident($($a:ty),*) -> $r:ty) => { std::mem::transmute::<*const c_void, unsafe extern "C" fn($($a),*) -> $r>(libc::$n as *const c_void) }; }
+#[cfg(target_os = "macos")] macro_rules! real { (msgget($($a:ty),*) -> $r:ty) => { mac::msgget as unsafe extern "C" fn($($a),*) -> $r }; (open($($a:ty),*) -> $r:ty) => { mac::open3 as unsafe extern "C" fn($($a),*) -> $r }; (openat($($a:ty),*) -> $r:ty) => { mac::openat3 as unsafe extern "C" fn($($a),*) -> $r }; ($n:ident($($a:ty),*) -> $r:ty) => { std::mem::transmute::<*const c_void, unsafe extern "C" fn($($a),*) -> $r>(libc::$n as *const c_void) }; }
 /// Everything that is looked up with `real` stands in one place of this library, so that all of it can be looked up before the program begins. Later it
 /// could be too late: whoever loads a library holds a lock that looking up needs as well, and may be waiting for this very thread.
 #[repr(C)] #[allow(dead_code)] struct Real(P8, &'static AtomicPtr<c_void>); unsafe impl Sync for Real {}
@@ -53,11 +53,14 @@ static WORLD: AtomicPtr<World> = AtomicPtr::new(std::ptr::null_mut()); static OF
 fn env(n: &std::ffi::CStr) -> Option<&'static std::ffi::CStr> { let p = unsafe { getenv(n.as_ptr()) }; (!p.is_null()).then(|| unsafe { std::ffi::CStr::from_ptr(p) }) }
 fn join(d: &[u8], n: &[u8]) -> [u8; 1024] { let mut b = [0u8; 1024]; let k = d.len().min(1000); b[..k].copy_from_slice(&d[..k]); b[k..k + n.len()].copy_from_slice(n); b }
 static OWN: AtomicPtr<Book> = AtomicPtr::new(std::ptr::null_mut()); static OLD: AtomicPtr<Book> = AtomicPtr::new(std::ptr::null_mut()); fn books() -> Books { Books { own: OWN.load(Relaxed), old: OLD.load(Relaxed) } }
-unsafe fn book(d: &std::ffi::CStr, n: &[u8], how: c_int) -> *mut Book { let f = real!(open(P8, c_int, c_int) -> c_int)(join(d.to_bytes(), n).as_ptr() as _, if how & PROT_WRITE != 0 { O_RDWR } else { O_RDONLY } | O_CLOEXEC, 0); if f < 0 { return std::ptr::null_mut(); } let p = mmap(std::ptr::null_mut(), std::mem::size_of::<Book>(), how, MAP_SHARED, f, 0); shut(f); if p == MAP_FAILED { std::ptr::null_mut() } else { p as _ } }
+/// Something in this life's own directory. Who has given up its rights does not get there, and midair hands it over.
+unsafe fn part(d: &std::ffi::CStr, n: &[u8], how: c_int) -> c_int { let f = real!(open(P8, c_int, c_int) -> c_int)(join(d.to_bytes(), n).as_ptr() as _, how | O_CLOEXEC, 0); if f >= 0 || cfg!(not(target_os = "linux")) || *errno() == ENOENT && n == b"/before" { return f; } GIFT.set(-1); FINDING.set(true); put(&format!("part {}", std::str::from_utf8(&n[1..]).unwrap_or(""))); FINDING.set(false); let f = GIFT.replace(-1); if f >= 0 { fcntl(f, F_SETFD, FD_CLOEXEC); } f }
+unsafe fn book(d: &std::ffi::CStr, n: &[u8], how: c_int) -> *mut Book { let f = part(d, n, if how & PROT_WRITE != 0 { O_RDWR } else { O_RDONLY }); if f < 0 { return std::ptr::null_mut(); } let p = mmap(std::ptr::null_mut(), std::mem::size_of::<Book>(), how, MAP_SHARED, f, 0); shut(f); if p == MAP_FAILED { std::ptr::null_mut() } else { p as _ } }
 /// The world, or nothing if midair did not start this program.
 fn world() -> Option<&'static World> { #[cfg(target_os = "macos")] if !mac::READY.load(Relaxed) || mac::looks() { return None; }
     let p = WORLD.load(Acquire); if !p.is_null() { return Some(unsafe { &*p }); } if OFF.load(Relaxed) == 1 { return None; } if env(c"MIDAIR_RAW").is_some() { OFF.store(1, Relaxed); return None; }
-    unsafe { let e = *errno(); let p = env(c"MIDAIR_LIFE").and_then(|d| { let f = real!(open(P8, c_int, c_int) -> c_int)(join(d.to_bytes(), b"/world").as_ptr() as _, O_RDWR | O_CLOEXEC, 0); if f < 0 { return None; } let p = mmap(std::ptr::null_mut(), std::mem::size_of::<World>(), PROT_READ | PROT_WRITE, MAP_SHARED, f, 0); shut(f); OWN.store(book(d, b"/asked", PROT_READ | PROT_WRITE), SeqCst); OLD.store(book(d, b"/before", PROT_READ), SeqCst); (p != MAP_FAILED).then_some(p as *mut World) }); *errno() = e; match p { Some(p) => { WORLD.store(p, Release); Some(&*p) } None => { OFF.store(1, Relaxed); None } } }
+    /* What finding it takes does not look for it once more. */ if FINDING.get() { return None; }
+    unsafe { let e = *errno(); let p = env(c"MIDAIR_LIFE").and_then(|d| { let f = part(d, b"/world", O_RDWR); if f < 0 { return None; } let p = mmap(std::ptr::null_mut(), std::mem::size_of::<World>(), PROT_READ | PROT_WRITE, MAP_SHARED, f, 0); shut(f); OWN.store(book(d, b"/asked", PROT_READ | PROT_WRITE), SeqCst); OLD.store(book(d, b"/before", PROT_READ), SeqCst); (p != MAP_FAILED).then_some(p as *mut World) }); *errno() = e; match p { Some(p) => { WORLD.store(p, Release); Some(&*p) } None => { OFF.store(1, Relaxed); None } } }
 }
 /// The world, while the program is living through something again.
 #[inline] fn again() -> Option<&'static World> { world().filter(|w| w.again.load(Acquire) != 0) }
@@ -66,6 +69,7 @@ fn world() -> Option<&'static World> { #[cfg(target_os = "macos")] if !mac::READ
 unsafe fn shut(f: c_int) { real!(close(c_int) -> c_int)(f); }
 /// Asks midair something, and waits for the answer.
 fn ask(what: &str) -> Option<String> { let w = world()?; w.asking.fetch_add(1, SeqCst); let r = put(what); w.asking.fetch_sub(1, SeqCst); r }
+std::thread_local! { static FINDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 std::thread_local! { /** Something open that goes along with the next question. */ static GIFT: std::cell::Cell<c_int> = const { std::cell::Cell::new(-1) }; }
 fn put(what: &str) -> Option<String> { unsafe {
     let e = *errno(); let r = env(c"MIDAIR_LIFE").and_then(|d| { let d = d.to_bytes(); let at = d.iter().rposition(|c| *c == b'/')?; let p = join(&d[..at], b"/hub"); let mut a: sockaddr_un = std::mem::zeroed(); a.sun_family = AF_UNIX as _; for (x, y) in a.sun_path.iter_mut().zip(p.iter().take(100)) { *x = *y as _; } #[allow(unused_mut)] let mut far: Vec<(sockaddr_un, usize)> = vec![(a, std::mem::size_of::<sockaddr_un>())]; /* Where the system has addresses without a path, they also work for whoever has locked itself into a directory or has given up its rights. */ #[cfg(target_os = "linux")] { let mut b: sockaddr_un = std::mem::zeroed(); b.sun_family = AF_UNIX as _; let k = p.iter().position(|c| *c == 0).unwrap_or(p.len()).min(100); for (x, y) in b.sun_path[1..].iter_mut().zip(&p[..k]) { *x = *y as _; } far.insert(0, (b, 3 + k)); }
@@ -171,7 +175,7 @@ fn val(n: i64) -> timeval { timeval { tv_sec: (n / SEC) as _, tv_usec: (n % SEC 
     /// Programs that ask the system without its library's own words for it.
     #[cfg_attr(not(target_os = "macos"), no_mangle)] pub unsafe extern "C" fn syscall(n: c_long, a: c_long, b: c_long, c: c_long, d: c_long, e: c_long, g: c_long) -> c_long {
         let f = real!(syscall(c_long, c_long, c_long, c_long, c_long, c_long, c_long) -> c_long);
-        if n == SYS_getppid { return getppid() as c_long; } let mut l = [a, b, c, d, e, g]; if world().is_some() && numbered(n, &mut l) { return tell(f(n, l[0], l[1], l[2], l[3], l[4], l[5]) as c_int) as c_long; } let [a, b, c, d, e, g] = l;
+        if n == SYS_getppid { return getppid() as c_long; } let mut l = [a, b, c, d, e, g]; if matches!(n, SYS_shmget | SYS_semget | SYS_msgget) { keyed(n, &mut l); } if world().is_some() && numbered(n, &mut l) { return tell(f(n, l[0], l[1], l[2], l[3], l[4], l[5]) as c_int) as c_long; } let [a, b, c, d, e, g] = l;
         match n {
             // This way of asking goes past everybody. Not every system has it, so whoever uses it can do without.
             SYS_io_uring_setup if world().is_some() => fail(ENOSYS) as c_long,
@@ -408,7 +412,7 @@ type List = *const *const c_char;
 }
 /// The file to start and the words to start it with.
 #[cfg(target_os = "linux")] unsafe fn start<R>(p: P8, a: List, go: impl FnOnce(P8, List) -> R) -> R {
-    if world().is_none() || p.is_null() { return go(p, a); } let q = place(HERE, p, 'r'); let p = or(p, &q); let e = *errno(); let own = alone(p); *errno() = e; if !own || a.is_null() { return go(p, a); } let Some(me) = env(c"MIDAIR_LIFE").and_then(|d| { let d = d.to_bytes(); let k = d.iter().rposition(|c| *c == b'/')?; std::ffi::CString::new([&d[..k], b"/midair"].concat()).ok() }) else { return go(p, a) };
+    if world().is_none() || p.is_null() { return go(p, a); } let q = place(HERE, p, 'r'); let p = or(p, &q); let e = *errno(); let own = alone(p); *errno() = e; if !own || a.is_null() { return go(p, a); } let Some(me) = env(c"MIDAIR_LIFE").and_then(|d| { let d = d.to_bytes(); let k = d.iter().rposition(|c| *c == b'/')?; let (a, b) = (std::ffi::CString::new([&d[..k], b"/midair"].concat()).ok()?, std::ffi::CString::new([&d[..k], b"-open/midair"].concat()).ok()?); Some(if real!(access(P8, c_int) -> c_int)(a.as_ptr(), X_OK) != 0 && real!(access(P8, c_int) -> c_int)(b.as_ptr(), X_OK) == 0 { b } else { a }) }) else { return go(p, a) };
     let mut l = vec![c"midair".as_ptr(), c"--raw".as_ptr(), p]; let mut i = 0; while !(*a.add(i)).is_null() { l.push(*a.add(i)); i += 1; } if i == 0 { l.push(p); } l.push(std::ptr::null()); go(me.as_ptr(), l.as_ptr())
 }
 /// Where the system would find a program.
@@ -483,5 +487,6 @@ unsafe fn connect_path(s: c_int, a: *const sockaddr, n: socklen_t, p: &std::ffi:
 #[cfg(target_os = "linux")] include!("processor.rs");
 #[cfg(target_os = "linux")] include!("own.rs");
 include!("number.rs");
+include!("shared.rs");
 unsafe extern "C" fn begin() { #[cfg(target_os = "macos")] mac::ready(); #[cfg(all(target_os = "linux", target_env = "gnu", target_pointer_width = "64"))] { real_dlsym(); REAL_DLOPEN.store(next(c"dlopen".as_ptr()), SeqCst); } #[cfg(target_os = "linux")] if env(c"MIDAIR_LIFE").is_some() { look_up(); #[cfg(all(target_arch = "x86_64", target_env = "gnu"))] plain(); } if world().is_none() { return; } first(); THREAD.set((1, 0, 0)); pthread_atfork(Some(forking), None, Some(forked)); #[cfg(target_os = "macos")] { mac::itself(); door::watch(); } #[cfg(target_os = "linux")] { let mut b = [0u8; 4100]; b[0] = b'r'; let n = readlink(c"/proc/self/exe".as_ptr(), b[1..].as_mut_ptr() as _, 4095); if n > 0 { note(&mut b, n as usize + 1); } own_ways(); } }
 #[used] #[cfg_attr(target_os = "linux", link_section = ".init_array")] #[cfg_attr(target_os = "macos", link_section = "__DATA,__mod_init_func")] static BEGIN: unsafe extern "C" fn() = begin;

@@ -22,11 +22,15 @@ numbered! {
     prlimit(p: pid_t => mean, k: c_int, n: *const rlimit, o: *mut rlimit) -> c_int; prlimit64(p: pid_t => mean, k: c_int, n: *const rlimit64, o: *mut rlimit64) -> c_int;
     process_vm_readv(p: pid_t => mean, a: *const iovec, n: c_ulong, b: *const iovec, m: c_ulong, f: c_ulong) -> ssize_t; process_vm_writev(p: pid_t => mean, a: *const iovec, n: c_ulong, b: *const iovec, m: c_ulong, f: c_ulong) -> ssize_t;
 }
+/// Whose rights somebody asks for or gives up stands in front of them. For itself it may as well say nothing there, and nobody may say anybody else.
+#[cfg(target_os = "linux")] unsafe fn whose(h: *mut [u32; 2]) { if let (false, Some((t, m))) = (h.is_null(), numbers()) { if (*h)[1] == t as u32 { (*h)[1] = if real!(getpid() -> pid_t)() == m { 0 } else { m as u32 }; } } }
+#[cfg(target_os = "linux")] #[no_mangle] pub unsafe extern "C" fn capget(h: *mut [u32; 2], d: *mut c_void) -> c_int { whose(h); real!(capget(*mut [u32; 2], *mut c_void) -> c_int)(h, d) }
+#[cfg(target_os = "linux")] #[no_mangle] pub unsafe extern "C" fn capset(h: *mut [u32; 2], d: *const c_void) -> c_int { whose(h); real!(capset(*mut [u32; 2], *const c_void) -> c_int)(h, d) }
 #[cfg_attr(not(target_os = "macos"), no_mangle)] pub unsafe extern "C" fn getpriority(k: c_int, p: id_t) -> c_int { real!(getpriority(c_int, id_t) -> c_int)(k as _, mean(p as _) as _) }
 #[cfg_attr(not(target_os = "macos"), no_mangle)] pub unsafe extern "C" fn setpriority(k: c_int, p: id_t, v: c_int) -> c_int { real!(setpriority(c_int, id_t, c_int) -> c_int)(k as _, mean(p as _) as _, v) }
 /// The same for whoever asks the system without its library's own words for it.
 #[cfg(target_os = "linux")] unsafe fn numbered(n: c_long, a: &mut [c_long; 6]) -> bool {
-    match n { SYS_getpid | SYS_gettid => return true, SYS_kill | SYS_tkill | SYS_getpgid | SYS_getsid | SYS_pidfd_open | SYS_sched_setaffinity | SYS_sched_getaffinity | SYS_sched_setscheduler | SYS_sched_getscheduler | SYS_sched_setparam | SYS_sched_getparam | SYS_sched_setattr | SYS_sched_getattr | SYS_prlimit64 | SYS_process_vm_readv | SYS_process_vm_writev | SYS_rt_sigqueueinfo | SYS_get_robust_list | SYS_move_pages | SYS_migrate_pages => a[0] = mean(a[0] as _) as _, SYS_tgkill | SYS_rt_tgsigqueueinfo | SYS_kcmp => { a[0] = mean(a[0] as _) as _; a[1] = mean(a[1] as _) as _; } SYS_perf_event_open | SYS_ioprio_set | SYS_ioprio_get | SYS_setpriority | SYS_getpriority => a[1] = mean(a[1] as _) as _, _ => {} }
+    match n { SYS_getpid | SYS_gettid => return true, SYS_capget | SYS_capset => whose(a[0] as _), SYS_kill | SYS_tkill | SYS_getpgid | SYS_getsid | SYS_pidfd_open | SYS_sched_setaffinity | SYS_sched_getaffinity | SYS_sched_setscheduler | SYS_sched_getscheduler | SYS_sched_setparam | SYS_sched_getparam | SYS_sched_setattr | SYS_sched_getattr | SYS_prlimit64 | SYS_process_vm_readv | SYS_process_vm_writev | SYS_rt_sigqueueinfo | SYS_get_robust_list | SYS_move_pages | SYS_migrate_pages => a[0] = mean(a[0] as _) as _, SYS_tgkill | SYS_rt_tgsigqueueinfo | SYS_kcmp => { a[0] = mean(a[0] as _) as _; a[1] = mean(a[1] as _) as _; } SYS_perf_event_open | SYS_ioprio_set | SYS_ioprio_get | SYS_setpriority | SYS_getpriority => a[1] = mean(a[1] as _) as _, _ => {} }
     matches!(n, SYS_getpgid | SYS_getsid)
 }
 /// What the system keeps about processes and threads, by their number.
