@@ -67,7 +67,7 @@ To try a change in a program that runs under `midair`, save the file and look at
 ## What has been tried
 
 - **Languages.** The same small shop in 42 of them or so, from C, Rust, Go and Zig to Python, Ruby, PHP, Java, C#, Haskell, Erlang and Julia (`test/again/run.js`), on Linux, macOS and Windows, on both kinds of processors. Which of them run on a machine depends on what is installed there.
-- **Real programs, with the updates they really had.** Each is started at some commit, used, and brought to the next commits of its own history one after the other. Next to it runs one that had been the new version all along, and all answers have to be the same: PostgreSQL, Redis, nginx, HAProxy, Mosquitto (C), Vaultwarden, lldap, miniserve (Rust), Gogs, PocketBase, Miniflux, Memos (Go), Umami with Next.js, Node-RED, Etherpad, json-server (Node), Datasette, Healthchecks with Django (Python), Campfire with Rails (Ruby), Snipe-IT with Laravel, Kanboard (PHP), Spring PetClinic (Java), BaGetter with ASP.NET (C#) and Convos (Perl).
+- **Real programs, with the updates they really had.** Each is started at some commit, used, and brought to the next commits of its own history one after the other. Next to it runs one that had been the new version all along, and all answers have to be the same: PostgreSQL, Redis, nginx, HAProxy, Mosquitto (C), Vaultwarden, lldap, miniserve (Rust), Gogs, PocketBase, Miniflux, Memos (Go), Umami with Next.js, Node-RED, Etherpad, json-server (Node), Datasette, Healthchecks with Django, Mealie with FastAPI (Python), Campfire with Rails (Ruby), Snipe-IT with Laravel, Kanboard (PHP), Spring PetClinic (Java), BaGetter with ASP.NET (C#) and Convos (Perl).
 
 ```sh
 node test/again/run.js                       # every language that is installed

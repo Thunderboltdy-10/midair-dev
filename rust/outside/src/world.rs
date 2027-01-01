@@ -6,7 +6,7 @@ pub const SLOTS: usize = 1024; pub const PORTS: usize = 256;
     /** Whether some files are not where they seem to be. */ pub kept: AtomicU32,
     /** Whether everybody has to ask midair where a file is, since that is about to change. */ pub shut: AtomicU32, /** Whether whoever waits goes on waiting, since somebody else is about to take over. */ pub hold: AtomicU32, /** How often something was moved, so that a path may lead somewhere else. */ pub moved: AtomicU32,
     /** How many threads wait for midair, and not for the world. */ pub asking: AtomicU32, /** How many want to be told when files change. */ pub ears: AtomicU32,
-    /** How many things that came in it has got, and what sets its own chance apart from everybody else's. */ pub turn: AtomicU64, pub salt: AtomicU64,
+    /** How many things that came in it has got, and what sets its own chance apart from everybody else's. */ pub turn: AtomicU64, pub salt: AtomicU64, /** When the next thing came in back then, if one did. */ pub next: AtomicI64,
     /** What chance is made from. */ pub seed: Cell<[u8; 32]>,
     pub waits: [Wait; SLOTS],
     /** The ports that the program asked for: which one it really has, which one it thinks it has. */ pub ports: [AtomicU64; PORTS], pub homes: [Cell<Peer>; PORTS],
@@ -102,9 +102,12 @@ impl Books {
     }
     /// `nth`: how many times this thread asked for the time since the last thing came in.
     pub fn clock(&self, w: &World, kind: u32, who: u64, me: u64, nth: u64, turn: u64, now: i64) -> i64 {
+        // Whoever needs longer this time is still between the same two things. What is asked for now was there before the second one came, and must not seem to be newer
+        // than what belongs to that. But somebody who asks all the time waits for it to go on.
+        let (own, next) = (now, w.next.load(SeqCst)); let now = if kind == CLOCK && nth < 32 && next != 0 && w.again.load(SeqCst) != 0 { now.min(next) } else { now };
         let near = |e: &Entry| (e.a as i64).abs_diff(now); let then = if w.again.load(SeqCst) != 0 { self.find(turn, (false, 0), |e| (e.kind == kind && e.who == who && e.turn == turn && if e.me == me { e.nth == nth && near(e) < 2_000_000_000 } else { near(e) < 50_000_000 }).then(|| (e.me != me, near(e)))) } else { None };
         let t = then.map_or(now, |x| x.0 as i64); self.put(kind, turn, who, me, nth, t as u64, 0, 0);
         // Until the first thing comes in, the whole clock follows what this thread was told back then. Starting may take longer this time, and a program may well do something else because of that.
-        if turn == 0 && then.is_some_and(|x| x.2 == me) && t != now { let _ = w.lag.fetch_update(SeqCst, SeqCst, |l| Some((l + now - t).max(0))); } t
+        if turn == 0 && then.is_some_and(|x| x.2 == me) && t != own { let _ = w.lag.fetch_update(SeqCst, SeqCst, |l| Some((l + own - t).max(0))); } t
     }
 }
