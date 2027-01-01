@@ -81,9 +81,12 @@ Tests only show what was tried. So an update can be checked afterwards, by a pro
 - The new version got everything that had come in, in the same order, as if it had been there all along, and nothing else.
 - Everybody outside hears one version after the other, and never both in one answer.
 - What the new version was told by others, such as a database, is what they had really answered back then. Only the version in front asks them anything, and nothing is asked twice.
+- midair hangs up on somebody only when the version in front has, and when they have been told everything. Nobody is told anything after that.
+- Everything the version in front prints is shown, in that order, and nothing that the other ones print.
+- A name that midair changes on the way out or in always stands for one and the same thing.
 - Where something else was put in the place of a name (a number for a session, say, that each version makes up for itself), it is a name that this version had really given.
 
-`MIDAIR_JOURNAL` writes the record, and `test/again/proof.js` checks it, and checks that the same record with something made wrong in it is refused. What it takes as given: that midair writes down what it does, and that a program only knows what it gets. What is not in the proof yet: what a program prints, who hangs up when, the addresses that names of computers stood for, and the names that midair itself changes in what goes out after an update.
+`MIDAIR_JOURNAL` writes the record, and `test/again/proof.js` checks it, and checks that the same record with something made wrong in it is refused. What it takes as given: that midair writes down what it does, and that a program only knows what it gets. What is not in the proof yet: the files that a program writes, and the time and the chance that a new version is told while it catches up.
 
 There is a second part, about languages instead of updates: [a map of everything an interpreter can do](docs/factory.md), proven to miss nothing, for any language that is compiled with LLVM.
 
