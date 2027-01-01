@@ -1,0 +1,133 @@
+import Midair.Planner
+import Midair.Coord
+/-!
+# The one door
+
+Everything that any host in any language asks of midair goes through `call`: a number that says what is asked, some bytes in, some bytes out.
+The bytes are those of `Data.lean`. This function is what is compiled and shipped.
+-/
+namespace Midair
+
+structure Core where
+  member : Option Member := none
+  coord : Option Coord := none
+deriving Inhabited
+
+def Order.num : Order → Nat | .stage => 0 | .close => 1 | .arm => 2 | .switch => 3 | .release => 4 | .retire => 5 | .abort => 6
+def Order.of? : Nat → Option Order | 0 => some .stage | 1 => some .close | 2 => some .arm | 3 => some .switch | 4 => some .release | 5 => some .retire | 6 => some .abort | _ => none
+def Deed.num : Deed → Nat | .stage => 0 | .convert => 1 | .switch => 2 | .retire => 3 | .drop => 4
+def Deed.of? : Nat → Option Deed | 0 => some .stage | 1 => some .convert | 2 => some .switch | 3 => some .retire | 4 => some .drop | _ => none
+def Report.val : Report → Val
+  | .staged => .num 0 | .drained => .num 1 | .armed => .num 2 | .switched => .num 3 | .released => .num 4 | .retired => .num 5 | .refused w => .list [.num w]
+def Report.of? : Val → Option Report
+  | .num 0 => some .staged | .num 1 => some .drained | .num 2 => some .armed | .num 3 => some .switched | .num 4 => some .released | .num 5 => some .retired
+  | .list [.num w] => some (.refused w) | _ => none
+def Phase.num : Phase → Nat
+  | .idle => 0 | .staging => 1 | .closing => 2 | .arming => 3 | .storing => 4 | .unsure => 5 | .switching => 6 | .releasing => 7 | .retiring => 8
+def Phase.of? : Nat → Option Phase
+  | 0 => some .idle | 1 => some .staging | 2 => some .closing | 3 => some .arming | 4 => some .storing | 5 => some .unsure | 6 => some .switching | 7 => some .releasing | 8 => some .retiring | _ => none
+def Gate.num : Gate → Nat | .idle => 0 | .staged => 1 | .closing => 2 | .drained => 3 | .promised => 4 | .switched => 5
+
+def both (a b : Nat) : Val := .list [.num a, .num b]
+def Ticket.val (t : Ticket) : Val := .list [both t.parent.1 t.parent.2, .text t.name, both t.home.1 t.home.2, .num t.depth]
+def Ticket.of? : Val → Option Ticket
+  | .list [.list [.num a, .num b], .text n, .list [.num c, .num d], .num e] => some ⟨(a, b), n, (c, d), e⟩ | _ => none
+
+def Event.of? : Val → Option Event
+  | .list [.num 0, .text n] => some (.begin n)
+  | .list [.num 1, t] => (Ticket.of? t).map .take
+  | .list [.num 2, .num j] => some (.more j)
+  | .list [.num 3, .num j] => some (.less j)
+  | .list [.num 4, .num j, .num k] => some (.hand j k)
+  | .list [.num 5, .num j, .num k] => some (.over j k)
+  | .list [.num 6, .num a, w, p, l, .num o] => do some (.hear a (← w.many Val.text?) (← p.many Val.nat?) (← l.many Val.nat?) (← Order.of? o))
+  | .list [.num 7, .num a, .num d, .num ok] => do if ok < 2 then some (.did a (← Deed.of? d) (ok == 1)) else none
+  | .list [.num 8, .num k] => some (.gone k)
+  | _ => none
+
+def Act.val : Act → Val
+  | .tell a r => .list [.num 0, .num a, r.val]
+  | .do a d => .list [.num 1, .num a, .num d.num]
+  | .begun j => .list [.num 2, .num j]
+  | .wait => .list [.num 3]
+  | .ticket t => .list [.num 4, t.val]
+  | .over p => .list [.num 5, .num p.1, .num p.2]
+  | .open => .list [.num 6]
+  | .unknown j => .list [.num 7, .num j]
+  | .mourn k => .list [.num 8, .num k]
+
+def Happening.of? : Val → Option Happening
+  | .list [.num 0, .text v, w] => (w.many Val.text?).map (.offer v)
+  | .list [.num 1, .num m, .num a, r] => (Report.of? r).map (.report m a)
+  | .list [.num 2, .num m] => some (.join m)
+  | .list [.num 3, .num m] => some (.leave m)
+  | .list [.num 4, .num a, .num p] => (Phase.of? p).map (.late a)
+  | .list [.num 5, .num a, .num s] => match s with | 0 => some (.stored a (some false)) | 1 => some (.stored a (some true)) | 2 => some (.stored a none) | _ => none
+  | .list [.num 6, .num a, .text v] => some (.found a v)
+  | _ => none
+
+def Result.val : Result → Val
+  | .deferred w who => .list (.num 0 :: .num w :: who.toList.map .num)
+  | .active => .list [.num 1]
+  | .complete => .list [.num 2]
+  | .stuck m => .list [.num 3, .num m]
+
+def Command.val : Command → Val
+  | .order m a w p l o => .list [.num 0, .num m, .num a, .list (w.map .text), .list (p.map .num), .list (l.map .num), .num o.num]
+  | .store a v => .list [.num 1, .num a, .text v]
+  | .look a => .list [.num 2, .num a]
+  | .admit m v => .list [.num 3, .num m, .text v]
+  | .watch a p => .list [.num 4, .num a, .num p.num]
+  | .result a r => .list [.num 5, .num a, r.val]
+
+def Reasons.val (r : Reasons) : Val := .list (r.map fun (w, n) => .list [.num w.num, .text n])
+
+def fault (s : String) : Val := .list [.num 255, .text s.toUTF8.toList]
+
+/-- Two maps in the form that is signed. -/
+def maps (a b : Val) : Option (Map × Map) := do some (← Map.read a, ← Map.read b)
+
+def answer (c : Core) (op : Nat) (v : Val) : Core × Val :=
+  match op, v with
+  -- 0: from what a build tool found to the map that is signed.
+  | 0, v => (c, match Map.make v with | .ok m => .list [.num 1, m.val] | .error e => .list [.num 0, .text e])
+  -- 1: a plan for two maps, or why there is none.
+  | 1, .list [a, b] => (c, match maps a b with
+    | none => fault "map"
+    | some (a, b) => let p := propose a b
+      match p.reasons a b with | [] => .list [.num 1, p.val a b] | r => .list [.num 0, Reasons.val (dedup r)])
+  -- 2: is this plan right for these two maps? The one who asks may not know who made it.
+  | 2, .list [a, b, p] => (c, match maps a b with
+    | none => fault "map"
+    | some (a, b) => match Plan.read a b p with
+      | none => .list [.num 0, Reasons.val [(.mismatch, b.app)]]
+      | some q => match q.reasons a b with | [] => .list [.num 1] | r => .list [.num 0, Reasons.val (dedup r)])
+  -- 3: this is a process with a number.
+  | 3, .list [.num me, .num patient, .num after] => ({ c with member := some { me, patient := patient == 1, attempt := after } }, .list [])
+  -- 4: something happened in it.
+  | 4, v => match c.member, Event.of? v with
+    | some m, some e => let (m, acts) := m.step e; ({ c with member := some m }, .list (acts.map Act.val))
+    | _, _ => (c, fault "event")
+  -- 5: this is the one that decides, and this is the version on the disk.
+  | 5, .text v => ({ c with coord := some { version := v } }, .list [])
+  -- 6: something happened to it.
+  | 6, v => match c.coord, Happening.of? v with
+    | some k, some h => let (k, out) := k.on h; ({ c with coord := some k }, .list (out.map Command.val))
+    | _, _ => (c, fault "happening")
+  -- 7: how things stand, to show or to log. Names and numbers of parts only.
+  | 7, _ => (c, .list [
+      match c.member with | none => .list [] | some m => .list [.num m.gate.num, .num m.attempt, .num m.jobs.length, .num (if m.busy then 1 else 0),
+        .list (m.jobs.filterMap fun j => if j.atHome && m.waits.contains j.name then some (.text j.name) else none)],
+      match c.coord with | none => .list [] | some k => .list [.num k.phase.num, .num k.attempt, .text k.version, .list (k.members.map .num), .list (k.waiting.map .num)]])
+  | _, _ => (c, fault "question")
+
+@[export midair_call]
+def call (c : Core) (op : UInt32) (b : List UInt8) : Core × List UInt8 :=
+  match Val.decode b with
+  | none => (c, (fault "bytes").bytes)
+  | some v => let (c, r) := answer c op.toNat v; (c, r.bytes)
+
+@[export midair_new]
+def new (_ : Unit) : Core := {}
+
+end Midair

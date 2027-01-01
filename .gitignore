@@ -4,3 +4,5 @@ target/
 .midair/
 factory/work/
 __pycache__/
+.lake/
+core/out/midair.c

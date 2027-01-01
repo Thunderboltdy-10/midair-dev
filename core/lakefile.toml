@@ -1,0 +1,4 @@
+name = "midair"
+defaultTargets = ["Midair"]
+[[lean_lib]]
+name = "Midair"
