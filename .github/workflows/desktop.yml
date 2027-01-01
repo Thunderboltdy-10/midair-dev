@@ -1,0 +1,23 @@
+name: desktop
+on:
+  push: { branches: [main], paths: [".github/workflows/desktop.yml", "test/desktop.test.js", "test/kit.js", "src/**", "package.json"] }
+  workflow_dispatch:
+concurrency: { group: "${{ github.workflow }}-${{ github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+jobs:
+  # An app with a window takes signed updates while somebody types in it.
+  window:
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-latest, windows-latest, windows-11-arm, macos-latest, macos-15-intel] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci && npm i --no-save electron@45.8.3 playwright@1 && node node_modules/electron/install.js
+        env: { PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1" }
+      - run: |
+          export ELECTRON="$(node -p "require('electron')")"
+          if [ "$RUNNER_OS" = Linux ]; then xvfb-run -a node --test --test-reporter=spec test/desktop.test.js; else node --test --test-reporter=spec test/desktop.test.js; fi | tee out.txt
+          grep -q "^ℹ pass 2" out.txt && grep -q "^ℹ fail 0" out.txt

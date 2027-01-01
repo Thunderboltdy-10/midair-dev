@@ -12,6 +12,8 @@ Now change one of its files, or build it anew. A moment later the new version is
 
 **Status: working prototype.** Not used in production. What is missing is said [below](#what-it-cannot-do-yet).
 
+**Where this is going.** Midair is meant to bring updates to the people who use an app, while they use it, with midair built into the app. What is described on this page writes down everything that comes into a program, and lives through all of it again. That is not something to do on a user's computer, and it takes longer the longer an app is open. So apps are updated in place instead: the program goes on running, and only the code that changed is replaced. Nothing that comes in is written down. That way is described in [docs/typescript.md](docs/typescript.md), works for TypeScript, web pages and Python so far, and has been tried in a desktop app with its window open (`test/desktop.test.js`). What is described here stays as a way for developers to compare versions before a release.
+
 ## How it works
 
 Midair stands between the program and whoever talks to it, and writes down everything that comes in. When a file that the program was made from changes:
