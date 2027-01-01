@@ -79,6 +79,8 @@ impl Origin {
     fn add(&mut self, b: &[u8], own: bool, at: usize) { words(b, 0, |i, j| if drawn(&b[i..j]) && !self.0.contains_key(&b[i..j]) { self.0.insert(b[i..j].into(), (own, at)); }); }
     pub fn said(&mut self, b: &[u8], at: usize) { self.add(b, true, at); }
     pub fn told(&mut self, b: &[u8], at: usize) { self.add(b, false, at); }
+    /// What the lives before this one said and were told still stands, if it has not said anything about it itself.
+    pub fn after(&mut self, old: Origin) { for (w, o) in old.0 { self.0.entry(w).or_insert(o); } }
     fn own(&self, w: &[u8]) -> Option<usize> { self.0.get(w).filter(|o| o.0).map(|o| o.1) }
 }
 /// The old version asked this after `i` things, and the new one asks the same with other names in it. What both of them make up here is the same thing: `to` is how the

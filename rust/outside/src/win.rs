@@ -4,7 +4,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicI64, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
 
 type H = *mut c_void; type P = *mut c_void; type St = i32;
-include!("world.rs"); include!("room.rs"); include!("inject.rs"); include!("length.rs"); include!("ticks.rs");
+include!("world.rs"); include!("room.rs"); include!("inject.rs"); include!("length.rs"); include!("ticks.rs"); #[cfg(target_arch = "x86_64")] include!("draws.rs");
 
 #[link(name = "kernel32")] extern "system" {
     fn GetEnvironmentVariableW(n: *const u16, b: *mut u16, k: u32) -> u32; fn ReadFile(f: H, b: P, n: u32, r: *mut u32, o: P) -> i32; fn WriteFile(f: H, b: *const c_void, n: u32, w: *mut u32, o: P) -> i32;
@@ -156,14 +156,28 @@ unsafe fn own_page(f: &std::path::Path) { let Ok(h) = open(&f.to_string_lossy(),
 /// Finds where a part of the program reads the system's page: an instruction that takes the address of one of the clocks, or reads right there.
 #[cfg(target_arch = "x86_64")] unsafe fn page_reads(m: H) {
     let t = TICKS.load(SeqCst); if t.is_null() || again().is_none() || systems(m as usize + 0x1000) { return; } let at = |o: usize| ((m as usize + o) as *const u32).read_unaligned(); let pe = at(0x3c) as usize; let (n, first) = (at(pe + 6) as u16 as usize, pe + 24 + at(pe + 20) as u16 as usize);
-    for s in (0..n).map(|i| first + 40 * i).filter(|s| at(s + 36) & 0x2000_0000 != 0) { let b = std::slice::from_raw_parts((m as usize + at(s + 12) as usize) as *const u8, (at(s + 8).min(at(s + 16))) as usize); for i in pairs(b) {
+    for s in (0..n).map(|i| first + 40 * i).filter(|s| at(s + 36) & 0x2000_0000 != 0) { let b = std::slice::from_raw_parts((m as usize + at(s + 12) as usize) as *const u8, (at(s + 8).min(at(s + 16))) as usize); for i in pairs(b, 0xfe, 0x7f) {
         // `i` is where fe 7f stands, the upper half of the address.
         if i < 5 || !matches!(u16::from_le_bytes([b[i - 2], b[i - 1]]), 8..=0x1f | 0x320..=0x32b) { continue; } let (y, x) = (b[i - 4], b[i - 3]); if !(x & 0xf8 == 0xb8 || y == 0xc7 && x & 0xf8 == 0xc0 || y & 0xc7 == 4 && x == 0x25 || x & 0xfc == 0xa0) { continue; }
         let k = (*t).count.load(SeqCst) as usize; if k >= (*t).places.len() { return; } let p = &b[i] as *const u8 as *mut u8; let mut was = 0; if VirtualProtect(p as P, 1, 0x40, &mut was) == 0 { continue; } let k = (*t).count.fetch_add(1, SeqCst) as usize; if let Some(x) = (*t).places.get(k) { x.1.store(p as u64, SeqCst); x.0.store(pid(), SeqCst); (&*(p as *const std::sync::atomic::AtomicU8)).store((t as usize >> 16) as u8, SeqCst); } VirtualProtect(p as P, 1, was, &mut was); if doubt() { tell_all(&format!("reads the clock itself at {p:?}")); } } } (*t).show((*WORLD.load(SeqCst)).lag.load(SeqCst));
 }
-/// Where fe 7f stands.
-#[cfg(target_arch = "x86_64")] unsafe fn pairs(b: &[u8]) -> impl Iterator<Item = usize> + '_ { use std::arch::x86_64::*; let ends = b.len().saturating_sub(17) / 16; (0..ends).flat_map(move |k| { let p = b.as_ptr().add(k * 16); let m = _mm_movemask_epi8(_mm_and_si128(_mm_cmpeq_epi8(_mm_loadu_si128(p as _), _mm_set1_epi8(0xfeu8 as i8)), _mm_cmpeq_epi8(_mm_loadu_si128(p.add(1) as _), _mm_set1_epi8(0x7f)))) as u32; (0..16).filter(move |i| m >> i & 1 != 0).map(move |i| k * 16 + i) }) }
+/// Where two bytes stand next to each other.
+#[cfg(target_arch = "x86_64")] unsafe fn pairs(b: &[u8], one: u8, two: u8) -> impl Iterator<Item = usize> + '_ { use std::arch::x86_64::*; let ends = b.len().saturating_sub(17) / 16; (0..ends).flat_map(move |k| { let p = b.as_ptr().add(k * 16); let m = _mm_movemask_epi8(_mm_and_si128(_mm_cmpeq_epi8(_mm_loadu_si128(p as _), _mm_set1_epi8(one as i8)), _mm_cmpeq_epi8(_mm_loadu_si128(p.add(1) as _), _mm_set1_epi8(two as i8)))) as u32; (0..16).filter(move |i| m >> i & 1 != 0).map(move |i| k * 16 + i) }) }
 #[cfg(not(target_arch = "x86_64"))] unsafe fn page_reads(_: H) {}
+#[cfg(not(target_arch = "x86_64"))] unsafe fn no_chance(_: H) {}
+/// Finds where a part of the program asks the processor itself for chance. What belongs to the system asks as well, but only midair's own doors lead there.
+#[cfg(target_arch = "x86_64")] unsafe fn no_chance(m: H) {
+    if world().is_none() || systems(m as usize + 0x1000) { return; } let at = |o: usize| ((m as usize + o) as *const u32).read_unaligned(); let pe = at(0x3c) as usize; let (n, first) = (at(pe + 6) as u16 as usize, pe + 24 + at(pe + 20) as u16 as usize);
+    // The program says where each of its functions begins and ends, except for those that call nobody and keep nothing: they lie between the others.
+    let (table, much) = if at(pe + 24) as u16 == 0x20b && at(pe + 132) > 3 { (at(pe + 160) as usize, at(pe + 164) as usize / 12) } else { (0, 0) }; let row = |k: usize| (at(table + 12 * k) as usize, at(table + 12 * k + 4) as usize);
+    for s in (0..n).map(|i| first + 40 * i).filter(|s| at(s + 36) & 0x2000_0000 != 0) { let from = at(s + 12) as usize; let b = std::slice::from_raw_parts((m as usize + from) as *const u8, (at(s + 8).min(at(s + 16))) as usize); for i in pairs(b, 0x0f, 0xc7) { if b[i + 2] < 0xf0 { continue; }
+        let here = from + i; let (mut a, mut z) = (0, much); while a < z { let m = (a + z) / 2; if row(m).0 <= here { a = m + 1; } else { z = m; } } let known = (a > 0).then(|| row(a - 1)).map(|(a, z)| if here < z { a } else { z }).filter(|c| *c >= from && (here - c) < 1 << 20).map(|c| c - from);
+        if !draws(b, i, known) { continue; } static ONCE: AtomicU32 = AtomicU32::new(0); if ONCE.swap(1, SeqCst) == 0 { AddVectoredExceptionHandler(1, stopped); }
+        let p = &b[i] as *const u8 as *mut u8; let mut was = 0; if VirtualProtect(p as P, 1, 0x40, &mut was) != 0 { (&*(p as *const std::sync::atomic::AtomicU8)).store(0xf4, SeqCst); VirtualProtect(p as P, 1, was, &mut was); if doubt() { tell_all(&format!("asks the processor for chance at {p:?}")); } } } }
+}
+/// Somebody stopped at one of those.
+#[cfg(target_arch = "x86_64")] unsafe extern "system" fn stopped(x: *const *const Broken) -> i32 { let [e, c] = *(x as *const [*const u8; 2]); if (*(e as *const Broken)).code != 0xC000_0096 { return 0; } let at = c.add(0xf8) as *mut u64; let Some((to, size, n)) = drawn_to(*at as *const u8) else { return 0 };
+    let (to, flags) = (c.add(0x78 + 8 * to) as *mut u64, c.add(0x44) as *mut u32); let mut b = [0u8; 8]; if !chance(b.as_mut_ptr(), 8) { let v: u64; std::arch::asm!("2: rdrand {}", "jnc 2b", out(reg) v); b = v.to_ne_bytes(); } *to = drawn_in(*to, u64::from_ne_bytes(b), size); *flags = *flags & !(FLAGS as u32) | 1; *at += n as u64; -1 }
 /// Something that waits for a time or until something happens, as the system has it: less than nothing is from now on, more is a time of day.
 unsafe fn until(t: *const i64, f: impl Fn(*const i64) -> St) -> St { if t.is_null() { return f(t); } let d = *t; let Some(w) = again() else { return f(t) }; if d == 0 || d == i64::MIN || ours() || WAITS.get() { return f(t); } let end = if d < 0 { now().saturating_add(d.saturating_neg().saturating_mul(100)) } else { (d - EPOCH).saturating_mul(100) }; wait(w, end, |k| { let t = -(k / 100); let r = f(&t); (r != TIMEOUT).then_some(r) }).unwrap_or(TIMEOUT) }
 
@@ -457,7 +471,7 @@ unsafe fn looked(a: *const Attributes, r: St) { if ours() || world().is_none() |
 // ---- The beginning
 
 static ITSELF: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
-unsafe extern "system" fn loaded(why: u32, m: *const Loaded, _: P) { if why == 1 && !PIECES_TO.load(SeqCst).is_null() { let t = &*(*m).base; piece_said(format!("module {:?} {}", (*m).at, String::from_utf16_lossy(std::slice::from_raw_parts(t.p, t.n as usize / 2)))); } if why == 2 { for s in &STRETCHES { s.store(0, Relaxed); } } if why != 1 || m.is_null() || (*m).base.is_null() { return; } let t = &*(*m).base; let n = String::from_utf16_lossy(std::slice::from_raw_parts(t.p, t.n as usize / 2)); within(|| { take(&n, (*m).at); page_reads((*m).at); }); }
+unsafe extern "system" fn loaded(why: u32, m: *const Loaded, _: P) { if why == 1 && !PIECES_TO.load(SeqCst).is_null() { let t = &*(*m).base; piece_said(format!("module {:?} {}", (*m).at, String::from_utf16_lossy(std::slice::from_raw_parts(t.p, t.n as usize / 2)))); } if why == 2 { for s in &STRETCHES { s.store(0, Relaxed); } } if why != 1 || m.is_null() || (*m).base.is_null() { return; } let t = &*(*m).base; let n = String::from_utf16_lossy(std::slice::from_raw_parts(t.p, t.n as usize / 2)); within(|| { take(&n, (*m).at); page_reads((*m).at); no_chance((*m).at); }); }
 /// Looking for who breaks: where that was.
 #[link(name = "kernel32")] extern "system" { fn AddVectoredExceptionHandler(first: u32, f: unsafe extern "system" fn(*const *const Broken) -> i32) -> P; }
 #[repr(C)] struct Broken { code: u32, flags: u32, more: P, at: usize, n: u32, about: [usize; 15] }
@@ -474,4 +488,4 @@ unsafe extern "system" fn piece(h: P, g: u32, n: usize) -> P { type F = unsafe e
     let w = map(&d.join("world"), true, std::mem::size_of::<World>()); if w.is_null() { return 1; } OWN.store(map(&d.join("asked"), true, std::mem::size_of::<Book>()) as _, SeqCst); /* The first life has nothing before it, but does the same: who comes later is to find everything in the same place. */ OLD.store(map(&d.join("before"), false, std::mem::size_of::<Book>()) as _, SeqCst); own_page(&d.join("ticks")); LIFE.set(d).ok(); IN.set(true);
     for n in ["ntdll.dll", "kernelbase.dll", "kernel32.dll", "winmm.dll", "bcryptprimitives.dll", "bcrypt.dll", "cryptbase.dll", "ws2_32.dll", "win32u.dll", "user32.dll"] { let h = GetModuleHandleW(wide(n.as_ref()).as_ptr()); if !h.is_null() { take(n, h); } } let mut k = std::ptr::null_mut(); LdrRegisterDllNotification(0, loaded, std::ptr::null_mut(), &mut k); if doubt() { told_to(); AddVectoredExceptionHandler(1, broke); }
     // The first thread of the program is not the one that this runs in.
-    part_heaps(); STRAY.store(1, SeqCst); let _ = (*(w as *const World)).main.compare_exchange(0, pid(), SeqCst, SeqCst); let n = GetModuleFileNameW(std::ptr::null_mut(), b.as_mut_ptr(), 1024) as usize; WORLD.store(w as _, SeqCst); page_reads(GetModuleHandleW(std::ptr::null()) as _); if let Some(p) = plain(&String::from_utf16_lossy(&b[..n])) { note(b'r', &p, None); } IN.set(false); 1 }
+    part_heaps(); STRAY.store(1, SeqCst); let _ = (*(w as *const World)).main.compare_exchange(0, pid(), SeqCst, SeqCst); let n = GetModuleFileNameW(std::ptr::null_mut(), b.as_mut_ptr(), 1024) as usize; WORLD.store(w as _, SeqCst); page_reads(GetModuleHandleW(std::ptr::null()) as _); no_chance(GetModuleHandleW(std::ptr::null()) as _); if let Some(p) = plain(&String::from_utf16_lossy(&b[..n])) { note(b'r', &p, None); } IN.set(false); 1 }
