@@ -1,0 +1,194 @@
+# The first midair: TypeScript and Python, by plan
+
+This is how midair began: it compares two versions of a program, plans what has to change, and changes it inside the running program. It still works as said here, but what midair is now is in the [README](../README.md): it needs nothing in the program and knows no language.
+
+Update running programs without stopping them. No restart, no maintenance window, no lost memory.
+
+You release a new version. midair compares it with the last one, works out what has to change and in what order, and publishes a small signed update. Every running copy fetches it, switches in well under a millisecond, and carries on with its connections, sessions and variables intact.
+
+**Status: working prototype.** Not published to npm, not used in production. See [what it cannot do](#what-it-cannot-do).
+
+## Use it (TypeScript on Node)
+
+```sh
+npm install <path-to-this-folder>
+npx midair init              # writes midair.json, a signing key and a notice in AGENTS.md
+npx midair release 1.0.0
+npx midair run               # start your program
+# edit your code…
+npx midair release           # running copies update themselves
+```
+
+The notice tells coding agents, in a few lines, that this program is updated while it runs and what to avoid. Everything else in your `AGENTS.md` stays as it is. Run `midair init` again to add or refresh it in an existing project; delete it if you do not want it.
+
+Keep the `releases` folder: the next release is compared with it. Commit it, or store it where you build. Files that only tests use are left out.
+
+## Use it (web page)
+
+`midair init` finds the page and the TypeScript file it loads. Then:
+
+1. Let the page load `/dist/start.js` instead of that file.
+2. Serve the folders `dist` and `releases`. Do not let `start.js` and `releases/index.json` be cached.
+3. Keep the folders of older versions in `dist` for as long as pages may still be open: such a page loads the rest of its files from there.
+
+Open pages look for updates every 30 seconds (`"pollMs"`). Your code can listen without importing anything: `addEventListener('midair', (e) => { if (e.detail.type === 'updated') … })`. Workers started with `new Worker(new URL('./worker.ts', import.meta.url))` work too: new ones start with the new code. Pictures, styles, shaders and data files are not part of an update; your page has to load those again itself.
+
+## What a release would do
+
+`midair plan` shows it:
+
+```
+1.0.0 -> 1.1.0
+  1. add             fullName
+  2. switch together greet, badge, User (data)  [old calls finish on the old code]
+  3. switch          tax  [any time]
+```
+
+When only you can know the answer, it asks, and writes a file with the types filled in:
+
+```ts
+export default {
+  shapes: {
+    'src/main.ts#User': {
+      up(old: { name: string }) { const [first, last] = old.name.split(' '); return { first, last }; },
+      // Optional: lets unfinished old work and new work share the same values, so nothing waits.
+      down(now: { first: string; last: string }) { return { name: `${now.first} ${now.last}` }; },
+    },
+  },
+};
+```
+
+Other answers: `meaning`, `saved`, `services`, `outside`, `contract` and `wire` (see below), `vars` (starting value for a new variable inside a running closure), `state` (`'keep'` or a function; for a renamed variable `{ from: 'src/main.ts#total', up: (live) => … }`, or `'new'` to start afresh), `effects` (`'run'` or `'skip'`), `allow` (closures you know are not running).
+
+Questions are for you, the developer, in the terminal, before anything is published. Users of your program never see them. To never be asked, set `"questions": false` in `midair.json`. Whatever midair is not sure of is then published without going live: running programs keep the version they have, and use the new one when they next start. Later releases wait for that start too.
+
+### What needs no answer
+
+- **New fields** that start empty (`[]`, `{}`, `0`, `false`, `''`, `null`): old objects get them. In a class, any starting value will do, because every object gets the same one. Anything else is asked about, and the question says what new objects start with.
+- **Another name for the same field**, method, or variable, also `_count` becoming `#count` or a field becoming a getter and setter: midair puts the old name back, and if the code then reads exactly as before, the value moves along. If it only looks like a rename, it asks.
+- **Objects without a class**: `return { add() {…} }` gets the functions that new ones have, with the variables of the call that made it. Data whose type has no name, such as `Map<string, { hits: number }>`, is treated like any other.
+- **Enums** whose members were moved around: stored numbers are changed to match. A member that is gone is asked about.
+- **Constants** are replaced. If other code may hold on to a constant object, it stays the same object with new contents.
+
+### Things that cannot be converted
+
+Some objects cannot be turned into new ones: a drawing layer with programs on the graphics card, an open connection, a view of another library. Let the program build them again:
+
+```ts
+renew: ['src/render/**']   // files, * and ** allowed
+```
+
+These files are loaded afresh, next to the old ones. What they made before keeps running on its old code, and nothing in it is converted. After the update, build the new objects and swap them in when they are ready. The `updated` event lists the files in `renewed`. midair refuses the release if an old part would trip over something that changed around it. Take back what the old objects have put elsewhere (entries in a list or register, event listeners), or it is there twice: midair cannot see that.
+
+### When a value changes its meaning
+
+`price` goes from euros to cents. Its type is still `number`, so nothing looks wrong, but every price already in memory is now read as a hundredth of what it was. midair compares what the code does with each stored value before and after:
+
+- **The code proves it** (`price * 100` is stored, `price / 100` is shown): old values are converted, in the same instant as the code. `midair plan` prints `converts stored values: …`. This also covers offsets, renamed codes (`'open'` to `'OPEN'`) and yes/no swaps.
+- **There is no formula**, for example `score` used to count clicks and is now a rating: midair lets the new code work it out again if the object still holds what that takes. Otherwise old objects keep their old value and stay with the old code, as long as no code mixes them with new ones. `midair plan` says which.
+- **It looks like a change, but the code does not add up**, for example because one place was forgotten: the release waits, and names the places that do not fit. Answer `'same'`, `'new'` if it now means something unrelated, or give a function:
+  ```ts
+  meaning: { 'src/main.ts#Item.price': (old: number) => old * 100 }
+  ```
+- **Old and new objects could not be told apart**, for example because a library makes them: the release is refused. Use a new field name, or say what the library returns with `outside: { name: 'new' | 'kept' }`.
+
+In Python midair notices, but never converts: it asks you for a new name, or for `meaning = {'app#Item.price': 'same'}`.
+
+`midair release --rehearse` first tries the update on a real running copy of the previous release. This **starts your program**, so point it at test services with `"rehearse": { "env": { … }, "check": "midair/check.js" }` in `midair.json`.
+
+### Data that is saved
+
+A price saved last month is still in euros after your program moves to cents. midair leaves everything that is saved in the form it was first saved in, and converts it on the way in and out. No migration runs, and old and new copies of your program can use the same database at the same time.
+
+This works on its own for files, `localStorage` and IndexedDB. For databases, caches and queues midair asks once, because you may have converted the data yourself:
+
+```ts
+saved: { 'Item in pg': 'kept' }   // or 'new' if you converted what is saved there
+```
+
+- **What it follows:** JSON, whole rows, single columns, query parameters, and numbers or codes in lines of text. It knows `node:fs`, `node:sqlite` and common packages such as `pg`, `mysql2`, `better-sqlite3`, `mongodb`, `ioredis`, `redis`, `bullmq`. Name others in `midair.json`: `"stores": ["my-db"]`.
+- **What it cannot follow, it asks about**, for example a helper that saves `unknown[]`.
+- **Amounts written into a query** (`WHERE price > 1000`) are not converted. They have to be in the form that is saved. midair asks when such a query is new or changed.
+- **Other programs that read the same data** see the old form, as before.
+- **Whole-number columns** can refuse a converted value: 450 cents is 4.5 in a column that was made for euros.
+- **Without a formula** (see above) nothing can be converted on the way. Convert the data yourself and answer `'new'`, or use a new name.
+
+The history is kept in `releases/data.json`. Keep that file: without it, midair no longer knows which form is saved. `"contract": false` in `midair.json` switches all of this off.
+
+### Outside services
+
+A payment provider does not change when your program does. If prices move to cents, it still wants euros, and what it sends back is still in euros. midair notices when a release would send something else (700 instead of 7), and asks once for each service:
+
+```ts
+services: { 'api.pay.com': 'kept' }   // midair converts what is sent and what comes back
+```
+
+Say `'new'` only if that side changes at the same moment as your program.
+
+- **What counts as outside:** addresses in `fetch`, `axios` and similar packages, common SDKs such as `stripe`, and `requests`: whoever calls your own server (Express, Fastify, Koa, Hono, Next, plain Node). Name others in `midair.json`: `"services": ["my-sdk"]`. An unknown package that is handed a changed type only gets a note.
+- **Replies that arrive after an update**, such as webhooks, are converted too. Code that was already waiting for a reply finishes on the version that asked.
+- **A changed calculation in what you send** is asked about, even if nothing else changed. If it was intended, say `'new'`.
+- **After `'new'`**, a late reply to an older request is read as the new form. midair cannot tell the two apart.
+- **If they change something without telling you**, midair cannot know.
+
+### An app and its server
+
+They are never updated at the same moment, so for a while one of them thinks in euros and the other in cents. Give them a shared file, in the `midair.json` of each:
+
+```json
+"contract": "../shop.contract.json"
+```
+
+Commit that file. The first release of each program registers it there; change nothing in the shared data until all of them have. From then on every release records what changed in the data they exchange, and the newer program converts for the older one, in both directions. Your code stays as it is, and programs you have not updated keep working. `midair plan` prints `shared data: shop:1 -> shop:2`, and `midair contract` shows who is where.
+
+- **Release them in any order.** The second program to make the same change needs no second answer.
+- **When there is no way back**, midair asks. Give `contract: { Item: { down: (now) => … } }`, or `'drop'` to stop serving programs from before this change. Those then get an error with code `MIDAIR_UPDATE`, never a wrong value, and look for an update at once.
+- **When it cannot follow your data**, for example because a library may or may not send it, it asks once under `wire` and remembers the answer.
+- **Outside services** do not know this file. midair asks once whether an address is one of your programs (`wire: { 'api.pay.com': 'shared' }`) or not (`'service'`). It cannot ask when the address comes from a setting, and then takes it for one of yours. List such a setting by name: `"services": ["PAY_URL"]`.
+- `midair contract drop 5` stops supporting everything older than `shop:5`.
+
+The same type must have the same name in both programs. This covers JSON between TypeScript programs (`JSON.parse`, `JSON.stringify`, `fetch`, `res.json`, sockets), not query strings, form data, or Python. A type checker such as zod sees the message before it is converted, so say what the data is first (`as Item`). Converting a list of 200 items takes about half a millisecond; when nothing differs the cost is a few percent.
+
+## How it works
+
+- **Build.** Your source is compiled so each function has a slot, checked with one comparison per call. Functions created while running also get an accessor for their variables, so newer code can use them.
+- **Plan.** The planner is shared by every language. See [PROTOCOL.md](../PROTOCOL.md).
+- **Switch.** New code is loaded beside the old, then each linked group's slots are filled inside one task. Async work that began earlier keeps its old code until it finishes; endless loops move over at each turn. If data changed and the code using it is never idle, new calls to it are held for a moment, up to a second at a time, until the ones in progress are done.
+- **Data** is converted the first time it is touched, so there is no scan and no freeze.
+- **Restarting** starts the newest version received.
+
+Listen in from your code: `import live from 'midair'; live.on((e) => …)` with `updated`, `failed`, `waiting`, `restart-required`, `error`. `live.rollback()` undoes the last update if it changed code only.
+
+## Several servers at once
+
+`midair serve` hosts releases. With `"fleet": { "url": "http://…", "name": "eu" }` in `midair.json`, all members prepare, then switch together; if one cannot, none do. Set `MIDAIR_FLEET_TOKEN` on both sides.
+
+The layout of a database is not covered: add new columns before the release, remove old ones after it.
+
+## Other targets
+
+- **React**: set `"jsxImportSource": "midair/react"` and render `live(() => <App />)`. State survives; a component whose list of hooks changed starts fresh.
+- **Python** (3.11 and 3.14 tested): `"language": "python"` in `midair.json`, then `midair release`. In the program, `midair.live('1.0.0')` and `midair.watch('releases')`. Unchanged programs pay nothing. Put answers in `midair/<version>.py` as `shapes`, `state`, `effects` and `meaning`. Pass `verify=midair.verifier(public_key)` to check signatures (needs `cryptography`); **without it, updates are not verified**.
+- **Native code** (`native/`, Rust, Windows x64): rewrites the machine code of running functions. This is the engine only: you say which functions to replace. It is not connected to the planner.
+
+## What it cannot do
+
+- Update Node, Python, native modules, or code inside npm packages. An upgraded package makes the release "restart required".
+- Find again what is stored under a name that is worked out differently now (`notes[this.key()]`, when `key` changed). `midair plan` points out such places.
+- Notice every change of *meaning*. It reads your code, so it cannot see one that is not in it: a server that starts sending cents while your code stays the same. It can also miss one when values pass through `any`, or through Python code that looks names up while running. If in doubt, use a new field name: that is always safe.
+- Turn a method into a field that holds a function, or back.
+- Change a class's base class, decorated classes, or TypeScript namespaces.
+- See inside values typed `any`: unchanged code that copies such an object whole may see old fields until it is touched.
+- Follow saved data through an ORM (Prisma, Drizzle, TypeORM). This is untested, so convert the data yourself or use a new name.
+- Undo an update that changed data.
+- Guarantee that every old closure can move on. When one cannot, the plan says so, and blocks the release if it would break.
+- Python: change the type of an attribute (use a new name), or update the files on disk.
+
+## Tests
+
+```sh
+npm test                      # TypeScript, React, browser, fleets, saved and shared data, Python
+cd native && cargo test       # native
+node bench/overhead.js        # cost of being updatable
+node bench/wire.js            # cost of a contract, per message
+```

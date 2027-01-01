@@ -98,6 +98,11 @@ impl Proc {
     }
     /// One of its files, as midair's own.
     fn file(&self, f: u64) -> Option<OwnedFd> { let r = unsafe { syscall(SYS_pidfd_getfd, self.hold.as_raw_fd(), f as c_int, 0) } as RawFd; (r >= 0).then(|| unsafe { OwnedFd::from_raw_fd(r) }) }
+    /// The program that it is about to become, where the system finds it, if there is one.
+    fn runs(&self, at: u64) -> Option<PathBuf> {
+        let t = self.text(at).filter(|t| !t.is_empty())?; let p = Path::new(std::ffi::OsStr::from_bytes(&t)); let own = Path::new("/proc").join(self.pid.to_string()); let q = if let Ok(q) = p.strip_prefix("/proc/self").or(p.strip_prefix("/proc/thread-self")) { own.join(q) } else if let Ok(q) = p.strip_prefix("/dev/fd") { own.join("fd").join(q) } else if let Ok(q) = p.strip_prefix("/") { own.join("root").join(q) } else { own.join("cwd").join(p) };
+        (CString::new(q.as_os_str().as_bytes()).is_ok_and(|f| unsafe { access(f.as_ptr(), X_OK) } == 0) && q.is_file()).then_some(q)
+    }
     /// Where a path leads, without anything that only stands for something else, except for its last part.
     fn path(&self, l: &Line, d: u64, at: u64) -> Option<PathBuf> { let t = self.text(at)?; if t.is_empty() { return None; } let p = Path::new(std::ffi::OsStr::from_bytes(&t)); let full = if p.is_absolute() { p.to_path_buf() } else { let d = std::fs::read_link(if d as i32 == AT_FDCWD { format!("/proc/{}/cwd", self.pid) } else { format!("/proc/{}/fd/{}", self.pid, d as i32) }).ok()?; back(l, self, &d).unwrap_or(d).join(p) }; let steps = own_files(l) && t.split(|c| *c == b'/').any(|x| x == b".." || x == b"."); UP.set(steps && !p.is_absolute()); let q = canon(l, self, &if steps { tidy(&full) } else { full })?; let s = q.to_str()?; if ["/proc/", "/sys/", "/dev/"].iter().any(|x| s.starts_with(x)) || s.contains('\n') { None } else { Some(q) } }
     fn chance(&self, w: &sys::Ground, b: &mut [u8]) { w.books().chance(w, self.who.load(SeqCst), 0, self.asked.fetch_add(1, SeqCst), 0, b); }
@@ -226,11 +231,11 @@ fn redirect(l: &Line, a: &Ask, p: &Proc, q: &CStr) -> bool { unsafe {
 /// every program, so that it has to ask for them, and gives it its luck.
 /// `inner`: whether midair's own part goes along into it, which sees to all of this from inside.
 fn became(l: &Arc<Line>, a: &Ask, p: &Arc<Proc>, file: Option<PathBuf>, args: Vec<Vec<u8>>, inner: bool) { unsafe {
-    if let Some(q) = file.as_ref().filter(|_| !sent(l, p, a)).and_then(|f| place(l, p, 'r', f)) { if !redirect(l, a, p, &q) { say(l, a.id, 0, -EACCES, 0); } return; } let ok = file.as_ref().is_some_and(|f| CString::new(f.as_os_str().as_bytes()).is_ok_and(|f| access(f.as_ptr(), X_OK) == 0) && f.is_file()); if !ok { return say(l, a.id, 0, 0, 1); } note(l, 'r', file.as_ref().unwrap());
+    if let Some(q) = file.as_ref().filter(|_| !sent(l, p, a)).and_then(|f| place(l, p, 'r', f)) { if !redirect(l, a, p, &q) { say(l, a.id, 0, -EACCES, 0); } return; } let Some(there) = p.runs(a.args[0]) else { return say(l, a.id, 0, 0, 1) }; if let Some(f) = &file { note(l, 'r', f); }
     let h = args.iter().fold(7, |h, a| a.iter().filter(|b| !crate::me().same || !b.is_ascii_digit()).fold(crate::mix(h, 1), |h, b| crate::mix(h, *b as u64))); let who = asked(l.life, p.pid, &format!("who {h}")).and_then(|n| n.parse().ok()).unwrap_or(h);
     let t = a.pid as pid_t; let none = std::ptr::null_mut::<c_void>(); let held = ptrace(PTRACE_SEIZE, t, none, PTRACE_O_TRACEEXEC as *mut c_void) == 0; say(l, a.id, 0, 0, 1); let from = std::time::Instant::now(); let mut stopped = false; prctl(PR_SET_TIMERSLACK, 1, 0, 0, 0);
     while held && from.elapsed() < Duration::from_secs(2) { let mut s = 0; let r = waitpid(p.pid as pid_t, &mut s, __WALL | WNOHANG); if r > 0 { if WIFSTOPPED(s) && s >> 16 == PTRACE_EVENT_EXEC { stopped = true; break; } if WIFSTOPPED(s) { ptrace(PTRACE_CONT, r, none, WSTOPSIG(s) as usize as *mut c_void); continue; } break; } if r < 0 { break; } std::thread::sleep(Duration::from_micros(20)); }
-    l.people.lock().unwrap().retain(|_, q| q.pid != p.pid); if let Some(q) = person(l, p.pid) { q.short.lock().unwrap().clear(); q.wants.store(0, SeqCst); q.who.store(who.max(1), SeqCst); if stopped { prepare(l, &q, None, true, !inner || file.as_ref().is_some_and(|f| alone(f))); } } if stopped { ptrace(PTRACE_DETACH, p.pid as pid_t, none, none); } else if held { ptrace(PTRACE_INTERRUPT, t, none, none); let mut s = 0; waitpid(t, &mut s, __WALL); ptrace(PTRACE_DETACH, t, none, none); }
+    l.people.lock().unwrap().retain(|_, q| q.pid != p.pid); if let Some(q) = person(l, p.pid) { q.short.lock().unwrap().clear(); q.wants.store(0, SeqCst); q.who.store(who.max(1), SeqCst); if stopped { prepare(l, &q, None, true, !inner || alone(&there)); } } if stopped { ptrace(PTRACE_DETACH, p.pid as pid_t, none, none); } else if held { ptrace(PTRACE_INTERRUPT, t, none, none); let mut s = 0; waitpid(t, &mut s, __WALL); ptrace(PTRACE_DETACH, t, none, none); }
 } }
 /// `lent`: what it was lent already, and where that is. `new`: whether it stands still before its first step. `held`: whether nobody else sees
 /// to all of this either, so that it is made to do something.

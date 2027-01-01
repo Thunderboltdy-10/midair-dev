@@ -127,7 +127,7 @@ async function python(c, version, last, dry) {
   const py = await import('./python.js'), { writeAtomic, index } = await import('./release.js'), { sha256, signRelease } = await import('./core/update.js');
   const rel = (...p) => path.join(dir, c.releases, ...p), prev = last ? JSON.parse(fs.readFileSync(rel('maps', `${last}.json`), 'utf8')) : null;
   const r = py.prepare(path.join(dir, c.source ?? '.'), version, prev, { decisionsFile: path.join(dir, c.decisions, `${version}.py`), main: c.main });
-  if (r.plan) { show(r.plan, c.questions); if (!r.plan.live && !c.questions) later(dry); else if (!r.plan.live && !(flag('restart') && !r.plan.questions.length)) { say(`\nNot released. Answers go in ${c.decisions}/${version}.py (see the README).`); process.exitCode = 2; return; } }
+  if (r.plan) { show(r.plan, c.questions); if (!r.plan.live && !c.questions) later(dry); else if (!r.plan.live && !(flag('restart') && !r.plan.questions.length)) { say(`\nNot released. Answers go in ${c.decisions}/${version}.py (see docs/typescript.md).`); process.exitCode = 2; return; } }
   if (dry) return;
   const ix = index(c), e = { app: c.app, from: last, to: version, live: !!r.update, file: null, hash: null };
   if (r.update) { const t = JSON.stringify(r.update); e.file = `updates/${last}--${version}.json`; e.hash = sha256(t); writeAtomic(rel(e.file), t); }

@@ -172,3 +172,4 @@ impl Eyes { pub fn open(&mut self, _: &Path) -> bool { false } pub fn news(&mut 
 /// What a program prints goes through one of these. Nobody can look into one here while somebody else reads from it, so it is not known what is left in it.
 pub trait Pipe {} impl<T> Pipe for T {} pub struct Left; impl Left { pub fn gone() -> Left { Left } pub fn new<T>(_: &T) -> Left { Left } pub fn none(&self) -> bool { true } }
 pub fn hear_pipe<R: io::Read>(p: &mut R, b: &mut [u8]) -> (io::Result<usize>, std::sync::MutexGuard<'static, crate::Hub>) { let r = p.read(b); (r, crate::hub()) }
+pub static WHY: [std::sync::atomic::AtomicU32; 4] = [const { std::sync::atomic::AtomicU32::new(0) }; 4];

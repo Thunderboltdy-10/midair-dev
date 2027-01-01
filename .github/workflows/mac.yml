@@ -14,6 +14,7 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: sh rust/mac.sh
+      - run: cc -O1 -o /tmp/naps test/again/naps.c && /tmp/naps
       # What nobody has built for this Mac yet would take longer than all the rest.
       - run: |
           for p in ${{ matrix.more }}; do

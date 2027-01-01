@@ -191,7 +191,7 @@ fn val(n: i64) -> timeval { timeval { tv_sec: (n / SEC) as _, tv_usec: (n % SEC 
 // ---- Chance
 
 /// Falls the way it fell the last time. Nobody else can know how, since the seed is a secret of this run.
-unsafe fn chance(b: &mut [u8], by: usize) -> ssize_t { let Some(w) = world() else { return 0 }; let (me, _, n) = THREAD.get(); let me = if me == 0 { mix(5, STRAY.fetch_add(1, SeqCst)) | 1 } else { me }; THREAD.set((me, THREAD.get().1, n + 1)); books().chance(w, who(), me, n, (by & 4095) as u32, b); b.len() as ssize_t }
+unsafe fn chance(b: &mut [u8], by: usize) -> ssize_t { let Some(w) = world() else { /* Whoever this library has nothing to do with gets the system's own. */ for c in b.chunks_mut(256) { if real!(getentropy(*mut c_void, size_t) -> c_int)(c.as_mut_ptr() as _, c.len()) != 0 { return -1; } } return b.len() as ssize_t }; let (me, _, n) = THREAD.get(); let me = if me == 0 { mix(5, STRAY.fetch_add(1, SeqCst)) | 1 } else { me }; THREAD.set((me, THREAD.get().1, n + 1)); books().chance(w, who(), me, n, (by & 4095) as u32, b); b.len() as ssize_t }
 /// Hands on where it was called from, after what it was called with. Within a page that is the same in every process, wherever the system puts the program's code.
 #[cfg(target_arch = "x86_64")] macro_rules! intel { (0) => { "rdi" }; (1) => { "rsi" }; (2) => { "rdx" }; (3) => { "rcx" }; (4) => { "r8" }; }
 macro_rules! asks { ($($(#[$c:meta])* $n:ident $k:tt ($($a:ident: $t:ty),*) $by:ident -> $r:ty $b:block)*) => { $(
