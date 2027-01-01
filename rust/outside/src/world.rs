@@ -8,7 +8,7 @@ pub const SLOTS: usize = 1024; pub const PORTS: usize = 256;
     /** How many threads wait for midair, and not for the world. */ pub asking: AtomicU32, /** How many want to be told when files change. */ pub ears: AtomicU32,
     /** How many things that came in it has got, and what sets its own chance apart from everybody else's. */ pub turn: AtomicU64, pub salt: AtomicU64, /** When the next thing came in back then, if one did. */ pub next: AtomicI64,
     /** What chance is made from. */ pub seed: Cell<[u8; 32]>,
-    pub waits: [Wait; SLOTS],
+    pub waits: [Wait; SLOTS], /** How many of these places were ever used. */ pub high: AtomicU32,
     /** The ports that the program asked for: which one it really has, which one it thinks it has. */ pub ports: [AtomicU64; PORTS], pub homes: [Cell<Peer>; PORTS],
     /** Who really is at the other end of a connection that comes from this port. */ pub peers: [Cell<Peer>; 65536],
     /** Which paths may be somewhere else for this life: whoever finds nothing here does not have to ask. */ pub marks: [AtomicU64; MARKS],
@@ -36,6 +36,9 @@ impl World {
     #[allow(dead_code)] pub fn one_more(&self, k: u64) -> Option<u64> { let k = k.max(1); (0..8).find_map(|i| { let e = &self.whos[(k >> 5) as usize % 1024 ^ i]; let was = e[0].compare_exchange(0, k, SeqCst, SeqCst).unwrap_or_else(|w| w); (was == 0 || was == k).then(|| e[1].fetch_add(1, SeqCst) + 1) }) }
     #[allow(dead_code)] pub fn give_room(&self, name: &[u8], to: &[u8]) { if name.len() + to.len() > 500 { return; } for r in &self.rooms { let s = r.state.load(Acquire); if s == 0 { let mut b = [0u8; 500]; b[..name.len()].copy_from_slice(name); b[name.len()..name.len() + to.len()].copy_from_slice(to); r.text.put(b); r.name.store(name.len() as u32, Relaxed); r.to.store(to.len() as u32, Relaxed); r.state.store(1, Release); return; } if s == 1 && r.name.load(Relaxed) as usize == name.len() && r.text.get()[..name.len()] == *name { return; } } }
     #[allow(dead_code)] pub fn end_room(&self, name: &[u8]) { for r in &self.rooms { if r.state.load(Acquire) == 1 && r.name.load(Relaxed) as usize == name.len() && r.text.get()[..name.len()] == *name { r.state.store(2, SeqCst); } } }
+    /// A place for somebody who waits. The first ones are used again and again, so that not all of them have to be looked at.
+    #[allow(dead_code)] pub fn place(&self, who: u32) -> Option<usize> { for i in 0..SLOTS { let k = i / 32 * 32 + (who as usize + i) % 32; let s = &self.waits[k]; if s.who.load(Relaxed) == 0 && s.who.compare_exchange(0, who, SeqCst, Relaxed).is_ok() { let n = k as u32 / 32 * 32 + 32; if self.high.load(SeqCst) < n { self.high.fetch_max(n, SeqCst); } return Some(k); } } None }
+    #[allow(dead_code)] pub fn waiting(&self) -> &[Wait] { &self.waits[..(self.high.load(SeqCst) as usize).min(SLOTS)] }
     pub fn marked(&self, p: &[u8], list: bool) -> bool { let is = |h: u64| self.marks[(h >> 8) as usize % MARKS].load(SeqCst) >> (h & 63) & 1 != 0; let mut r = false; marks(p, |h, whole| r |= is(h) || list && whole && is(mix(h, 2))); r }
 }
 /// A thread that waits: until when by the program's clock, which thread it is, and how many waits there were in this place.
@@ -45,6 +48,12 @@ impl World {
 #[repr(transparent)] pub struct Cell<T>(std::cell::UnsafeCell<T>);
 unsafe impl<T: Copy + Send> Sync for Cell<T> {}
 #[allow(dead_code)] impl<T: Copy> Cell<T> { pub fn put(&self, v: T) { unsafe { std::ptr::write_volatile(self.0.get(), v); } } pub fn get(&self) -> T { unsafe { std::ptr::read_volatile(self.0.get()) } } }
+
+// ---- Ports
+
+/// Tries to get a port of its own for somebody: any that the system gives, and if it has none left, since very many connections were there a moment ago, one of those
+/// that it gives to nobody by itself. `get` says whether it worked.
+#[allow(dead_code)] pub fn port(who: u32, mut get: impl FnMut(u16) -> bool) -> bool { get(0) || (0..4096u32).any(|i| get(10240 + (who.wrapping_mul(7919).wrapping_add(i * 31) % 22528) as u16)) }
 
 // ---- Chance
 

@@ -14,7 +14,7 @@ fn now(w: &World) -> i64 { sys::now() - w.lag.load(SeqCst) }
 impl Bell {
     fn same(&self, pid: u32, what: &What) -> bool { match (&self.what, what) { (What::Alarm, What::Alarm) => self.pid == pid, #[cfg(target_os = "linux")] (What::File(a), What::File(b)) => { let me = std::process::id(); unsafe { libc::syscall(libc::SYS_kcmp, me, me, 0, a.as_raw_fd() as libc::c_ulong, b.as_raw_fd() as libc::c_ulong) == 0 } } #[cfg(target_os = "linux")] _ => false } }
     /// Has everybody who looks for the next time that something happens see this one.
-    fn waits(&mut self) { let w = &self.world; if self.slot.is_none() { self.slot = w.waits.iter().enumerate().rev().find(|(i, s)| s.who.compare_exchange(0, NOBODY | *i as u32, SeqCst, SeqCst).is_ok()).map(|x| x.0); } if let Some(i) = self.slot { w.waits[i].nth.fetch_add(1, SeqCst); w.waits[i].end.store(self.end, SeqCst); } }
+    fn waits(&mut self) { let w = &self.world; if self.slot.is_none() { self.slot = w.place(NOBODY).inspect(|i| w.waits[*i].who.store(NOBODY | *i as u32, SeqCst)); } if let Some(i) = self.slot { w.waits[i].nth.fetch_add(1, SeqCst); w.waits[i].end.store(self.end, SeqCst); } }
     fn rests(&mut self) { if let Some(i) = self.slot.take() { self.world.waits[i].end.store(0, SeqCst); self.world.waits[i].who.store(0, SeqCst); } }
     #[cfg(target_os = "linux")] fn ring(&self) { match &self.what { What::File(f) => unsafe { if libc::ioctl(f.as_raw_fd(), SET_TICKS, &self.held) != 0 { set_file(f, 1, 0) } }, What::Alarm => unsafe { libc::kill(self.pid as i32, libc::SIGALRM); } } }
     #[cfg(not(target_os = "linux"))] fn ring(&self) { unsafe { libc::kill(self.pid as i32, libc::SIGALRM); } }
