@@ -6,10 +6,12 @@ for (const k of ['JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS', 'JDK_JAVA_OPTIONS']) dele
 /** Compilers that do not come with the machine are fetched by tools.js. Without them, these languages are left out. */
 const TOOLS = process.env.MIDAIR_TOOLS ?? fileURLToPath(new URL('../../.midair/tools', import.meta.url)), tool = (f) => path.join(TOOLS, f), jars = (...l) => l.map(tool).join(path.delimiter), clean = (file, dir, run) => { fs.mkdirSync(dir + '/out', { recursive: true }); run(dir + '/out'); return [dir + '/out']; }, quiet = { stdio: ['ignore', 'ignore', 'pipe'] };
 const KOTLIN = ['kotlin-compiler-embeddable-2.0.21.jar', 'kotlin-stdlib-2.0.21.jar', 'kotlin-reflect-1.6.10.jar', 'trove4j-1.0.20200330.jar', 'kotlinx-coroutines-core-jvm-1.6.4.jar', 'annotations-13.0.jar'];
+const SCALA = ['scala-compiler-2.13.15.jar', 'scala-library-2.13.15.jar', 'scala-reflect-2.13.15.jar'];
 /** What each compiler for the Java virtual machine writes, and what has to come with it. The rest is the same for all of them. */
 export const JVM = {
   java: { main: 'Shop', with: [], compile: (file, dir) => clean(file, dir, (out) => execFileSync('javac', ['-d', out, file], quiet)) },
   kt: { needs: KOTLIN, main: 'ShopKt', with: [tool(KOTLIN[1])], compile: (file, dir) => clean(file, dir, (out) => execFileSync('java', ['-cp', jars(...KOTLIN), 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-no-stdlib', '-no-reflect', '-nowarn', '-cp', tool(KOTLIN[1]), '-d', out, file], quiet)) },
+  scala: { needs: SCALA, main: 'Shop', with: [tool(SCALA[1])], compile: (file, dir) => clean(file, dir, (out) => execFileSync('java', ['-cp', jars(...SCALA), 'scala.tools.nsc.Main', '-cp', tool(SCALA[1]), '-d', out, file], quiet)) },
 };
 for (const [k, l] of Object.entries(JVM)) if (l.needs?.some((f) => !fs.existsSync(tool(f)))) delete JVM[k];
 export const LANGS = {

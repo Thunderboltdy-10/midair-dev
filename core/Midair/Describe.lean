@@ -94,7 +94,7 @@ def cells (l : Look) (sites : Array Name) : Array Cell := Id.run do
   return out
 
 def whole (l : Look) (names : Named) (f : Nat) : Name :=
-  l.print names { need := Array.replicate l.places true, on := Array.replicate l.total true, busy := #[], more := false } f
+  l.print names { need := Array.replicate l.places true, on := Array.replicate l.total true, acts := #[], more := false } f
 
 structure Answer where
   parts : Array Out
@@ -191,7 +191,7 @@ def describe (given : Program) (show_ : Bool) : Option Answer := do
         for i in [0:(p.fn f).code.size] do
           let e := l.eff f i
           if !(p.fn f).quiet && (e.lost && !(p.fn f).typed || e.strange) then
-            let all : State := { need := Array.replicate l.places true, on := #[], busy := #[], more := false }
+            let all : State := { need := Array.replicate l.places true, on := #[], acts := #[], more := false }
             shown := ((names.fns[f]?).getD [], str (if e.lost then "cannot be followed" else "nothing is known of"), digits i ++ [32] ++ (l.write names all f i []).1 ++ [10]) :: shown
     return { parts, texts, shown := shown.reverse }
 

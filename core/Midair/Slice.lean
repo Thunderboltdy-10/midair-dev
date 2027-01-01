@@ -186,8 +186,8 @@ structure State where
   need : Array Bool
   /-- Steps that matter. -/
   on : Array Bool
-  /-- Functions that have such steps. -/
-  busy : Array Bool
+  /-- Functions that do something which matters, apart from what they give back. Whoever calls another one without looking at the answer could as well not do it. -/
+  acts : Array Bool
   more : Bool
 deriving Inhabited
 
@@ -196,7 +196,8 @@ def State.has (s : State) (n : Nat) : Bool := (s.need[n]?).getD true
 def State.is (s : State) (n : Nat) : Bool := (s.on[n]?).getD true
 def want (l : List Nat) : S Unit := for n in l do
   if !(← get).has n then modify fun s => { s with need := s.need.set! n true, more := true }
-def mark (f n : Nat) : S Unit := do if !(← get).is n then modify fun s => { s with on := s.on.set! n true, busy := s.busy.set! f true, more := true }
+def mark (n : Nat) : S Unit := do if !(← get).is n then modify fun s => { s with on := s.on.set! n true, more := true }
+def act (f : Nat) : S Unit := do if !((← get).acts[f]?).getD true then modify fun s => { s with acts := s.acts.set! f true, more := true }
 
 /-- Where a failure at this step leads, if it can fail. The end is after the last step, and a failure that is not caught is one further. -/
 def Look.failure (l : Look) (f i : Nat) : Option Nat :=
@@ -267,11 +268,11 @@ def decide_ (l : Look) (f : Nat) : S Unit := do
   for i in [0:size] do
     if s.is (base + i) then continue
     match (l.next f i).map fun j => (a[j]?).getD [] with
-    | x :: rest => if rest.any (· != x) then found := true; mark f (base + i); split_ i
+    | x :: rest => if rest.any (· != x) then found := true; mark (base + i); split_ i
     | [] => pure ()
   if !found then
     for i in [0:size] do
-      if !s.is (base + i) && (l.next f i).length > 1 && ((a[i]?).getD []).length > 1 then mark f (base + i); split_ i
+      if !s.is (base + i) && (l.next f i).length > 1 && ((a[i]?).getD []).length > 1 then mark (base + i); split_ i
 where
   split_ (i : Nat) : S Unit := do
     for g in (l.eff f i).gos do if (l.fails[g]?).getD false then want [l.failed g]
@@ -284,14 +285,14 @@ def pass (l : Look) (fns : List Nat) : S Unit := do
       let e := l.eff f i
       let s ← get
       let on := s.is (base + i)
-      let hit := on || e.gives.any s.has || e.gos.any (fun g => (s.busy[g]?).getD false) ||
+      let acts := e.gives.any (fun g => g ≥ l.s.varAt && s.has g) || e.gos.any (fun g => (s.acts[g]?).getD false) ||
         (match (fn.code[i]?).getD .wait with
          | .wait => true
-         | .ret _ => s.has (s0 + f)
          | .fail _ => s.has (l.failed f)
          | _ => false)
-      if hit then
-        mark f (base + i)
+      if acts then act f
+      if on || acts || e.gives.any s.has || (match fn.code[i]? with | some (.ret _) => s.has (s0 + f) | _ => false) then
+        mark (base + i)
         let plain := match (fn.code[i]?).getD .wait with | .func .. => false | _ => true
         if plain then want e.needs
         -- What a function gives back to somebody outside matters only if what they then do does.
@@ -300,7 +301,7 @@ def pass (l : Look) (fns : List Nat) : S Unit := do
       -- Whoever looks at what was caught looks at everything that could have been thrown.
       for (a, b, _, r) in fn.tries do
         if a ≤ i && i < b && (← get).has ((l.s.base[f]?).getD 0 + r) && (l.failure f i).isSome then
-          mark f (base + i); want e.needs; for g in e.gos do if (l.fails[g]?).getD false then want [l.failed g]
+          mark (base + i); want e.needs; for g in e.gos do if (l.fails[g]?).getD false then want [l.failed g]
     decide_ l f
 where s0 := l.s.retAt
 
@@ -418,7 +419,7 @@ deriving Inhabited
 
 /-- What matters for these places and these steps, or nothing if no step does. -/
 def Look.slice (l : Look) (names : Named) (fns : List Nat) (need : List Nat) (on : List Nat) : Result := Id.run do
-  let s0 : State := { need := need.foldl (fun a n => a.set! n true) (Array.replicate l.places false), on := on.foldl (fun a n => a.set! n true) (Array.replicate l.total false), busy := ((List.range l.p.fns.size).map fun f => on.any fun n => (l.from_[f]?).getD 0 ≤ n && n < (l.from_[f]?).getD 0 + (l.p.fn f).code.size).toArray, more := true }
+  let s0 : State := { need := need.foldl (fun a n => a.set! n true) (Array.replicate l.places false), on := on.foldl (fun a n => a.set! n true) (Array.replicate l.total false), acts := ((List.range l.p.fns.size).map fun f => on.any fun n => (l.from_[f]?).getD 0 ≤ n && n < (l.from_[f]?).getD 0 + (l.p.fn f).code.size).toArray, more := true }
   let s := close l fns (l.places + l.total + 2) s0
   let mut out := []
   let mut seen := []
