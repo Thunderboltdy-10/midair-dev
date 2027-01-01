@@ -30,10 +30,20 @@ export function readClass(b) {
   return { version, access, name, up, faces, fields, methods, boots, outer, source: jump(a.SourceFile, () => pool[u2()]) };
 }
 
+/** What is in an archive: each name, and a way to its bytes. */
+export function unzip(z) {
+  let e = z.length - 22; while (z.readUInt32LE(e) !== 0x06054b50) e--; const all = new Map();
+  for (let n = z.readUInt16LE(e + 10), i = z.readUInt32LE(e + 16); n--;) {
+    const nl = z.readUInt16LE(i + 28), name = z.toString('utf8', i + 46, i + 46 + nl), how = z.readUInt16LE(i + 10), size = z.readUInt32LE(i + 20), at = z.readUInt32LE(i + 42); i += 46 + nl + z.readUInt16LE(i + 30) + z.readUInt16LE(i + 32);
+    if (!name.endsWith('/')) all.set(name, () => { const s = at + 30 + z.readUInt16LE(at + 26) + z.readUInt16LE(at + 28), d = z.subarray(s, s + size); return how ? zlib.inflateRawSync(d) : d; });
+  }
+  return all;
+}
 /** Classes by name, from directories and archives. Nothing is read before it is asked for. */
 export function classpath(places) {
-  const open = places.map((p) => { if (fs.statSync(p).isDirectory()) return { get: (n) => { const f = path.join(p, n + '.class'); return fs.existsSync(f) ? fs.readFileSync(f) : null; }, names: () => fs.readdirSync(p, { recursive: true }).filter((f) => f.endsWith('.class')).map((f) => f.slice(0, -6).replaceAll('\\', '/')) };
-    const z = fs.readFileSync(p); let e = z.length - 22; while (z.readUInt32LE(e) !== 0x06054b50) e--; const at = new Map(); for (let n = z.readUInt16LE(e + 10), i = z.readUInt32LE(e + 16); n--;) { const nl = z.readUInt16LE(i + 28), name = z.toString('utf8', i + 46, i + 46 + nl); at.set(name, [z.readUInt16LE(i + 10), z.readUInt32LE(i + 20), z.readUInt32LE(i + 42)]); i += 46 + nl + z.readUInt16LE(i + 30) + z.readUInt16LE(i + 32); }
-    return { get: (n) => { const x = at.get(n + '.class'); if (!x) return null; const s = x[2] + 30 + z.readUInt16LE(x[2] + 26) + z.readUInt16LE(x[2] + 28), d = z.subarray(s, s + x[1]); return x[0] ? zlib.inflateRawSync(d) : d; }, names: () => [...at.keys()].filter((f) => f.endsWith('.class')).map((f) => f.slice(0, -6)) }; });
+  const cut = (l) => l.filter((f) => f.endsWith('.class')).map((f) => f.slice(0, -6).replaceAll('\\', '/')), open = places.map((p) => {
+    if (!fs.statSync(p).isDirectory()) { const z = unzip(fs.readFileSync(p)); return { get: (n) => z.get(n + '.class')?.() ?? null, names: () => cut([...z.keys()]) }; }
+    return { get: (n) => { const f = path.join(p, n + '.class'); return fs.existsSync(f) ? fs.readFileSync(f) : null; }, names: () => cut(fs.readdirSync(p, { recursive: true })) };
+  });
   return { get: (n) => { for (const o of open) { const b = o.get(n); if (b) return b; } return null; }, names: (i) => open[i].names() };
 }

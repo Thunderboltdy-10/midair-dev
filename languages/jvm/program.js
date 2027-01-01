@@ -13,13 +13,15 @@ const fails = (c) => /(Exception|Error|Throwable)$/.test(c);
 /** @param {{app: string[], with?: string[], main?: string}} o directories and archives with the program, and those that it was built with */
 export function program({ app, with: others = [], main }) {
   const files = classpath([...app, ...others]), classes = new Map(), fns = [], vars = new Map(), asks = {}, made = new Set(), todo = [], own = new Set(app.flatMap((_, i) => files.names(i)).filter((n) => !/(^|\/)(module|package)-info$/.test(n)));
-  const cls = (n) => { if (!n || n[0] === '[') return null; let c = classes.get(n); if (c === undefined) { const b = files.get(n); c = b ? readClass(b) : null; classes.set(n, c); if (c) { c.mine = own.has(n); c.by = new Map(c.methods.map((m) => [m.name + m.desc, m])); todo.push(c); } } return c; };
+  const cls = (n) => { if (!n || n[0] === '[') return null; let c = classes.get(n); if (c === undefined) { const b = files.get(n); c = b ? readClass(b) : null; classes.set(n, c); if (c) { c.mine = own.has(n); c.by = new Map(c.methods.map((m) => [m.name + m.desc, m])); c.names = new Map();
+    // What the compiler calls the body of a function without a name depends on how many there are. It gets another name as soon as the place where it is written is known.
+    c.bodies = new Set(c.boots.filter((b) => b.handle.owner === 'java/lang/invoke/LambdaMetafactory').map((b) => b.args[1]).filter((h) => h.owner === c.name && c.by.get(h.name + h.desc)?.access & 0x1000).map((h) => h.name + h.desc)); todo.push(c); } } return c; };
   const ups = (c) => [c.up, ...c.faces].filter(Boolean);
   const lookup = (n, f) => { const c = cls(n); if (!c) return null; const r = f(c); if (r) return [c, r]; for (const u of ups(c)) { const r = lookup(u, f); if (r) return r; } return null; };
   const method = (n, m, d) => lookup(n, (c) => c.by.get(m + d)), field = (n, f, d) => lookup(n, (c) => c.fields.find((x) => x.name === f && x.desc === d));
   /** What it is, beyond this program. */
   const strange = (c) => [...new Set(ups(c).flatMap((u) => { const x = cls(u); return x ? strange(x) : u === 'java/lang/Object' || u === 'java/lang/Record' || u === 'java/lang/Enum' ? [] : [u]; }))];
-  const family = (n) => LIB.families[n], dotted = (n) => n.replaceAll('/', '.'), fname = (c, m, d) => `${dotted(c.name)}.${m}${d}`, count = (d) => types(d)[0].length;
+  const family = (n) => LIB.families[n], dotted = (n) => n.replaceAll('/', '.'), fname = (c, m, d) => `${dotted(c.name)}.${c.names.get(m + d) ?? m}${d}`, count = (d) => types(d)[0].length;
   /** Something of the machine that is asked, with what is known about it. Two things with one name are known as little as the one that is known least. */
   const know = (key, rule) => { const was = asks[key], a = rule && { looks: !rule.keeps, calm: !rule.fails, plain: !!rule.plain, reads: rule.reads ?? [], writes: rule.writes ?? [] }; if (was === undefined) asks[key] = a ?? null; else if (was && a) asks[key] = { looks: was.looks && a.looks, calm: was.calm && a.calm, plain: was.plain && a.plain, reads: [...new Set([...was.reads, ...a.reads])], writes: [...new Set([...was.writes, ...a.writes])] }; else asks[key] = null; return key; };
   for (const k of ['toString/0', 'hashCode/0', 'equals/1', 'compareTo/1', 'getClass/0', 'length/0']) know(k, { plain: 1 });
@@ -82,7 +84,7 @@ export function program({ app, with: others = [], main }) {
   };
   /** The object that a constructor fills is the one that was made last and is not filled yet. */
   const lastNew = (body, k) => { let depth = 0; for (let j = k - 1; j >= 0; j--) { const i = body.ins[j]; if (i.op === 183 && i.a[0].name === '<init>') depth++; else if (i.op === 187) { if (!depth) return `${i.pc}`; depth--; } } };
-  const calls = new Set(), need = (c, m) => { const n = fname(c, m.name, m.desc); if (!made.has(n)) { made.add(n); todo.push([c, m, n]); } };
+  const calls = new Set(), via = {}, need = (c, m) => { const n = fname(c, m.name, m.desc); if (!made.has(n)) { made.add(n); todo.push([c, m, n]); } };
 
   /** A method of the machine, or of something that only it knows. */
   const outside = (t, args, self, r, d, give, put, fresh, say) => {
@@ -106,10 +108,11 @@ export function program({ app, with: others = [], main }) {
     if (how === 'java/lang/invoke/StringConcatFactory.makeConcat') { r.forEach((x, j) => say(x, args[j])); put('work', d, 'text', ...r); return; }
     if (how.startsWith('java/lang/invoke/LambdaMetafactory.')) {
       const h = boot.args[1], face = nameOf(types(t.desc)[1]), n = count(boot.args[0].type), base = `${name.replace(/\(.*$/, '')}.~${t.name}`, mine = `${base}${(numbers.set(base, (numbers.get(base) ?? 0) + 1), numbers.get(base)) > 1 ? '+' + numbers.get(base) : ''}`, f = method(h.owner, h.name, h.desc);
-      const all = [...r.map((_, i) => n + i), ...Array.from({ length: n }, (_, i) => i)], k = n + r.length, code = r.map((_, i) => ['held', n + i, i]), res = { at: k }, fr = () => ++res.at, p = (...s) => code.push(s), g = (o, ...a) => { const x = fr(); p(o, x, ...a); return x; };
+      if (h.owner === c.name && c.bodies.has(h.name + h.desc) && !c.names.has(h.name + h.desc)) { const own = mine.slice(dotted(c.name).length + 1); c.names.set(h.name + h.desc, own.replace(/[.;[\/<>]/g, '')); }
+      const to = via[mine] = [], all = [...r.map((_, i) => n + i), ...Array.from({ length: n }, (_, i) => i)], k = n + r.length, code = r.map((_, i) => ['held', n + i, i]), res = { at: k }, fr = () => ++res.at, p = (...s) => code.push(s), g = (o, ...a) => { const x = fr(); p(o, x, ...a); return x; };
       if (h.handle === 8) { const x = cls(h.owner); if (x) { p('make', k, x.name.split('/').at(-1)); p('put', k, '^', g('read', dotted(h.owner))); need(f[0], f[1]); p('call', fr(), fname(f[0], '<init>', h.desc), k, ...all); } else if (family(h.owner)) { p('make', k, family(h.owner)); p('put', k, '^', g('read', family(h.owner))); if (all.length) p('lib', fr(), 'join', `${family(h.owner)}.new`, k, ...all); } else p('ask', k, know(`${h.owner}.<init>`, about(`${h.owner}.<init>`)), ...all); }
-      else if (h.handle === 6) { if (f?.[1].code) { need(f[0], f[1]); p('call', k, fname(f[0], h.name, h.desc), ...all); } else outside(h, types(h.desc)[0], null, all, k, g, p, fr, () => 0); }
-      else if (f) { if (h.handle === 7 && f[1].code) { need(f[0], f[1]); p('call', k, fname(f[0], h.name, h.desc), ...all); } else { calls.add(h.name + h.desc); p('send', k, all[0], `.${h.name}${h.desc}`, ...all.slice(1)); } } else outside(h, types(h.desc)[0], all[0], all.slice(1), k, g, p, fr, () => 0);
+      else if (h.handle === 6) { if (f?.[1].code) { need(f[0], f[1]); to.push(fname(f[0], h.name, h.desc)); p('call', k, fname(f[0], h.name, h.desc), ...all); } else outside(h, types(h.desc)[0], null, all, k, g, p, fr, () => 0); }
+      else if (f) { if ((h.handle === 7 || c.names.has(h.name + h.desc) && h.owner === c.name) && f[1].code) { need(f[0], f[1]); to.push(fname(f[0], h.name, h.desc)); p('call', k, fname(f[0], h.name, h.desc), ...all); } else { to.push(`.${h.name}${h.desc}`); calls.add(h.name + h.desc); p('send', k, all[0], `.${h.name}${h.desc}`, ...all.slice(1)); } } else outside(h, types(h.desc)[0], all[0], all.slice(1), k, g, p, fr, () => 0);
       p('ret', k); fns.push({ name: mine, params: n, typed: true, code }); put('make', d, `a ${face.split('/').at(-1)}`); const x = give('func', mine, ...r); put('put', d, '()', x); const sam = method(face, t.name, boot.args[0].type); put('put', d, sam ? `.${t.name}${boot.args[0].type}` : `${t.name}/${n}`, x); if (!sam) faced.add(face); return; }
     if (how === 'java/lang/runtime/ObjectMethods.bootstrap') { const names = boot.args.slice(1).filter((x) => x?.handle).map((x) => x.name); put('work', d, `${t.name} of ${names.join()}`, ...r.slice(1), ...names.map((n) => give('get', r[0], `.${n}`))); return; }
     put('ask', d, know(how + ' ' + t.name), ...r);
@@ -118,15 +121,25 @@ export function program({ app, with: others = [], main }) {
 
   for (const n of own) cls(n); same = [...classes.values()].some((c) => c?.mine && c.methods.some((m) => (m.name === 'hashCode' || m.name === 'equals' || m.name === 'compareTo') && m.code)); for (const c of classes.values()) if (c?.mine) for (const f of strange(c)) faced.add(f);
   const objects = [], wanted = (c, m) => c.mine || calls.has(m.name + m.desc) || held.has(m.name + m.desc) || strange(c).length && !(m.access & 2);
-  for (;;) { const x = todo.pop(); if (!x) { let more = false; for (const o of objects) for (const m of o.c.methods) if (!o.has.has(m) && m.code && !(m.access & STATIC) && m.name[0] !== '<' && wanted(o.c, m)) { o.has.add(m); need(o.c, m); more = true; } if (!more && !todo.length) break; continue; }
+  for (;;) { const x = todo.pop(); if (!x) { let more = false; for (const o of objects) for (const m of o.c.methods) if (!o.has.has(m) && m.code && !o.c.bodies.has(m.name + m.desc) && !(m.access & STATIC) && m.name[0] !== '<' && wanted(o.c, m)) { o.has.add(m); need(o.c, m); more = true; } if (!more && !todo.length) break; continue; }
     if (Array.isArray(x)) { const [c, m, n] = x; if (m.code) translate(c, m, n, m.name === 'main' && m.desc === '([Ljava/lang/String;)V' && (!main || main === dotted(c.name)) && c.mine ? { fn: { start: true } } : {}); continue; }
     const c = x; objects.push({ c, has: new Set() }); for (const f of c.fields) if (f.access & STATIC) vars.set(`${dotted(c.name)}.${f.name}`, { name: `${dotted(c.name)}.${f.name}`, form: f.desc });
     const init = c.by.get('<clinit>()V'), zero = c.fields.filter((f) => f.access & STATIC).map((f) => { const v = f.constant; const k = v ? 'int' in v ? `${v.int}` : 'long' in v ? `${v.long}L` : 'float' in v ? `${v.float}f` : 'double' in v ? `${v.double}d` : JSON.stringify(v.string) : f.desc.length === 1 ? ({ J: '0L', F: '0f', D: '0d' })[f.desc] ?? '0' : 'null'; return [k, `${dotted(c.name)}.${f.name}`]; });
     c.zero = zero; if (init) { made.add(fname(c, '<clinit>', '()V')); let r; translate(c, init, `${dotted(c.name)}.<clinit>`, { before: zero.flatMap(([k, v]) => [['const', (f) => r = f(), k], ['write', v, () => r]]), fn: { start: true } }); } else if (zero.length) fns.push({ name: `${dotted(c.name)}.<clinit>`, params: 0, start: true, typed: true, code: [...zero.flatMap(([k, v]) => [['const', 0, k], ['write', v, 0]]), ['ret', 0]] });
-    if (c.mine) for (const m of c.methods) if (m.code && m.name !== '<clinit>' && (m.access & STATIC || m.name === '<init>') && !(m.access & 0x1000 && m.name !== '<init>')) need(c, m); }
+    if (c.mine) for (const m of c.methods) if (m.code && !c.bodies.has(m.name + m.desc) && m.name !== '<clinit>' && (m.access & STATIC || m.name === '<init>') && !(m.access & 0x1000 && m.name !== '<init>')) need(c, m); }
   for (const { c, has } of objects) { const o = `${dotted(c.name)}`, out = strange(c).length; vars.set(o, { name: o }); const code = [['make', 0, `class ${c.name.split('/').at(-1)}`], ['write', o, 0]]; for (const u of ups(c)) if (classes.get(u)) code.push(['read', 1, dotted(u)], ['put', 0, '^', 1]);
     for (const m of has) { const k = fname(c, m.name, m.desc), key = `${m.name}/${count(m.desc)}`; code.push(['func', 1, k], ['put', 0, `.${m.name}${m.desc}`, 1]); if (out || held.has(m.name + m.desc) || m.name === 'compareTo') { code.push(['put', 0, key, 1]); if (out && !(m.access & BRIDGE)) code.push(['put', 0, '(self)', 1]); } }
     fns.push({ name: `${o}/class`, params: 0, start: true, typed: true, code: [...code, ['ret', 0]] }); }
-  return { roles: ['server'], fns, vars: [...vars.values()], asks: Object.fromEntries(Object.entries(asks).filter(([, v]) => v)), classes: LIB.classes };
+  const inst = new Set(objects.flatMap(({ c }) => c.methods.filter((m) => !(m.access & STATIC)).map((m) => fname(c, m.name, m.desc))));
+  // For the one who puts new code in place: what each method is called here, which ones are behind a function that was handed out, and what a variable is at the beginning.
+  const places = { at: {}, via: {}, names: {}, values: {} };
+  for (const c of classes.values()) if (c) { const b = c.by.get('<clinit>()V')?.code(), put = new Map(); for (const m of c.methods) if (made.has(fname(c, m.name, m.desc))) places.at[fname(c, m.name, m.desc)] = `${dotted(c.name)}.${m.name}${m.desc}`; if (c.names.size) places.names[c.name] = Object.fromEntries(c.names);
+    for (const f of c.fields) if (f.access & STATIC) { const v = f.constant, one = v && (v.int ?? v.long ?? v.float ?? v.double ?? v.string); put.set(f.name, { value: v ? String(one) : f.desc.length === 1 ? '0' : null }); }
+    b?.ins.forEach((i, k) => { if (i.op !== 179 || i.a[0].owner !== c.name) return; const p = b.ins[k - 1], q = b.ins[k - 3], x = p.a[0], one = p.op >= 2 && p.op <= 15 ? [-1, 0, 1, 2, 3, 4, 5, 0, 1, 0, 1, 2, 0, 1][p.op - 2] : p.op === 16 || p.op === 17 ? x : p.op >= 18 && p.op <= 20 && typeof x === 'object' ? x.int ?? x.long ?? x.float ?? x.double ?? x.string : undefined;
+      const twice = b.ins.filter((j) => j.op === 179 && j.a[0].name === i.a[0].name).length > 1, straight = !twice && !b.ins.some((j) => j.op >= 153 && j.op <= 171 || j.op >= 198 && j.op <= 201);
+      put.set(i.a[0].name, !straight ? null : p.op === 1 ? { value: null } : one !== undefined ? { value: String(one) } : p.op === 183 && p.a[0].name === '<init>' && p.a[0].desc === '()V' && q?.op === 187 && family(q.a[0].class) ? { new: true, value: dotted(q.a[0].class) } : null); });
+    for (const [n, v] of put) if (v) places.values[`${dotted(c.name)}.${n}`] = v; }
+  for (const [k, l] of Object.entries(via)) places.via[k] = l.flatMap((t) => t[0] === '.' ? [...inst].filter((n) => n.endsWith(t)) : [t]);
+  return { places, roles: ['server'], fns, vars: [...vars.values()], asks: Object.fromEntries(Object.entries(asks).filter(([, v]) => v)), classes: LIB.classes };
 }
 if (process.argv[1] === fileURLToPath(import.meta.url)) { const i = process.argv.indexOf('--with'), a = process.argv.slice(2); process.stdout.write(JSON.stringify(program({ app: i < 0 ? a : a.slice(0, i - 2), with: i < 0 ? [] : a.slice(i - 1) }))); }

@@ -74,6 +74,7 @@ impl Engine {
             { let end = Instant::now() + wait; let mut s = self.lock(); while !s.closed && !s.broken && Instant::now() < end { s = self.bell.wait_timeout(s, end.saturating_duration_since(Instant::now())).unwrap_or_else(|e| e.into_inner()).0 } if s.closed || s.broken { return } }
             let (running, busy) = { let s = self.lock(); (s.running.clone(), s.next.is_some()) };
             if !busy { let found = rt.block_on(u.check(&mut Core::new(), &running)); let mut s = self.lock(); match found {
+                Ok(Found::Ready(r, _)) if s.told == r.sequence => {}
                 Ok(Found::Ready(r, p)) => { self.note(json!({"result": "prepared", "sequence": r.sequence})); let v = list![0, &r.build, p.waits.iter().map(Val::from).collect::<Vec<_>>()]; s.next = Some((r, p)); s.offer = Some((v.clone(), 0)); self.decide(&mut s, v) }
                 Ok(Found::NoWay(r)) => { if s.told != r.sequence { s.told = r.sequence; self.note(json!({"result": "for the next start", "sequence": r.sequence})); let _ = self.store.later(&r.build); } }
                 Ok(Found::Rejected(w)) => self.note(json!({"result": "rejected", "why": w})), Err(w) => self.note(json!({"result": "no answer", "why": w.chars().take(200).collect::<String>()})), Ok(Found::Same) => {} } }
@@ -98,6 +99,10 @@ impl Engine {
             s = self.bell.wait(s).unwrap_or_else(|e| e.into_inner());
         }
     }
-    pub fn did(&self, attempt: u64, deed: u64, ok: bool, why: &str) { let mut s = self.lock(); if !ok { self.note(json!({"result": "trouble", "why": why.chars().take(300).collect::<String>()})); } if !s.broken { self.member(&mut s, list![7, attempt, deed, ok as u64]); } }
+    pub fn did(&self, attempt: u64, deed: u64, ok: bool, why: &str) { let mut s = self.lock(); if !ok {
+            self.note(json!({"result": "trouble", "why": why.chars().take(300).collect::<String>()}));
+            // The language cannot do it in this process, which may have been brought here step by step from a version that began differently. It starts with it the next time.
+            if deed == 0 { s.offer = None; if let Some((r, _)) = s.next.take() { s.told = r.sequence; let _ = self.store.later(&r.build); self.note(json!({"result": "for the next start", "sequence": r.sequence})); } }
+        } if !s.broken { self.member(&mut s, list![7, attempt, deed, ok as u64]); } }
     pub fn close(&self) { let mut s = self.lock(); s.closed = true; self.bell.notify_all(); }
 }
