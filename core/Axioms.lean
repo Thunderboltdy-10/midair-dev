@@ -9,3 +9,11 @@ import Midair
 #print axioms Midair.missed_nothing
 #print axioms Midair.still_there
 #print axioms Midair.nothing_wild
+#print axioms Midair.good_of_plan
+#print axioms Midair.one_version
+#print axioms Midair.switch_after_all
+#print axioms Midair.disk_only_forward
+#print axioms Midair.nothing_between
+#print axioms Midair.active_is_true
+#print axioms Midair.deferred_is_true
+#print axioms Midair.Run.whole_update
