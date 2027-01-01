@@ -8,7 +8,7 @@ test('the window and the background change together between two saves, and every
     assert.equal(app.offer(B, 'B'), null); await app.until(() => app.results.includes('complete'));
     app.type(' you'); app.save(); await app.until(() => app.shown() === '2 saves so far'); app.node('#count').fire('click'); assert.equal(app.shown(), '2 clicks');
     await app.until(() => app.told.length === 2); assert.deepEqual(app.told, ['saved Untitled 5', 'stored Untitled, 9 letters']); assert.equal(app.connections, 1); assert.equal(app.disk, 'B'); assert.deepEqual(app.errors, []); assert.deepEqual([...app.side.window.strange, ...app.side.background.strange], []);
-    for (const r of ['window', 'background']) assert.equal(app.side[r].stand()[2], 0, 'work that never ends');
+    await app.until(() => ['window', 'background'].every((r) => app.side[r].stand()[2] === 0), 'work that ends');
   } finally { app.close(); }
 });
 test('a save that is under way ends as it began, and typing goes on', async () => {

@@ -39,6 +39,6 @@ async function main() {
 
     await on.close(); await until('it is closed', () => on.processes().length === 0); server.close(); server.closeAllConnections(); step('closed'); await start(); await until('the connection', () => links === 2); await on.type('a b c'); await on.key(on.save); await saved(++saves); assert.deepEqual(last(), { n: 1, title: 'Untitled', length: 5, words: 3 }); await title('3 words, saved 1 times'); step('opened again without a network: the new version'); await on.shot(p('again.png'));
     console.log(JSON.stringify(log().map(({ at: _, ...l }) => l)));
-  } catch (e) { console.log(e); try { await on.shot(p('failed.png')); } catch {} console.log(heard.slice(-5), await Promise.resolve().then(() => on.title()).catch(String)); console.log(JSON.stringify(log().slice(-30))); console.log(fs.readFileSync(p('out.txt'), 'utf8').split('\n').filter((l) => !l.includes('dbus')).slice(-20).join('\n')); process.exitCode = 1; }
+  } catch (e) { console.log(e); try { await on.shot(p('failed.png')); } catch {} console.log(heard.slice(-5), await Promise.resolve().then(() => on.title()).catch(String)); console.log(JSON.stringify(log().slice(-30))); try { if (on.about) console.log(on.about()); } catch {} console.log(fs.readFileSync(p('out.txt'), 'utf8').split('\n').filter((l) => !l.includes('dbus')).slice(-20).join('\n')); process.exitCode = 1; }
   finally { on.end(); await sleep(300); process.exit(); }
 }
