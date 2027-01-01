@@ -43,7 +43,7 @@ export function describe(files, { app, build, libraries = new Map(), strange: ot
     if (p.type === 'VariableDeclarator' && p.init === n && p.id.type === 'Identifier') return p.id.name; if (p.type === 'AssignmentExpression') return label(p.left); if (p.type === 'AssignmentPattern') return label(p.left);
     if (p.type === 'Property') return (p.kind === 'init' ? '' : p.kind + ' ') + (p.computed ? '[]' : String(p.key.name ?? p.key.value)) + (p.parent.type === 'ObjectExpression' && hint(p.parent) ? '@' + hint(p.parent) : '');
     if (p.type === 'MethodDefinition' || p.type === 'PropertyDefinition') return `${hint(p.parent.parent)}.${p.static ? 'static ' : ''}${p.kind === 'get' || p.kind === 'set' ? p.kind + ' ' : ''}${p.computed ? '[]' : p.key.name ?? p.key.value}`;
-    if (p.type === 'CallExpression' || p.type === 'NewExpression') { const i = p.arguments.indexOf(n); const to = /^(VariableDeclarator|AssignmentExpression)$/.test(p.parent?.type) ? hint(p) : ''; return i < 0 ? '()' : `${to && to + '='}${label(p.callee)}(${p.arguments.slice(0, i).map((a) => a.type === 'Literal' ? a.raw : label(a)).join()})#${i}`; }
+    if (p.type === 'CallExpression' || p.type === 'NewExpression') { const i = p.arguments.indexOf(n); const to = /^(VariableDeclarator|AssignmentExpression)$/.test(p.parent?.type) ? hint(p) : ''; return i < 0 ? `${to && to + '='}()` : `${to && to + '='}${label(p.callee)}(${p.arguments.slice(0, i).map((a) => a.type === 'Literal' ? a.raw : label(a)).join()})#${i}`; }
     return p.type === 'ReturnStatement' ? 'return' : p.type === 'AwaitExpression' || p.type === 'ConditionalExpression' || p.type === 'LogicalExpression' ? hint(p) : ''; };
   for (const { role, prog } of roles) { const all = [prog.ast]; for (let n; (n = all.pop());) { progOf.set(n, prog); for (const x of inside(n)) all.push(x); } nameOf.set(prog.top, role + ':'); prog.top.role = role; for (const u of prog.units) { u.role = role; u.prog = prog; if (!u.top) units.push(u); } }
 
@@ -60,7 +60,7 @@ export function describe(files, { app, build, libraries = new Map(), strange: ot
   const nameUnit = (u) => [nameOf.get(u.up) + (u.up.top ? '' : '/'), hint(u.node)];
   const nameVars = (u) => { const seen = new Map(), at = nameOf.get(u); for (const v of u.vars) { const k = (seen.get(v.name) ?? 0) + 1; seen.set(v.name, k); varName.set(v, `${at}${u.top ? '' : '.'}${v.name}${k > 1 ? '#' + k : ''}`); } };
   const nameKids = (u) => { nameVars(u); const by = new Map(); for (const k of u.kids) { const [b, h] = nameUnit(k); count(by, b + h, k); }
-    for (const [n, l] of by) { if (l.length === 1 && !n.endsWith('/') && !n.endsWith(':')) { nameOf.set(l[0], n); continue; } const same = new Map(); for (const k of l) { const own = `${n}~${hash(text(k.node, k, true)).slice(0, 10)}`, c = (same.get(own) ?? 0) + 1; same.set(own, c); nameOf.set(k, own + (c > 1 ? '+' + c : '')); } }
+    for (const [n, l] of by) { if (l.length === 1 && !n.endsWith('/') && !n.endsWith(':')) { nameOf.set(l[0], n); continue; } const same = new Map(), has = l.map((k) => [...k.vars.filter((v) => v.kind !== 'param' && v.kind !== 'self').map((v) => v.name)]); for (const [i, k] of l.entries()) { const only = has[i].find((x) => !has.some((h, j) => j !== i && h.includes(x))), own = only ? `${n}~with ${only}` : `${n}~${hash(text(k.node, k, true)).slice(0, 10)}`, c = (same.get(own) ?? 0) + 1; same.set(own, c); nameOf.set(k, own + (c > 1 ? '+' + c : '')); } }
     for (const k of u.kids) nameKids(k); };
   for (const { prog } of roles) nameKids(prog.top);
   const siteName = new Map(); { const by = new Map(); for (const o of F.objs) if (o.kind !== 'fn' && o.kind !== 'port') { const u = o.unit; count(by, (u ? nameOf.get(u) : o.role + ':') + '{' + (o.event ? 'message' : o.kind === 'resolver' ? 'resolver' : o.cls ? 'new ' + hint(o.cls.node) : o.node ? hint(o.node) : '') + '}', o); } for (const [n, l] of by) for (const o of l) siteName.set(o, l.length === 1 ? n : `${n}~${o.node ? hash(text(o.node, o.unit ?? null, true)).slice(0, 10) + (l.filter((x) => x !== o && x.node && src(x.node) === src(o.node)).length ? '+' + l.indexOf(o) : '') : l.indexOf(o)}`); }
@@ -118,7 +118,7 @@ export function describe(files, { app, build, libraries = new Map(), strange: ot
   };
   const local = (v, unit) => { // a variable that is gone when the work is done
     if (inline.has(v)) return made(inline.get(v), v.unit); if (v.kind === 'function' || v.kind === 'class' || v.kind === 'self') return `{${varName.get(v)}}`; if (isCell(v)) return '$' + varName.get(v);
-    const l = stores.get(v) ?? [], one = new Map(l.map((s) => [s.expr, s])), from = v.kind === 'param' && isRoot(v.unit) ? `${v.name}@${hash(v.unit.node.params.map((p) => text(p, v.unit)).join())}` : ''; if (from && !one.size) return from; // comes from outside, and only there
+    const l = stores.get(v) ?? [], one = new Map(l.map((s) => [s.expr.type === 'Given' ? s.expr.i : s.expr, s])), from = v.kind === 'param' && isRoot(v.unit) ? `${v.name}@in:${hash(v.unit.node.params.map((p) => text(p, v.unit)).join())}` : ''; if (from && !one.size) return from; // comes from outside, and only there
     if (one.size === 1) { const [s] = one.values(); return s.how === '=' ? (from && from + '|') + made(s.expr, s.unit ?? v.unit) : `${v.name}@${hash(text(v.unit.node, v.unit))}`; }
     return `${v.name}@${v.unit.top ? 'top' : hash(text(v.unit.node, v.unit))}`;
   };
@@ -227,7 +227,7 @@ export function describe(files, { app, build, libraries = new Map(), strange: ot
       }
       goes(n); put(n);
     };
-    if (!owner.type) for (const s of mine) if (s.expr.type === 'Given') { done.add(s); for (const c of s.cells) out.push(`${c} given ${s.expr.i}`); } walk(root); if (V.drawn.has(unit) && root.body?.type !== 'BlockStatement') out.push(`return ${V.shape(root.body, unit)}`);
+    if (!owner.type) { const l = new Set(); for (const s of mine) if (s.expr.type === 'Given') { done.add(s); for (const c of s.cells) l.add(`${c} given ${s.expr.i}`); } out.push(...l); } walk(root); if (V.drawn.has(unit) && root.body?.type !== 'BlockStatement') out.push(`return ${V.shape(root.body, unit)}`);
     for (const s of mine) if (!done.has(s)) { for (const c of s.cells) out.push(`${c} ${s.how} ${made(s.expr, unit)} in ${hash(text(root, unit))}`); } while (out.at(-1) === 'return') out.pop(); return out.join('\n');
   };
   const stepsMemo = new Map(), stepsOf = (x) => { let s = stepsMemo.get(x); if (s === undefined) stepsMemo.set(x, s = steps(x)); return s; };
@@ -235,7 +235,7 @@ export function describe(files, { app, build, libraries = new Map(), strange: ot
   const effect = (x) => hash([...reach(x)].filter(mattersTo).map(stepsAs).sort().join());
 
   // ---- The parts ------------------------------------------------------------------------------------------------------------------------
-  const parts = new Map(), index = Object.fromEntries(roles.map((r, i) => [r.role, i])); const info = { stepsOf, units: [], vars: varName, inline, nameOf, isCell, lasting, late: [], roles, flow: F, siteName, libraries, strange, shows: V.parts };
+  const parts = new Map(), index = Object.fromEntries(roles.map((r, i) => [r.role, i])); const info = { stepsOf, effectOf: effect, units: [], vars: varName, inline, nameOf, isCell, lasting, late: [], roles, flow: F, siteName, libraries, strange, shows: V.parts };
   const part = (name, role, kind, o) => { const p = { name, role: index[role], kind, digest: '', marks: 0, uses: new Set(), first: null, writes: [], holds: [], ...o }; parts.set(name, p); return p; };
   const cell = (name, role, firstValue = null) => parts.get(name) ?? part(name, role, 1, { digest: 'value', first: firstValue });
   const owners = [...units], starts = [];
