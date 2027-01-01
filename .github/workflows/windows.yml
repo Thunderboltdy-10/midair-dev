@@ -25,6 +25,9 @@ jobs:
           exit 0
       - run: node test/again/run.js
         env: { PATIENCE: 20000 }
+      # Seen once more from close up, if it went wrong on that one.
+      - if: failure() && matrix.os == 'windows-11-arm'
+        run: (Get-Command perl).Source; perl -V:archname; mkdir tell; $env:MIDAIR_TELL = "$PWD\tell"; $env:MIDAIR_LOUD = "1"; $env:LINES_SHOWN = "250"; foreach ($i in 1..3) { node test/again/run.js perl }; exit 0
       - if: always()
         run: foreach ($t in "calls", "files", "number", "itself", "through", "store") { "== $t"; $env:MIDAIR_LOUD = $(if ($t -eq "number") { "1" } else { $null }); node test/again/$t/run.js; if ($LASTEXITCODE -ne 0) { $bad = 1 } }; foreach ($t in "late", "doors", "slow", "calls/idle", "calls/twice") { "== $t"; node test/again/$t.js; if ($LASTEXITCODE -ne 0) { $bad = 1 } }; exit [int]$bad
       # Nothing that midair started may still be there.
