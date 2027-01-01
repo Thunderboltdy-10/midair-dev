@@ -89,8 +89,8 @@ export function flow(roles) {
     else if (p.type === 'MemberExpression') save(ev(p.object, unit), (p.computed && ev(p.property, unit), key(p)), vals, expr, unit, '=', p.object);
   };
   const enter = (f, objs, list, unit, n) => { // a function of the program is called
-    const u = f.unit; if (!u.arrow) add(of(self, u), objs); const ps = u.node.params;
-    for (const [i, p] of ps.entries()) { if (p.type === 'RestElement') { const o = make(p, () => new Obj('obj', f.role, { node: p, unit: u })); for (const a of list.slice(i)) { add(o.all, a.vals); if (last) stores.push({ objs: set([o]), f: null, vals: a.vals, expr: a.expr ?? { type: 'Nothing' }, unit: unit ?? u, how: 'rest' }); } bind(p.argument, set([o]), u, { type: 'Rest', unit: u, i, obj: o }); } else { const a = list.rest && i >= list.rest.from ? list.rest : list[i]; bind(p, a?.vals ?? set(), u, { type: 'Given', unit: u, i }); } }
+    const u = f.unit; if (!u.arrow) add(of(self, u), objs); const ps = u.node.params, was = here;
+    for (const [i, p] of ps.entries()) { here = p; if (p.type === 'RestElement') { const o = make(p, () => new Obj('obj', f.role, { node: p, unit: u })); for (const a of list.slice(i)) { add(o.all, a.vals); if (last) stores.push({ objs: set([o]), f: null, vals: a.vals, expr: a.expr ?? { type: 'Nothing' }, unit: unit ?? u, how: 'rest' }); } bind(p.argument, set([o]), u, { type: 'Rest', unit: u, i, obj: o }); } else { const a = list.rest && i >= list.rest.from ? list.rest : list[i]; bind(p, a?.vals ?? set(), u, { type: 'Given', unit: u, i }); } } here = was;
     if (last) { for (const [i, a] of list.entries()) for (const v of u.params[i] ?? []) { let l = args.get(v); if (!l) args.set(v, l = []); l.push({ expr: a.expr, unit }); } calls.push({ from: unit, to: u, n, list }); }
     if (u.generator) { escape([f]); const o = generator(u, f.role); add(o.all, of(yields, u)); add(o.all, of(ret, u)); return set([o]); }
     if (u.async) { const o = make('promise' + unitId(u), () => new Obj('promise', f.role, { unit: u, node: u.node })); add(o.all, of(ret, u)); return set([o]); } return of(ret, u);
@@ -120,17 +120,17 @@ export function flow(roles) {
       for (const y of x.protos ?? []) look(y); if (x.kind === 'class' && x.up) look(x.up); }; look(o); } return out;
   };
   const globalName = (n) => n.type === 'Identifier' && !n.ref ? n.name : n.type === 'MemberExpression' && globalName(n.object) === 'globalThis' ? key(n) : null;
-  const seen = new Set();
+  const seen = new Set(); let here = null; // the place in the code that is looked at
 
-  function ev(n, unit) { if (!n) return set(); const r = ev1(n, unit) ?? set(); if (last) pts.set(n, few(r)); return r; }
+  function ev(n, unit) { if (!n) return set(); const was = here; here = n; const r = ev1(n, unit) ?? set(); here = was; if (last) pts.set(n, few(r)); return r; }
   function ev1(n, unit) {
     switch (n.type) {
       case 'Identifier': return n.ref ? of(held, n.ref) : n.name === 'undefined' || n.name === 'NaN' || n.name === 'Infinity' ? set() : (last && reads.push({ objs: set([world]), f: n.name, unit }), load(world, n.name));
       case 'Literal': return n.regex ? set([world]) : set();
       case 'ThisExpression': { let u = unit; while (u.arrow && u.up) u = u.up; return of(self, u); }
-      case 'FunctionDeclaration': case 'FunctionExpression': case 'ArrowFunctionExpression': { const f = fnOf(n, unit), u = n.unit; if (n.id?.ref) add(of(held, n.id.ref), [f]); if (!seen.has(u)) { seen.add(u); if (n.body.type === 'BlockStatement') for (const x of n.body.body) ev(x, u); else { const v = ev(n.body, u); add(of(ret, u), v); if (last) nodes(u).add(n.body); } for (const p of n.params) if (p.type === 'AssignmentPattern') bind(p, set(), u, { type: 'Nothing' }); } return set([f]); }
+      case 'FunctionDeclaration': case 'FunctionExpression': case 'ArrowFunctionExpression': { const f = fnOf(n, unit), u = n.unit; if (n.id?.ref) add(of(held, n.id.ref), [f]); if (!seen.has(u)) { seen.add(u); if (n.body.type === 'BlockStatement') for (const x of n.body.body) ev(x, u); else { const v = ev(n.body, u); add(of(ret, u), v); if (last) nodes(u).add(n.body); } for (const p of n.params) if (p.type === 'AssignmentPattern') { here = p; bind(p, set(), u, { type: 'Nothing' }); here = n; } } return set([f]); }
       case 'ClassDeclaration': case 'ClassExpression': { const c = classOf(n, unit); if (n.id?.ref) add(of(held, n.id.ref), [c]); return set([c]); }
-      case 'VariableDeclaration': for (const d of n.declarations) { const v = d.init ? ev(d.init, unit) : set(); if (d.init) bind(d.id, v, unit, d.init); else if (last && d.id.type === 'Identifier' && !n.each) stores.push({ v: d.id.ref, vals: v, expr: { type: 'Nothing' }, unit, how: '=' }); } return;
+      case 'VariableDeclaration': for (const d of n.declarations) { const v = d.init ? ev(d.init, unit) : set(); here = d; if (d.init) bind(d.id, v, unit, d.init); else if (last && d.id.type === 'Identifier' && !n.each) stores.push({ v: d.id.ref, vals: v, expr: { type: 'Nothing' }, unit, how: '=' }); } return;
       case 'ForInStatement': case 'ForOfStatement': { const v = ev(n.right, unit), got = set(); if (n.type === 'ForOfStatement') got.join(iterate(v, unit, n)); if (last) reads.push({ objs: v, f: null, unit, whole: n.type === 'ForInStatement' }); const t = n.left.type === 'VariableDeclaration' ? (n.left.each = true, n.left.declarations[0].id) : n.left; bind(t, got, unit, { type: 'Part', of: n.right, objs: v, f: null, i: n.type, unit }); ev(n.body, unit); return; }
       case 'ReturnStatement': if (n.argument) { add(of(ret, unit), ev(n.argument, unit)); if (last) nodes(unit).add(n.argument); } return;
       case 'AssignmentExpression': { const v = set(ev(n.right, unit)); if (n.operator !== '=') { add(v, ev(n.left, unit)); const how = { type: 'Op', op: n.operator, a: n.left, b: n.right }; if (n.left.type === 'Identifier') bind(n.left, v, unit, how); else save(ev(n.left.object, unit), key(n.left), v, how, unit, '=', n.left.object); } else { bind(n.left, v, unit, n.right); if (n.left.type === 'MemberExpression') accessor(ev(n.left.object, unit), key(n.left), 'set', [{ vals: v, expr: n.right }], unit, n); } return v; }
@@ -225,7 +225,7 @@ export function flow(roles) {
   const round = () => { seen.clear(); for (const r of roles) { role = r.role; symbols = r.prog.globals.has('Symbol'); for (const x of r.prog.ast.body) ev(x, r.prog.top);
     for (const o of everything()) if (o.kind === 'port' && o.role === role) { const e = made.get(`message ${o.to} ${role}`); for (const f of [...(o.fields.get('onmessage') ?? [])]) if (f.kind === 'fn') { enter(f, set([o]), [{ vals: set([e ?? world]), expr: { type: 'Message', from: o.to, to: role } }], null, null); } } } spreadOut(); };
   for (let i = 0; ; i++) { changed = false; round(); if (!changed) break; if (i > 200) throw new Error('midair: the program could not be followed to its end'); }
-  const tidy = (l, f) => { const push = l.push.bind(l); l.push = (x) => { if (x[f]) x[f] = few(x[f]); return push(x); }; }; tidy(stores, 'objs'); tidy(reads, 'objs');
+  const tidy = (l, f) => { const push = l.push.bind(l); l.push = (x) => { x.at = here; if (x[f]) x[f] = few(x[f]); return push(x); }; }; tidy(stores, 'objs'); tidy(reads, 'objs');
   last = true; changed = false; round(); if (changed) { last = true; for (const l of [calls, stores, hands, sends, reads, throws]) l.length = 0; args.clear(); settled.clear(); round(); }
   return { world, held, ret, self, objs: [...made.values()], calls, stores, hands, sends, reads, args, settled, rets, pts, throws, gens, outside };
 }

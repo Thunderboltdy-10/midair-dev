@@ -207,3 +207,46 @@ for (const [name, w] of Object.entries(WAYS)) {
   test(name, () => { let a; try { a = map(make(w, 1, 1), 'A'); } catch (e) { assert.ok(NEVER.has(name), e.message); return; } const r = core.plan(a, map(make(w, 1000, 1000), 'B')); assert.ok(r.reasons, 'IT WAS ACCEPTED'); });
   if (!NEVER.has(name)) test(name + ': another text', () => { const r = core.plan(map(make(w, 1, 1), 'A'), map(make(w, 1, 1, 'So far'), 'B')); assert.equal(r.reasons, undefined, JSON.stringify(r.reasons)); });
 }
+
+/** The same words, and another meaning: what happens first, which of two things is meant, and whether it happens at all. */
+const A = 'const a = { n: 0, to: 0 }, b = { n: 0, to: 0 }; window.hold = [a, b];', BOTH = '(a.n + b.n * 1000)';
+export const PAIRS = {
+  'a value is taken before or after': ['const state = { n: 1, all: 0 };', 'const x = state.n; state.n++; state.all += x;', 'state.n++; const x = state.n; state.all += x;', 'state.all'],
+  'a value is taken into a variable, and another is used': ['const state = { n: 1, all: 0 };', 'const x = state.n; state.n++; state.all += x;', 'const x = state.n; state.n++; state.all += state.n;', 'state.all'],
+  'one of two values that were taken at different times': ['const state = { n: 1, all: 0 };', 'const x = state.n; state.n++; const y = state.n; state.all += x;', 'const x = state.n; state.n++; const y = state.n; state.all += y;', 'state.all'],
+  'a field of something short-lived, before or after it is changed': ['const state = { all: 0 };', 'const o = { v: 1 }; state.all += o.v; o.v = 2;', 'const o = { v: 1 }; o.v = 2; state.all += o.v;', 'state.all'],
+  'a list that is short-lived, before or after it grows': ['const state = { all: 0 };', 'const l = [1]; state.all += l.length; l.push(2);', 'const l = [1]; l.push(2); state.all += l.length;', 'state.all'],
+  'a variable that changes, before or after': ['const state = { all: 0 };', 'let x = 1; state.all += x; x = 2;', 'let x = 1; x = 2; state.all += x;', 'state.all'],
+  'a variable that only sometimes has a value': ['const state = { all: 0 };', 'if (button.disabled) var x = 1; state.all += x || 5;', 'if (button.hidden) var x = 1; state.all += x || 5;', 'state.all'],
+  'a variable that a function inside fills': ['const state = { all: 0 };', 'let x = 0; [1, 2].forEach((k) => { x += k; }); state.all += x;', 'let x = 0; [1, 2].forEach((k) => { x += k * k; }); state.all += x;', 'state.all'],
+  'one of two objects is given to a function': [A + ' function add(o) { o.n++; } button.addEventListener("wheel", () => { add(a); add(b); });', 'add(a);', 'add(b);', BOTH],
+  'one of two objects is given to a function, in an object': [A + ' function add({ o }) { o.n++; } button.addEventListener("wheel", () => { add({ o: a }); add({ o: b }); });', 'add({ o: a });', 'add({ o: b });', BOTH],
+  'the method of one of two objects': ['class C { n = 0; add() { this.n++; } } const a = new C(), b = new C(); window.hold = [a, b]; button.addEventListener("wheel", () => { a.add(); b.add(); });', 'a.add();', 'b.add();', BOTH],
+  'the method of one of two objects that one line makes': ['class C { n = 0; add() { this.n++; } } const all = [1, 2].map(() => new C()); const [a, b] = all; window.hold = all;', 'a.add();', 'b.add();', BOTH],
+  'one of two functions, by a condition': ['const state = { n: 0 }; const one = () => { state.n++; }, two = () => { state.n += 2; };', '(button.disabled ? one : two)();', '(button.hidden ? one : two)();'],
+  'one of two functions, by a place in a list': ['const state = { n: 0 }; const all = [() => { state.n++; }, () => { state.n += 2; }];', 'all[0]();', 'all[1]();'],
+  'one of two functions, by a name': ['const state = { n: 0 }; const all = { one() { state.n++; }, two() { state.n += 2; } }; button.addEventListener("wheel", (e) => all[e.type]());', 'all[button.id + "one"]();', 'all[button.id + "two"]();'],
+  'the value of the inner or the outer of two loops': ['const state = { n: 0 }; const l = [1, 2];', 'for (const a of l) for (const b of l) state.n += a * 10;', 'for (const a of l) for (const b of l) state.n += b * 10;'],
+  'the value of the inner or the outer of two functions': ['const state = { n: 0 }; const l = [1, 2];', 'l.forEach((a) => l.forEach((b) => { state.n = a; }));', 'l.forEach((a) => l.forEach((b) => { state.n = b; }));'],
+  'one field, and then the other': ['const state = { n: 1, m: 0 };', 'state.m = state.n; state.n = 5;', 'state.n = 5; state.m = state.n;', 'state.m'],
+  'a field, and then somebody is told': ['const state = { n: 0, m: 0 }; button.addEventListener("x", () => { state.m = state.n; });', 'state.n++; button.dispatchEvent(new Event("x"));', 'button.dispatchEvent(new Event("x")); state.n++;', 'state.m'],
+  'a field, and then a wait': ['const state = { n: 0 };', '(async () => { state.n++; await 0; })();', '(async () => { await 0; state.n++; })();'],
+  'whether it stops before': ['const state = { n: 0, m: 0 };', 'state.m++; if (state.m > 3) return; state.n++;', 'state.m++; if (state.m > 4) return; state.n++;'],
+  'whether it stops before, in a loop': ['const state = { n: 0 };', 'for (let i = 0; i < 9; i++) { state.n++; if (button.disabled) break; }', 'for (let i = 0; i < 9; i++) { state.n++; if (button.hidden) break; }'],
+  'whether it fails before': ['const state = { n: 0 }; const look = () => { if (button.disabled) throw 1; };', 'look(); state.n++;', 'state.n++; look();'],
+  'whether it goes on after something failed': ['const state = { n: 0 }; const look = () => { if (button.disabled) throw 1; };', 'try { look(); state.n++; } catch { }', 'try { look(); } catch { } state.n++;'],
+  'what a function gives back, and in which order': ['const state = { n: 1, all: 0 }; const more = () => ++state.n;', 'const x = more(); more(); state.all = x;', 'more(); const x = more(); state.all = x;', 'state.all'],
+  'what a function gives back, by a condition': ['const state = { n: 0 }; const f = (k) => { if (k > 1) return 1; return 2; };', 'state.n += f(button.tabIndex);', 'state.n += f(button.offsetTop);'],
+  'how a function decides what it gives back': ['const state = { n: 0 };', 'const f = (k) => { if (k > 1) return 1; return 2; }; state.n += f(button.tabIndex);', 'const f = (k) => { if (k > 2) return 1; return 2; }; state.n += f(button.tabIndex);'],
+  'what the outside says, before or after it is changed': ['const state = { n: 0 };', 'state.n += screen.value.length; screen.value = "abc";', 'screen.value = "abc"; state.n += screen.value.length;'],
+  'what the page holds, before or after it is changed': ['const state = { n: 0 };', 'state.n += document.querySelectorAll("p").length; screen.append(document.createElement("p"));', 'screen.append(document.createElement("p")); state.n += document.querySelectorAll("p").length;'],
+  'the number of turns of a loop': ['const state = { n: 0 };', 'let k = 3; while (k) { k--; state.n++; }', 'let k = 4; while (k) { k--; state.n++; }'],
+  'the step of a loop': ['const state = { n: 0 };', 'for (let i = 0; i < 9; i++) state.n++;', 'for (let i = 0; i < 9; i += 2) state.n++;'],
+  'which case is next': ['const state = { n: 0 };', 'switch (button.tabIndex) { case 1: state.n++; break; case 2: state.n += 5; }', 'switch (button.tabIndex) { case 1: state.n++; case 2: state.n += 5; }'],
+  'which loop ends': ['const state = { n: 0 };', 'a: for (const x of [1, 2]) for (const y of [1, 2]) { state.n++; break; }', 'a: for (const x of [1, 2]) for (const y of [1, 2]) { state.n++; break a; }'],
+};
+for (const [name, [before, one, two, read = 'state.n']] of Object.entries(PAIRS)) {
+  const is = (act, text) => map(make([before, act, read], 1, 1, text), act + text);
+  test(name, () => { const old = is(one, 'Now'); assert.ok(core.plan(old, is(two, 'Now')).reasons, 'IT WAS ACCEPTED'); assert.ok(core.plan(is(two, 'Now'), old).reasons, 'IT WAS ACCEPTED the other way round'); });
+  if (!read.includes('children') && !/querySelectorAll/.test(one)) test(name + ': another text', () => { const r = core.plan(is(one, 'Now'), is(one, 'So far')); assert.equal(r.reasons, undefined, JSON.stringify(r.reasons)); });
+}
