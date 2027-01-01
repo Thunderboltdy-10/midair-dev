@@ -28,6 +28,8 @@ class H(BaseHTTPRequestHandler):
         out = []
         for l in lines: l.sendall(b'thing\\n'); out.append(l.makefile('r').readline().strip())
         b = ('${name}: ' + ', '.join(out)).encode(); self.send_response(200); self.send_header('content-length', str(len(b))); self.end_headers(); self.wfile.write(b)
+# Otherwise it looks up what this computer is called, which takes over half a minute on some.
+HTTPServer.server_bind = lambda s: s.socket.bind(s.server_address)
 HTTPServer(('127.0.0.1', ${port}), H).serve_forever()
 `;
 writeFileSync(join(dir, 'shop.py'), shop('ONE', '555558e42d98')); let said = ''; const p = spawn(midair, [python, '-u', 'shop.py'], { cwd: dir, env: { ...process.env, MIDAIR_VERBOSE: 1 } }); for (const s of [p.stdout, p.stderr]) s.on('data', (d) => said += d);
