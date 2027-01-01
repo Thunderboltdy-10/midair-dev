@@ -368,7 +368,7 @@ unsafe fn lost(e: i32) -> i32 { WSASetLastError(e); -1 }
 fn hex(p: &Peer) -> String { p.addr.iter().map(|b| format!("{b:02x}")).collect() }
 fn home(family: u16, port: u16) -> Peer { let mut p = Peer { family, port, addr: [0; 16] }; if family == 4 { p.addr[0] = 127; p.addr[3] = 1; } else { p.addr[15] = 1; } p }
 /// Whoever is at the other end is not midair, but whoever is behind it.
-unsafe fn behind(a: *mut u8) { SERVES.store(1, Relaxed); if let (Some(w), Some(p)) = (world(), read_addr(a)) { let q = w.peers[p.port as usize].get(); if q.family != 0 && (p.addr[..4] == [127, 0, 0, 1] || p.addr[15] == 1) { write_addr(a, &q); } } }
+unsafe fn behind(a: *mut u8) { books().serve(); if let (Some(w), Some(p)) = (world(), read_addr(a)) { let q = w.peers[p.port as usize].get(); if q.family != 0 && (p.addr[..4] == [127, 0, 0, 1] || p.addr[15] == 1) { write_addr(a, &q); } } }
 /// Where a call really goes. What a program sends to itself does not go through midair: living through it again, it will send it again. Everybody else is
 /// called by midair, which writes down what is said.
 unsafe fn way(s: usize, a: *const u8, n: i32, wait: bool) -> Result<Option<[u64; 16]>, i32> {
@@ -461,6 +461,8 @@ places! {
     "ws2_32.dll" listen(s: usize, n: i32) -> i32 { let r = real::listen(s, n); if r == 0 && world().is_some() && !ours() && stream(s) { let mut b = [0u64; 16]; let mut m = 128; real::getsockname(s, b.as_mut_ptr() as _, &mut m); if let Some(p) = read_addr(b.as_ptr() as _) { ask(&format!("listen {}", p.port)); } } r }
     "ws2_32.dll" getsockname(s: usize, a: *mut u8, n: *mut i32) -> i32 { let r = real::getsockname(s, a, n); if r == 0 { if let (Some(w), Some(p)) = (world(), read_addr(a)) { if p.port != 0 { if let Some(i) = w.ports.iter().position(|x| x.load(Acquire) >> 16 == p.port as u64) { write_addr(a, &w.homes[i].get()); } } } } r }
     "ws2_32.dll" getpeername(s: usize, a: *mut u8, n: *mut i32) -> i32 { let r = real::getpeername(s, a, n); if r == 0 { behind(a); } r }
+    // Most let somebody in without waiting for it, and say so afterwards in this way.
+    "ws2_32.dll" setsockopt(s: usize, l: i32, o: i32, v: *const u8, n: i32) -> i32 { let r = real::setsockopt(s, l, o, v, n); if r == 0 && l == 0xffff && o == 0x700b { books().serve(); } r }
     "ws2_32.dll" accept(s: usize, a: *mut u8, n: *mut i32) -> usize { let r = real::accept(s, a, n); if r as isize != -1 { behind(a); } r }
     "ws2_32.dll" WSAAccept(s: usize, a: *mut u8, n: *mut i32, f: P, x: usize) -> usize { let r = real::WSAAccept(s, a, n, f, x); if r as isize != -1 { behind(a); } r }
     "ws2_32.dll" connect(s: usize, a: *const u8, n: i32) -> i32 { match way(s, a, n, true) { Ok(None) => real::connect(s, a, n), Ok(Some(b)) => real::connect(s, b.as_ptr() as _, n), Err(e) => lost(e) } }

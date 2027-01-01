@@ -66,7 +66,7 @@ pub fn mix(a: u64, b: u64) -> u64 { let x = (a ^ b.wrapping_mul(0x9E3779B97F4A7C
 /// lets in the first one is also found by how many times that thread has asked.
 pub const PAGES: usize = 1 << 20; pub const CHAINS: usize = 1 << 14;
 #[repr(C)] pub struct Entry { /** 1 as soon as it is written, and above that the place in the program's code that asked, if that is known. */ pub ready: AtomicU32, pub kind: u32, pub turn: u64, pub who: u64, pub me: u64, pub nth: u64, pub a: u64, pub b: u64, /** What a thread asked for before its process let anybody in: how many times it had asked, from 1 on, and the one before in the same chain. */ pub early: u32, pub last: u32 }
-#[repr(C)] pub struct Book { pub count: AtomicU64, /** Where to look first in the book of the life before, and what was already taken out of it. */ pub from: AtomicU64, pub used: [AtomicU64; PAGES / 64], /** How many entries at the very end of the list are from lives before this one: what nobody has asked for again since. */ pub left: AtomicU64, /** Where each chain of what was asked early ends. */ pub chains: [AtomicU32; CHAINS], pub list: [std::cell::UnsafeCell<Entry>; PAGES] }
+#[repr(C)] pub struct Book { pub count: AtomicU64, /** Where to look first in the book of the life before, and what was already taken out of it. */ pub from: AtomicU64, pub used: [AtomicU64; PAGES / 64], /** How many entries at the very end of the list are from lives before this one: what nobody has asked for again since. */ pub left: AtomicU64, /** Whether anybody was let in at all. */ pub serves: AtomicU64, /** Where each chain of what was asked early ends. */ pub chains: [AtomicU32; CHAINS], pub list: [std::cell::UnsafeCell<Entry>; PAGES] }
 #[derive(Clone, Copy)] pub struct Books { pub own: *const Book, pub old: *const Book } unsafe impl Send for Books {} unsafe impl Sync for Books {}
 pub const CLOCK: u32 = u32::MAX; pub const STEADY: u32 = u32::MAX - 1;
 /// What the time that only ever goes on was last, for any thread of this process: whoever asks next never gets less. Systems have more than one such clock.
@@ -88,10 +88,12 @@ impl Book { fn end(&self) -> usize { (self.count.load(SeqCst) as usize).min(PAGE
 /// How many times a thread has asked for something, as long as its process has not let anybody in, and 0 after that.
 #[allow(dead_code)] fn early(n: u64) -> u32 { if SERVES.load(Relaxed) == 0 { n.min(u32::MAX as u64 - 1) as u32 + 1 } else { 0 } }
 impl Books {
+    /// Somebody is let in.
+    #[allow(dead_code)] fn serve(&self) { if SERVES.load(Relaxed) == 0 { SERVES.store(1, SeqCst); if !self.own.is_null() { unsafe { &*self.own }.serves.store(1, SeqCst); } } }
     fn put(&self, kind: u32, turn: u64, who: u64, me: u64, nth: u64, a: u64, b: u64, site: u32, early: u32) { if self.own.is_null() { return; } let o = unsafe { &*self.own }; let end = PAGES - o.left.load(Relaxed) as usize; if o.count.load(Relaxed) >= end as u64 { return; } let i = o.count.fetch_add(1, SeqCst) as usize; if i >= end { return; } let e = o.list[i].get(); unsafe { (*e).kind = kind; (*e).turn = turn; (*e).who = who; (*e).me = me; (*e).nth = nth; (*e).a = a; (*e).b = b; (*e).early = early; if let Some(c) = if early != 0 { Some(chain(kind, who, me, early)) } else if kind == CLOCK && b != 0 { Some(after(who, b)) } else { None } { (*e).last = o.chains[c].swap(i as u32 + 1, SeqCst); } (*e).ready.store(1 | site << 1, Release); } }
     /// What the same thread got then when it had asked as many times, before its process let anybody in.
     fn find_early(&self, kind: u32, who: u64, me: u64, early: u32, fits: impl Fn(&Entry) -> bool) -> Option<(u64, u64, u64)> {
-        if early == 0 { None } else { self.chained(chain(kind, who, me, early), |e| e.kind == kind && e.who == who && e.me == me && e.early == early && fits(e)) }
+        if early == 0 { None } else { /* Where nobody is ever let in, nobody can come early either, and only what was asked before anything came in belongs to the start. */ let any = !self.old.is_null() && unsafe { &*self.old }.serves.load(SeqCst) != 0; self.chained(chain(kind, who, me, early), |e| e.kind == kind && e.who == who && e.me == me && e.early == early && (any || e.turn == 0) && fits(e)) }
     }
     fn chained(&self, c: usize, fits: impl Fn(&Entry) -> bool) -> Option<(u64, u64, u64)> {
         if self.old.is_null() || self.own.is_null() { return None; } let (old, own) = unsafe { (&*self.old, &*self.own) }; let mut i = old.chains[c].load(SeqCst) as usize;

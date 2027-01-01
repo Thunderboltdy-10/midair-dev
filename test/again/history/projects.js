@@ -310,6 +310,26 @@ exec php artisan serve --host=127.0.0.1 --port=$1\n` },
       const all = await Promise.all([1, 2, 3, 4, 5, 6].map((i) => new Promise((ok, no) => http.get({ port: web.port, host: '127.0.0.1', path: `/to/many${i}`, agent: false, ...as }, (r) => { let b = ''; r.on('data', (d) => b += d); r.on('end', () => ok(b)); }).on('error', no)))); web.heard(`many: ${all}`); const other = net.connect(web.port + 1, '127.0.0.1'); other.setEncoding('utf8'); web.heard(`other line: ${await line(other, `once ${n}`)}`); other.destroy(); web.heard(`line: ${await line(me.line, `bye ${n}`)}`); if (n % 2) await new Promise((r) => setTimeout(r, 1200));
     },
   },
+  llama: {
+    // A server for language models, in C++, with a tiny model that tells stories: its file is named by MODEL. Whoever asks gets word after word, several do so at once, and some go away in the middle.
+    from: 'ggml-org/llama.cpp', deep: 80, until: '9965d26', only: ['src', 'ggml/src/ggml-cpu', 'ggml/src/ggml.c', 'ggml/include', 'common', 'tools/server', 'tools/mtmd', 'include'],
+    build: 'cmake -G Ninja -B .b -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF -DBUILD_SHARED_LIBS=OFF -DCMAKE_CXX_FLAGS=-O1 > /dev/null && ninja -C .b llama-server > /dev/null && mkdir -p bin && cp .b/bin/llama-server bin/', made: ['bin/llama-server'],
+    before: () => `cp ${process.env.MODEL} stories.gguf`, start: (port) => ['./bin/llama-server', '-m', 'stories.gguf', '--host', '127.0.0.1', '--port', port, '-c', '2048', '-np', '3', '-t', '2', '--slots'],
+    // How long it took is different every time, and so is how much was still there from before: on a busy computer that falls differently without midair too. And names are drawn by whichever thread gets the question.
+    ids: /(?<=chatcmpl-)\w{32}/g,
+    drawn: /(?<="(?:prompt_ms|predicted_ms|prompt_per_token_ms|predicted_per_token_ms|prompt_per_second|predicted_per_second|t_[a-z_]+|cache_n|prompt_n|cached_tokens|id_slot)":)[\d.e+-]+|(?<=logprob":-?\d+\.\d{4})\d+/g,
+    async use(web, n, me) {
+      const ask = (at, o) => web(at, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(o) }); await web('/health'); await web('/v1/models'); const names = ['Lily', 'Tim', 'Ben', 'Sue', 'Max'], who = names[n % 5];
+      const a = await ask('/completion', { prompt: `Once upon a time, ${who} had a`, n_predict: 24 + n, seed: n, temperature: 0.8 }); await ask('/completion', { prompt: `${who} and the cat`, n_predict: 12, seed: 7, stream: true, n_probs: 2 });
+      const t = JSON.parse((await ask('/tokenize', { content: `${who} went home ${n} times.` })).text).tokens; await ask('/detokenize', { tokens: t }); await ask('/apply-template', { messages: [{ role: 'user', content: `Who is ${who}?` }] });
+      await ask('/v1/chat/completions', { messages: [{ role: 'system', content: 'Tell a story.' }, { role: 'user', content: `About ${who}` }], max_tokens: 16, seed: n }); await ask('/v1/chat/completions', { messages: [{ role: 'user', content: `More about ${who}` }], max_tokens: 10, seed: n, stream: true });
+      // Without an end of its own, each of these goes on for long; whoever asked leaves in the middle.
+      if (n % 3 === 1) await new Promise((r) => { const b = JSON.stringify({ prompt: 'The end', n_predict: 1500, seed: n, stream: true, ignore_eos: true }), s = net.connect(web.port, '127.0.0.1', () => s.write(`POST /completion HTTP/1.1\r\nhost: x\r\ncontent-type: application/json\r\ncontent-length: ${b.length}\r\n\r\n${b}`)); s.once('data', () => { s.destroy(); r(); }); s.on('error', r); });
+      // Who asks next gets another place as long as that one is not free again, and nobody promises how soon that is.
+      if (n % 3 === 1) for (let i = 0; i < 100 && (await (await fetch(`http://127.0.0.1:${web.port}/slots`, { headers: { connection: 'close' } })).text()).includes('"is_processing":true'); i++) await new Promise((r) => setTimeout(r, 20));
+      if (n % 4 === 2) { await ask('/completion', { prompt: 3.5 }); await web('/nothing'); await ask('/v1/embeddings', { input: who }); } me.last = a.text;
+    },
+  },
   mosquitto: {
     // A go-between for messages, in C. One who listens to everything stays through all versions, others come and go, are away while something is said, or are cut off.
     from: 'eclipse-mosquitto/mosquitto', only: ['src', 'lib', 'libcommon', 'common', 'include', 'deps', 'config.h', 'config.mk', 'Makefile'], build: 'make -s -j4 WITH_DOCS=no WITH_HTTP_API=no WITH_SQLITE=no CFLAGS="-O1 -g -w" -C libcommon && make -s -j4 WITH_DOCS=no WITH_HTTP_API=no WITH_SQLITE=no CFLAGS="-O1 -g -w" -C src mosquitto', made: ['src/mosquitto'],
