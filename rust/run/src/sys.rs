@@ -83,6 +83,20 @@ pub struct Lines(std::os::fd::OwnedFd);
     pub fn add(&self, s: &TcpStream, id: u64) { self.tell(s, EV_ADD, id); } pub fn gone(&self, s: &TcpStream) { self.tell(s, EV_DELETE, 0); }
     pub fn ready(&self) -> Vec<u64> { let none = timespec { tv_sec: 0, tv_nsec: 0 }; let mut n = 64; loop { let mut l: Vec<kevent> = vec![unsafe { std::mem::zeroed() }; n]; let k = unsafe { kevent(self.0.as_raw_fd(), std::ptr::null(), 0, l.as_mut_ptr(), n as c_int, &none) }.max(0) as usize; if k == n { n *= 8; continue; } return l[..k].iter().map(|e| e.udata as u64).collect(); } }
 }
+/// Rings once for whoever there is something to hear from, and not again until it is asked to.
+pub struct Bell(std::os::fd::OwnedFd);
+#[cfg(target_os = "linux")] impl Bell {
+    pub fn new() -> Option<Bell> { Lines::new().map(|l| Bell(l.0)) }
+    fn tell(&self, s: &TcpStream, what: c_int, id: u64) { let mut e = epoll_event { events: (EPOLLIN | EPOLLRDHUP | EPOLLONESHOT) as u32, u64: id }; unsafe { epoll_ctl(self.0.as_raw_fd(), what, s.as_raw_fd(), &mut e); } }
+    pub fn add(&self, s: &TcpStream, id: u64) { self.tell(s, EPOLL_CTL_ADD, id); } pub fn again(&self, s: &TcpStream, id: u64) { self.tell(s, EPOLL_CTL_MOD, id); } pub fn gone(&self, s: &TcpStream) { self.tell(s, EPOLL_CTL_DEL, 0); }
+    pub fn next(&self) -> u64 { let mut e = epoll_event { events: 0, u64: 0 }; while unsafe { epoll_wait(self.0.as_raw_fd(), &mut e, 1, -1) } != 1 {} e.u64 }
+}
+#[cfg(target_os = "macos")] impl Bell {
+    pub fn new() -> Option<Bell> { Lines::new().map(|l| Bell(l.0)) }
+    fn tell(&self, s: &TcpStream, flags: u16, id: u64) { let e = kevent { ident: s.as_raw_fd() as _, filter: EVFILT_READ, flags, fflags: 0, data: 0, udata: id as _ }; unsafe { kevent(self.0.as_raw_fd(), &e, 1, std::ptr::null_mut(), 0, std::ptr::null()); } }
+    pub fn add(&self, s: &TcpStream, id: u64) { self.tell(s, EV_ADD | EV_DISPATCH, id); } pub fn again(&self, s: &TcpStream, id: u64) { self.tell(s, EV_ENABLE | EV_DISPATCH, id); } pub fn gone(&self, s: &TcpStream) { self.tell(s, EV_DELETE, 0); }
+    pub fn next(&self) -> u64 { let mut e: kevent = unsafe { std::mem::zeroed() }; while unsafe { kevent(self.0.as_raw_fd(), std::ptr::null(), 0, &mut e, 1, std::ptr::null()) } != 1 {} e.udata as u64 }
+}
 /// The end of no connection at all.
 pub fn nobody() -> TcpStream { let s = unsafe { socket(AF_UNIX, SOCK_STREAM, 0) }; unsafe { fcntl(s, F_SETFD, FD_CLOEXEC); TcpStream::from_raw_fd(s) } }
 /// Keeps a port from being given to anybody by chance, as long as this is there.
@@ -130,8 +144,8 @@ pub fn private_dir(d: &Path) -> io::Result<()> { use std::os::unix::fs::DirBuild
 /// The name of midair's part in a program.
 pub const OUTSIDE: &str = if cfg!(target_os = "macos") { "libmidair_outside.dylib" } else { "libmidair_outside.so" };
 
-/// Waits until there is something to read, or nothing will come any more.
-pub fn wait_for(s: &TcpStream) { let mut p = pollfd { fd: s.as_raw_fd(), events: POLLIN, revents: 0 }; while unsafe { poll(&mut p, 1, -1) } < 0 {} }
+/// Sends as much as goes without waiting, and says how much that was. Whoever is not there any more needs nothing.
+pub fn put(s: &TcpStream, b: &[u8]) -> usize { let n = unsafe { send(s.as_raw_fd(), b.as_ptr() as _, b.len(), MSG_DONTWAIT) }; if n >= 0 { return n as usize; } match io::Error::last_os_error().kind() { io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted => 0, _ => b.len() } }
 /// Reads what is there now. Nothing if there is nothing yet; none at all if the other side is done.
 pub fn take(s: &TcpStream, b: &mut [u8]) -> Option<usize> { let n = unsafe { recv(s.as_raw_fd(), b.as_mut_ptr() as _, b.len(), MSG_DONTWAIT) }; if n >= 0 { return Some(n as usize); } match io::Error::last_os_error().kind() { io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted => None, _ => Some(0) } }
 
@@ -197,7 +211,7 @@ pub fn signal_to(root: u32, s: i32) { unsafe { kill(-(root as i32), s); } }
 /// is no work: it says which wait it is in, and it is the same one as long as nothing came. Whoever waits for midair does not wait for the world.
 /// These matter elsewhere: here nobody is kept from writing, and what is sent has arrived.
 pub fn listens(a: &SocketAddr) -> bool { !free(a) }
-pub fn mapped(_: &str, _: &Path) {} pub fn loose(_: &Path) -> Option<PathBuf> { None } pub fn underway(_: &TcpStream) -> bool { false } pub fn show_clock(_: &World) {} pub fn own_clock(_: &World) {} pub fn hand(s: &TcpStream, b: &[u8]) -> bool { io::Write::write_all(&mut &*s, b).is_ok() }
+pub fn mapped(_: &str, _: &Path) {} pub fn loose(_: &Path) -> Option<PathBuf> { None } pub fn underway(_: &TcpStream) -> bool { false } pub fn show_clock(_: &World) {} pub fn own_clock(_: &World) {} pub fn hand(s: &TcpStream, b: &[u8]) -> bool { let n = unsafe { send(s.as_raw_fd(), b.as_ptr() as _, b.len(), MSG_DONTWAIT) }.max(0) as usize; n == b.len() || crate::desk::slow(|| io::Write::write_all(&mut &*s, &b[n..]).is_ok()) }
 pub fn quiet(root: u32, w: &World) -> bool { rest(root, w) == Some(0) }
 /// And this says how many still wait for midair, if everything waits: somebody who was ended in the middle of a question waits for no answer, but still counts.
 pub fn rest(root: u32, w: &World) -> Option<u32> { still(root, w, &HashSet::new()) }

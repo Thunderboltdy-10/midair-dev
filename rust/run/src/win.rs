@@ -26,12 +26,12 @@ pub const REFUSED: i32 = 10061; pub const DENIED: i32 = 10013; pub const IN_USE:
 pub fn now() -> i64 { let mut t = 0; unsafe { GetSystemTimePreciseAsFileTime(&mut t) }; (t - 116_444_736_000_000_000) * 100 }
 pub fn secret() -> [u8; 32] { let mut b = [0u8; 32]; unsafe { ProcessPrng(b.as_mut_ptr(), 32) }; b }
 /// The piece of memory that midair shares with one life of a program. It is there until nobody in midair looks at it any more.
-pub struct Ground(*const World, [*const c_void; 2]); impl Ground { pub fn books(&self) -> crate::Books { crate::Books { own: self.1[0] as _, old: std::ptr::null() } } fn ticks(&self) -> Option<&Ticks> { unsafe { (self.1[1] as *const Ticks).as_ref() } } } unsafe impl Send for Ground {} unsafe impl Sync for Ground {}
+pub struct Ground(*const World, /** What it got from chance, its clock, and what the one before got. */ [*const c_void; 3]); impl Ground { pub fn books(&self) -> crate::Books { crate::Books { own: self.1[0] as _, old: self.1[2] as _ } } fn ticks(&self) -> Option<&Ticks> { unsafe { (self.1[1] as *const Ticks).as_ref() } } } unsafe impl Send for Ground {} unsafe impl Sync for Ground {}
 impl std::ops::Deref for Ground { type Target = World; fn deref(&self) -> &World { unsafe { &*self.0 } } }
 impl Drop for Ground { fn drop(&mut self) { unsafe { UnmapViewOfFile(self.0 as _); for b in self.1 { if !b.is_null() { UnmapViewOfFile(b); } } } } }
 pub type Shared = std::sync::Arc<Ground>;
-fn map(p: &Path, n: usize) -> io::Result<*const c_void> { let f = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(p)?; f.set_len(n as u64)?; unsafe { let m = CreateFileMappingW(f.as_raw_handle(), std::ptr::null_mut(), 4, 0, 0, std::ptr::null()); if m.is_null() { return Err(io::Error::last_os_error()); } let p = MapViewOfFile(m, 6, 0, 0, n); let e = io::Error::last_os_error(); CloseHandle(m); if p.is_null() { Err(e) } else { Ok(p) } } }
-pub fn world(dir: &Path, old: Option<&Path>) -> io::Result<Shared> { if let Some(o) = old { let _ = std::fs::hard_link(o.join("asked"), dir.join("before")); } let w = map(&dir.join("world"), std::mem::size_of::<World>())?; Ok(std::sync::Arc::new(Ground(w as _, [map(&dir.join("asked"), std::mem::size_of::<crate::Book>()).unwrap_or(std::ptr::null()), map(&dir.join("ticks"), 1 << 16).inspect(|t| unsafe { (*(*t as *const Ticks)).fill() }).unwrap_or(std::ptr::null())]))) }
+fn map(p: &Path, n: usize, new: bool) -> io::Result<*const c_void> { let f = std::fs::OpenOptions::new().read(true).write(true).create_new(new).open(p)?; if new { f.set_len(n as u64)?; } unsafe { let m = CreateFileMappingW(f.as_raw_handle(), std::ptr::null_mut(), 4, 0, 0, std::ptr::null()); if m.is_null() { return Err(io::Error::last_os_error()); } let p = MapViewOfFile(m, 6, 0, 0, n); let e = io::Error::last_os_error(); CloseHandle(m); if p.is_null() { Err(e) } else { Ok(p) } } }
+pub fn world(dir: &Path, old: Option<&Path>) -> io::Result<Shared> { if let Some(o) = old { let _ = std::fs::hard_link(o.join("asked"), dir.join("before")); } let w = map(&dir.join("world"), std::mem::size_of::<World>(), true)?; Ok(std::sync::Arc::new(Ground(w as _, [map(&dir.join("asked"), std::mem::size_of::<crate::Book>(), true).unwrap_or(std::ptr::null()), map(&dir.join("ticks"), 1 << 16, true).inspect(|t| unsafe { (*(*t as *const Ticks)).fill() }).unwrap_or(std::ptr::null()), old.and_then(|_| map(&dir.join("before"), std::mem::size_of::<crate::Book>(), false).ok()).unwrap_or(std::ptr::null())]))) }
 
 /// Has whoever reads the clock past everybody see it as it is for this life.
 pub fn show_clock(w: &Ground) { if let Some(t) = w.ticks() { if t.count.load(SeqCst) != 0 { unsafe { t.show(w.lag.load(SeqCst)); } } } }
@@ -80,7 +80,7 @@ pub fn underway(s: &TcpStream) -> bool { travels(s).is_some_and(|t| t.1 != 0) }
 /// How much has left in all, and how much of it has not arrived.
 fn travels(s: &TcpStream) -> Option<(u64, u64)> { let (mut i, mut n) = ([0u64; 32], 0u32); let v = 0u32; let r = unsafe { WSAIoctl(s.as_raw_socket() as usize, 0xd800_0027, &v as *const _ as _, 4, i.as_mut_ptr() as _, 256, &mut n, std::ptr::null_mut(), std::ptr::null_mut()) }; /* What was sent to somebody who is gone never arrives. */ (r == 0 && n >= 56 && matches!(i[0] as u32, 4..=9)).then_some((i[6], i[3] >> 32)) }
 /// Sends something on its way, which here may begin a little later.
-pub fn hand(s: &TcpStream, b: &[u8]) -> bool { use std::io::Write; let was = travels(s); if (&*s).write_all(b).is_err() { return false; } if let Some((was, _)) = was { let t = std::time::Instant::now(); while travels(s).is_some_and(|t| t.0 < was + b.len() as u64) && t.elapsed() < std::time::Duration::from_millis(5) { std::hint::spin_loop(); } } true }
+pub fn hand(s: &TcpStream, b: &[u8]) -> bool { use std::io::Write; let was = travels(s); if crate::desk::slow(|| (&*s).write_all(b)).is_err() { return false; } if let Some((was, _)) = was { let t = std::time::Instant::now(); while travels(s).is_some_and(|t| t.0 < was + b.len() as u64) && t.elapsed() < std::time::Duration::from_millis(5) { std::hint::spin_loop(); } } true }
 pub fn code(s: ExitStatus) -> i32 { s.code().unwrap_or(1) }
 pub fn over() -> u32 { #[link(name = "ntdll", kind = "raw-dylib")] extern "system" { fn NtQueryInformationProcess(p: H, c: u32, b: *mut c_void, n: u32, r: *mut u32) -> i32; } let mut b = [0usize; 6]; if unsafe { NtQueryInformationProcess(-1isize as H, 0, b.as_mut_ptr() as _, 48, std::ptr::null_mut()) } < 0 { return unsafe { GetCurrentProcessId() }; } b[5] as u32 }
 pub fn stranger(_: &Voice) -> Option<u32> { None } pub fn give_to(_: &Path, _: u32) {} pub fn same_owner(_: &std::fs::Metadata, _: &Path) {}
@@ -135,7 +135,20 @@ pub fn dial(to: &SocketAddr, from: impl Fn(u16)) -> io::Result<std::sync::Arc<Tc
     for _ in 0..20_000 { let n = NEXT.fetch_add(1, SeqCst); let p = 10240 + (n.wrapping_mul(7919) % 55296) as u16; if HELD.lock().unwrap().get(&p).is_some_and(|t| t.strong_count() > 0) { continue; } match one(if to.is_ipv4() { Ipv4Addr::new(127, 0, 1, (n / 16384 % 254 + 1) as u8).into() } else { Ipv6Addr::LOCALHOST.into() }, p) { Err(e) if taken(&e) => {} r => return r } } Err(io::Error::from_raw_os_error(10055))
 }
 fn ready(s: usize, t: Option<[i32; 2]>) -> bool { let mut r = [0u64; 65]; r[0] = 1; r[1] = s as u64; unsafe { select(0, r.as_mut_ptr() as _, std::ptr::null_mut(), std::ptr::null_mut(), t.as_ref().map_or(std::ptr::null(), |t| t)) != 0 } }
-pub fn wait_for(s: &TcpStream) { ready(s.as_raw_socket() as usize, None); }
+/// Nothing can be sent here in a way that surely does not wait.
+pub fn put(_: &TcpStream, _: &[u8]) -> usize { 0 }
+#[link(name = "kernel32")] extern "system" { fn CreateIoCompletionPort(f: H, p: H, k: usize, n: u32) -> H; fn GetQueuedCompletionStatus(p: H, n: *mut u32, k: *mut usize, o: *mut *mut [u64; 4], t: u32) -> i32; fn PostQueuedCompletionStatus(p: H, n: u32, k: usize, o: *mut [u64; 4]) -> i32; }
+#[link(name = "ws2_32")] extern "system" { fn WSARecv(s: usize, b: *const [usize; 2], n: u32, got: *mut u32, flags: *mut u32, o: *mut [u64; 4], f: H) -> i32; }
+/// Rings once for whoever there is something to hear from, and not again until it is asked to.
+pub struct Bell(H); unsafe impl Send for Bell {} unsafe impl Sync for Bell {}
+impl Bell {
+    pub fn new() -> Option<Bell> { let p = unsafe { CreateIoCompletionPort(-1isize as H, std::ptr::null_mut(), 0, 0) }; (!p.is_null()).then(|| Bell(p)) }
+    pub fn add(&self, s: &TcpStream, id: u64) { unsafe { CreateIoCompletionPort(s.as_raw_socket() as usize as H, self.0, id as usize, 0); } self.again(s, id); }
+    /// To ask for nothing at all is answered as soon as there is something, or nothing will come any more.
+    pub fn again(&self, s: &TcpStream, id: u64) { let (o, mut flags) = (Box::into_raw(Box::new([0u64; 4])), 0u32); let none = [0usize; 2]; if unsafe { WSARecv(s.as_raw_socket() as usize, &none, 1, std::ptr::null_mut(), &mut flags, o, std::ptr::null_mut()) } != 0 && io::Error::last_os_error().raw_os_error() != Some(997) { unsafe { PostQueuedCompletionStatus(self.0, 0, id as usize, o); } } }
+    pub fn gone(&self, _: &TcpStream) {}
+    pub fn next(&self) -> u64 { loop { let (mut n, mut k, mut o) = (0u32, 0usize, std::ptr::null_mut()); unsafe { GetQueuedCompletionStatus(self.0, &mut n, &mut k, &mut o, u32::MAX); } if !o.is_null() { drop(unsafe { Box::from_raw(o) }); return k as u64; } } }
+}
 /// Reads what is there now. Nothing if there is nothing yet; none at all if the other side is done.
 pub fn take(s: &TcpStream, b: &mut [u8]) -> Option<usize> { let s = s.as_raw_socket() as usize; if !ready(s, Some([0, 0])) { return None; } let n = unsafe { recv(s, b.as_mut_ptr(), b.len() as i32, 0) }; Some(n.max(0) as usize) }
 pub fn door(to: &str, _: &Path) -> io::Result<(TcpListener, String)> { let near: SocketAddr = if to.starts_with('4') { (Ipv4Addr::LOCALHOST, 0).into() } else { (Ipv6Addr::LOCALHOST, 0).into() }; let l = TcpListener::bind(near)?; let p = l.local_addr()?.port(); Ok((l, p.to_string())) }
