@@ -62,9 +62,11 @@ pub fn mix(a: u64, b: u64) -> u64 { let x = (a ^ b.wrapping_mul(0x9E3779B97F4A7C
 /// Chance and the time of day go into names, dates and secrets, so whoever lives through something again has to be told the same. But it need not ask in the
 /// same way: its threads may share their work differently, and a new version may ask more than the old one. So it is written down who was told what, and
 /// after how many things had come in. Whoever asks again gets what belongs to the same moment: what this thread got then, or else what nobody asked for yet.
-pub const PAGES: usize = 1 << 20;
-#[repr(C)] pub struct Entry { /** 1 as soon as it is written, and above that the place in the program's code that asked, if that is known. */ pub ready: AtomicU32, pub kind: u32, pub turn: u64, pub who: u64, pub me: u64, pub nth: u64, pub a: u64, pub b: u64 }
-#[repr(C)] pub struct Book { pub count: AtomicU64, /** Where to look first in the book of the life before, and what was already taken out of it. */ pub from: AtomicU64, pub used: [AtomicU64; PAGES / 64], /** How many entries at the very end of the list are from lives before this one: what nobody has asked for again since. */ pub left: AtomicU64, pub list: [std::cell::UnsafeCell<Entry>; PAGES] }
+/// Somebody may already have come while the program was still starting. Who lives through it again starts before anybody comes, so what a process is told until it
+/// lets in the first one is also found by how many times that thread has asked.
+pub const PAGES: usize = 1 << 20; pub const CHAINS: usize = 1 << 14;
+#[repr(C)] pub struct Entry { /** 1 as soon as it is written, and above that the place in the program's code that asked, if that is known. */ pub ready: AtomicU32, pub kind: u32, pub turn: u64, pub who: u64, pub me: u64, pub nth: u64, pub a: u64, pub b: u64, /** What a thread asked for before its process let anybody in: how many times it had asked, from 1 on, and the one before in the same chain. */ pub early: u32, pub last: u32 }
+#[repr(C)] pub struct Book { pub count: AtomicU64, /** Where to look first in the book of the life before, and what was already taken out of it. */ pub from: AtomicU64, pub used: [AtomicU64; PAGES / 64], /** How many entries at the very end of the list are from lives before this one: what nobody has asked for again since. */ pub left: AtomicU64, /** Where each chain of what was asked early ends. */ pub chains: [AtomicU32; CHAINS], pub list: [std::cell::UnsafeCell<Entry>; PAGES] }
 #[derive(Clone, Copy)] pub struct Books { pub own: *const Book, pub old: *const Book } unsafe impl Send for Books {} unsafe impl Sync for Books {}
 pub const CLOCK: u32 = u32::MAX; pub const STEADY: u32 = u32::MAX - 1;
 /// What the time that only ever goes on was last, for any thread of this process: whoever asks next never gets less. Systems have more than one such clock.
@@ -77,8 +79,23 @@ pub const CLOCK: u32 = u32::MAX; pub const STEADY: u32 = u32::MAX - 1;
 #[allow(dead_code)] pub fn counts_much(k: u64) -> bool { k < 32 || k & ((1 << (59 - k.leading_zeros())) - 1) == 0 }
 /// How much of the list this life has written.
 impl Book { fn end(&self) -> usize { (self.count.load(SeqCst) as usize).min(PAGES - self.left.load(SeqCst) as usize) } }
+#[allow(dead_code)] fn chain(kind: u32, who: u64, me: u64, early: u32) -> usize { (mix(mix(who, me), (kind as u64) << 32 | early as u64) >> 20) as usize % CHAINS }
+#[allow(dead_code)] fn after(who: u64, drawn: u64) -> usize { (mix(who, drawn) >> 20) as usize % CHAINS }
+/// Whether this process has let anybody in.
+#[allow(dead_code)] static SERVES: AtomicU32 = AtomicU32::new(0);
+/// Whether every answer counts: that of a program that starts may go into a secret that it keeps.
+#[allow(dead_code)] fn at_first(n: u64) -> bool { n < 4096 && SERVES.load(Relaxed) == 0 }
+/// How many times a thread has asked for something, as long as its process has not let anybody in, and 0 after that.
+#[allow(dead_code)] fn early(n: u64) -> u32 { if SERVES.load(Relaxed) == 0 { n.min(u32::MAX as u64 - 1) as u32 + 1 } else { 0 } }
 impl Books {
-    fn put(&self, kind: u32, turn: u64, who: u64, me: u64, nth: u64, a: u64, b: u64, site: u32) { if self.own.is_null() { return; } let o = unsafe { &*self.own }; let end = PAGES - o.left.load(Relaxed) as usize; if o.count.load(Relaxed) >= end as u64 { return; } let i = o.count.fetch_add(1, SeqCst) as usize; if i >= end { return; } let e = o.list[i].get(); unsafe { (*e).kind = kind; (*e).turn = turn; (*e).who = who; (*e).me = me; (*e).nth = nth; (*e).a = a; (*e).b = b; (*e).ready.store(1 | site << 1, Release); } }
+    fn put(&self, kind: u32, turn: u64, who: u64, me: u64, nth: u64, a: u64, b: u64, site: u32, early: u32) { if self.own.is_null() { return; } let o = unsafe { &*self.own }; let end = PAGES - o.left.load(Relaxed) as usize; if o.count.load(Relaxed) >= end as u64 { return; } let i = o.count.fetch_add(1, SeqCst) as usize; if i >= end { return; } let e = o.list[i].get(); unsafe { (*e).kind = kind; (*e).turn = turn; (*e).who = who; (*e).me = me; (*e).nth = nth; (*e).a = a; (*e).b = b; (*e).early = early; if let Some(c) = if early != 0 { Some(chain(kind, who, me, early)) } else if kind == CLOCK && b != 0 { Some(after(who, b)) } else { None } { (*e).last = o.chains[c].swap(i as u32 + 1, SeqCst); } (*e).ready.store(1 | site << 1, Release); } }
+    /// What the same thread got then when it had asked as many times, before its process let anybody in.
+    fn find_early(&self, kind: u32, who: u64, me: u64, early: u32, fits: impl Fn(&Entry) -> bool) -> Option<(u64, u64, u64)> {
+        if early == 0 { None } else { self.chained(chain(kind, who, me, early), |e| e.kind == kind && e.who == who && e.me == me && e.early == early && fits(e)) }
+    }
+    fn chained(&self, c: usize, fits: impl Fn(&Entry) -> bool) -> Option<(u64, u64, u64)> {
+        if self.old.is_null() || self.own.is_null() { return None; } let (old, own) = unsafe { (&*self.old, &*self.own) }; let mut i = old.chains[c].load(SeqCst) as usize;
+        while i != 0 { let e = unsafe { &*old.list[i - 1].get() }; if e.ready.load(Acquire) == 0 { return None; } if fits(e) && own.used[(i - 1) / 64].fetch_or(1 << ((i - 1) % 64), SeqCst) >> ((i - 1) % 64) & 1 == 0 { return Some((e.a, e.b, e.me)); } i = e.last as usize; } None }
     /// What fits best of what nobody has taken yet: the smaller the rank, the better, and nothing is better than `perfect`.
     fn find<K: Ord>(&self, turn: u64, perfect: K, rank: impl Fn(&Entry) -> Option<K>) -> Option<(u64, u64, u64)> {
         if self.old.is_null() || self.own.is_null() { return None; } let (old, own) = unsafe { (&*self.old, &*self.own) }; let end = old.end();
@@ -104,20 +121,24 @@ impl Books {
     #[allow(dead_code)] pub fn all(&self, mut f: impl FnMut(usize, &Entry, u64)) { for (n, b) in [self.old, self.own].iter().enumerate() { if b.is_null() { continue; } let b = unsafe { &**b }; for i in (0..b.end()).chain(PAGES - b.left.load(SeqCst) as usize..PAGES) { let e = unsafe { &*b.list[i].get() }; if e.kind < STEADY { f(n, e, e.ready.load(SeqCst) as u64 >> 1); } } } }
     /// `site`: where in the program's code it is asked from, or 0. That is the same place for every thread and in every life, so nobody gets by mistake what was
     /// meant for something quite different, only because another thread was faster this time.
-    pub fn chance(&self, w: &World, who: u64, me: u64, nth: u64, site: u32, b: &mut [u8]) {
+    pub fn chance(&self, w: &World, who: u64, me: u64, nth: u64, site: u32, early: u32, b: &mut [u8]) -> u64 {
         let (turn, kind) = (w.turn.load(SeqCst), b.len().min(STEADY as usize - 1) as u32); let then = if w.again.load(SeqCst) != 0 {
             let fits = |e: &Entry| e.kind == kind && e.who == who && e.turn.abs_diff(turn) < 2; let there = |e: &Entry| { let s = e.ready.load(Relaxed) >> 1; s == site || s == 0 || site == 0 };
-            self.find(turn, (false, false), |e| (fits(e) && there(e)).then(|| (e.turn != turn, e.me != me))).or_else(|| if self.asked_from(site) { None } else { self.find(turn, (false, false), |e| fits(e).then(|| (e.turn != turn, e.me != me))) }).or_else(|| self.find_left(turn, |e| (fits(e) && there(e)).then(|| (e.turn != turn, e.me != me)))) } else { None };
-        let (k, n) = then.map_or_else(|| (mix(mix(mix(who, me), w.salt.load(SeqCst)), turn), nth), |x| (x.0, x.1)); self.put(kind, turn, who, me, nth, k, n, site); let seed = w.seed.get();
-        for (i, c) in b.chunks_mut(64).enumerate() { let k = block(&seed, i as u32, [k as u32, (k >> 32) as u32 ^ (n >> 32) as u32, n as u32]); c.copy_from_slice(&k[..c.len()]); }
+            let near = |so: bool| self.find(turn, (false, false), |e| (fits(e) && there(e) && (so || e.turn == turn)).then(|| (e.turn != turn, e.me != me)));
+            (if turn == 0 && early != 0 { near(false).or_else(|| self.find_early(kind, who, me, early, |e| there(e))) } else { None }).or_else(|| near(true)).or_else(|| if self.asked_from(site) { None } else { self.find(turn, (false, false), |e| fits(e).then(|| (e.turn != turn, e.me != me))) }).or_else(|| self.find_left(turn, |e| (fits(e) && there(e)).then(|| (e.turn != turn, e.me != me)))) } else { None };
+        let (k, n) = then.map_or_else(|| (mix(mix(mix(who, me), w.salt.load(SeqCst)), turn), nth), |x| (x.0, x.1)); self.put(kind, turn, who, me, nth, k, n, site, early); let seed = w.seed.get();
+        for (i, c) in b.chunks_mut(64).enumerate() { let k = block(&seed, i as u32, [k as u32, (k >> 32) as u32 ^ (n >> 32) as u32, n as u32]); c.copy_from_slice(&k[..c.len()]); } mix(k, n) | 1
     }
-    /// `nth`: how many times this thread asked for the time since the last thing came in.
-    pub fn clock(&self, w: &World, kind: u32, who: u64, me: u64, nth: u64, turn: u64, now: i64) -> i64 {
+    /// `nth`: how many times this thread asked for the time since the last thing came in. `drawn`: what stands for the chance that it has just been given, if it has: makers of secrets
+    /// stir the time into what they got from chance, so the two belong together, however often somebody had asked for the time before that. `least`: what it must not go behind.
+    pub fn clock(&self, w: &World, kind: u32, who: u64, me: u64, nth: u64, early: u32, drawn: u64, turn: u64, now: i64, least: i64) -> i64 {
         // Whoever needs longer this time is still between the same two things. What is asked for now was there before the second one came, and must not seem to be newer
         // than what belongs to that. But somebody who asks all the time waits for it to go on.
         let (own, next) = (now, w.next.load(SeqCst)); let now = if kind == CLOCK && nth < 32 && next != 0 && w.again.load(SeqCst) != 0 { now.min(next) } else { now };
-        let near = |e: &Entry| (e.a as i64).abs_diff(now); let then = if w.again.load(SeqCst) != 0 { self.find(turn, (false, 0), |e| (e.kind == kind && e.who == who && e.turn == turn && if e.me == me { e.nth == nth && near(e) < 2_000_000_000 } else { near(e) < 50_000_000 }).then(|| (e.me != me, near(e)))) } else { None };
-        let t = then.map_or(now, |x| x.0 as i64); self.put(kind, turn, who, me, nth, t as u64, 0, 0);
+        let soon = |e: &Entry| (e.a as i64).abs_diff(own) < 10_000_000_000;
+        if drawn != 0 && early == 0 && w.again.load(SeqCst) != 0 { if let Some(x) = self.chained(after(who, drawn), |e| e.kind == kind && e.who == who && e.b == drawn && soon(e)) { self.put(kind, turn, who, me, nth, x.0, drawn, 0, 0); return x.0 as i64; } }
+        let near = |e: &Entry| (e.a as i64).abs_diff(now); let then = if w.again.load(SeqCst) != 0 { if turn == 0 { self.find_early(kind, who, me, early, |e| soon(e)) } else { None }.or_else(|| if !counts_much(nth) { None } else { self.find(turn, (false, 0), |e| (e.kind == kind && e.who == who && e.turn == turn && if e.me == me { e.nth == nth && near(e) < 2_000_000_000 } else { near(e) < 50_000_000 }).then(|| (e.me != me, near(e)))) }) } else { None };
+        let t = then.map_or(now, |x| x.0 as i64).max(least); self.put(kind, turn, who, me, nth, t as u64, drawn, 0, early);
         // Until the first thing comes in, the whole clock follows what this thread was told back then. Starting may take longer this time, and a program may well do something else because of that.
         if turn == 0 && then.is_some_and(|x| x.2 == me) && t != own { let _ = w.lag.fetch_update(SeqCst, SeqCst, |l| Some((l + own - t).max(0))); } t
     }

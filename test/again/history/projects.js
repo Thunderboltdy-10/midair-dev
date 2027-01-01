@@ -38,6 +38,21 @@ export const projects = {
       await web('/en/blog/'); await web('/en/blog/?tag=thing'); await web('/de/blog/page/2'); await web(`/en/blog/posts/${slug}`); await form(`/en/blog/comment/${slug}/new`, { 'comment[content]': `I like thing ${n}`, 'comment[_token]': 'csrf-token' }); await web(`/en/blog/posts/${slug}`); await web(`/en/blog/search?q=thing`); await web('/en/blog/rss.xml'); await web('/en/profile/edit'); await web('/'); await web('/nothing');
     },
   },
+  ctfd: {
+    // Contests in breaking into things, with Flask, and with a server that does many things at once in one thread.
+    from: 'CTFd/CTFd', only: ['CTFd', 'migrations', 'wsgi.py'], also: ['requirements.txt'], needs: ['requirements.txt'], ready: 'python3 -m venv .venv && .venv/bin/pip -q install -r requirements.txt',
+    start: (port) => ['env', 'PYTHONDONTWRITEBYTECODE=1', '.venv/bin/gunicorn', 'CTFd:create_app()', '-b', `127.0.0.1:${port}`, '-w', '1', '-k', 'gevent'],
+    /* The minute in which it was started, mixed up. */ drawn: /(?<=\?d=)[\da-f]{8}/g,
+    async use(web, n, me) {
+      const nonce = (r) => /csrfNonce'?:\s*["']([^"']+)/.exec(r.text)?.[1] ?? /name="nonce"[^>]*value="([^"]+)/.exec(r.text)?.[1] ?? '', form = (at, o) => web(at, { method: 'POST', body: new URLSearchParams(o).toString(), headers: { 'content-type': 'application/x-www-form-urlencoded' } });
+      if (!me.in) { me.in = true; const r = await web('/setup'); await form('/setup', { ctf_name: 'Games', user_mode: 'users', challenge_visibility: 'public', account_visibility: 'public', score_visibility: 'public', registration_visibility: 'public', verify_emails: 'false', team_size: '', name: 'ann', email: 'ann@example.org', password: 'secret-pass-1', ctf_theme: 'core', _submit: 'Finish', nonce: nonce(r) }); }
+      const r = await web('/admin/challenges'), as = { 'csrf-token': nonce(r) }, api = async (at, body, how = 'POST') => (await web('/api/v1' + at, body ? json(body, how, as) : { headers: { ...as, 'content-type': 'application/json' }, method: how === 'POST' ? 'GET' : how })).json?.data;
+      const c = await api('/challenges', { name: `Lock ${n}`, category: n % 2 ? 'doors' : 'boxes', description: `Open **${n}**`, value: 100 + n, type: 'standard', state: 'visible' }), id = c?.id; await api('/flags', { challenge: id, content: `key{${n}}`, type: 'static', data: '' }); await api('/tags', { challenge: id, value: `t${n % 2}` }); await api('/hints', { challenge: id, content: `Look ${n} times`, cost: n });
+      const u = await api('/users', { name: `bob${n}`, email: `bob${n}@example.org`, password: `pass-${n}`, type: 'user', verified: false, hidden: false, banned: false }); await api('/awards', { user_id: u?.id, name: 'early', value: 5 + n, category: 'x', description: '', icon: 'shield' }); /* Whoever is wrong ten times in a minute has to wait. */ if (n % 4 === 0) await api('/challenges/attempt', { challenge_id: id, submission: 'wrong' }); await api('/challenges/attempt', { challenge_id: id, submission: `key{${n}}` });
+      await api('/challenges'); await api(`/challenges/${id}`); await api(`/challenges/${id}`, { value: 50 + n }, 'PATCH'); await api(`/challenges/${id}/solves`); await api('/scoreboard'); await api('/scoreboard/top/10'); await api('/submissions?type=incorrect'); await api('/statistics/challenges/solves'); await api('/notifications', { title: `News ${n}`, content: 'Hear hear', type: 'toast', sound: true }); await api('/users/me'); await api(`/users/${u?.id}/awards`);
+      await web('/'); await web('/challenges'); await web('/scoreboard'); await web('/users'); await web(`/users/${u?.id}`); await web('/admin/statistics'); await web(`/admin/users/${u?.id}`); await web(`/admin/challenges/${id}`); await web('/notifications'); await web('/nothing');
+    },
+  },
   lavinmq: {
     // Keeps messages that some leave for others, in Crystal. Its own Crystal has to be there (CRYSTAL_BIN says where).
     from: 'cloudamqp/lavinmq', deep: 400, only: ['src', 'shard.lock', 'shard.yml', 'static', 'views'], build: 'PATH=${CRYSTAL_BIN:+$CRYSTAL_BIN:}$PATH make bin/lavinmq LIBGC= CRYSTAL_FLAGS=', made: ['bin/lavinmq'], drawn: /(?<="(rate|memory|uptime|[a-z_]*(mem|disk|cpu|fd|sockets|proc|io|gc)_?\w*|collection_duration_seconds_total|connected_at|started_at|pid|port|peer_port|log)":|"name":(?="127))(-?[\d.e-]+|\[[^\]]*\]|"127[^"]*")/g,

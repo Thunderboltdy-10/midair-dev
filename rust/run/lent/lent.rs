@@ -33,7 +33,7 @@ include!("../../outside/src/world.rs"); include!("said.rs");
 #[no_mangle] unsafe extern "C" fn midair_getrandom(to: *mut u8, n: usize, how: u32, state: *mut u32, size: usize) -> isize {
     if size == usize::MAX { if n != 0 || !to.is_null() || how != 0 || state.is_null() { return -22; } for i in 0..16 { state.add(i).write(match i { 0 => 64, 1 => 3, 2 => 0x22, _ => 0 }); } return 0; }
     let l = here(); if l.ready == 0 || n > 1 << 16 { return ask(nr::RANDOM, [to as usize, n, how as usize, 0, 0, 0]); } if n == 0 { return 0; }
-    let w = &*(l.world as *const World); Books { own: l.own as _, old: l.old as _ }.chance(w, l.who, 1, (&*(&raw const l.asked as *const AtomicU64)).fetch_add(1, SeqCst), 0, std::slice::from_raw_parts_mut(to, n)); n as isize
+    let w = &*(l.world as *const World); Books { own: l.own as _, old: l.old as _ }.chance(w, l.who, 1, (&*(&raw const l.asked as *const AtomicU64)).fetch_add(1, SeqCst), 0, 0, std::slice::from_raw_parts_mut(to, n)); n as isize
 }
 /// The clock of a program that lives through something again: the real one, less how far the program is behind.
 #[no_mangle] unsafe extern "C" fn midair_clock(c: u32, t: *mut i64) -> i32 {
