@@ -18,7 +18,7 @@ export function midair(o) {
   const join = (m) => new Promise((ok) => { m.admit = ok; coord.join(m.id); }), lose = (m) => { if (m && members.delete(m.id)) coord.leave(m.id); };
   const link = () => { if (!win?.member?.linked || !back?.member) return; const { port1, port2 } = new MessageChannelMain(), w = win.member, b = back.member; if (w.to === b.id) return; w.to = b.id; win.webContents.postMessage('midair-port', ['background', b.id], [port1]); back.postMessage(['window', w.id], [port2]); };
   const background = async () => { const file = fileOf(running, 'background'); if (!file) return; const child = back = utilityProcess.fork(path.join(here, 'background.js'), [], { serviceName: app.getName(), stdio: 'inherit', env: { ...process.env, ...o.env } }); let m;
-    child.once('exit', () => { lose(m); if (back === child) { back = null; if (!app.quitting) { note({ result: 'background lost' }); setTimeout(background, 500); } } });
+    child.once('exit', (code) => { lose(m); if (back === child) { back = null; if (!app.quitting) { note({ result: 'background lost', code }); setTimeout(background, 500); } } });
     const token = control.expect((send) => { m.send = (_, x) => send(x); for (const [, x] of m.sent.splice(0)) send(x); return (x) => { if (x[0] === 'started') { child.member = m; link(); } else hears(m, x); }; });
     m = member('background', () => {}); const version = await join(m); child.postMessage({ me: m.id, version, address: control.address, token, worker: path.join(here, 'control-worker.js'), wasm, code: store.get(fileOf(store.record(version), 'background')).toString('utf8') }); };
   const serve = (request) => {
