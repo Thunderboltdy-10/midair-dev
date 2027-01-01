@@ -1,12 +1,14 @@
 // What runs inside each process of an application, next to its code. It decides nothing. It tells the core what begins and ends, and does what the
 // core asks for. It keeps no list of what happened: only numbers of pieces of work that are still going on.
 import { DEED, ORDER } from './core.js';
-const NAME = Symbol.for('midair');
+const NAME = Symbol.for('midair'), SHOWN = Symbol.for('midair.shown'); // what shows everything once more, if a library can do that
 
 export class Agent {
   #core; #host; #slots = new Map(); #next = null; #loaded = null; #listeners = new Map(); #channels = new Map(); #early = new Map(); #unheard = []; #began = false;
   /** What the variables at the top of the program are called, and how to get to them. */
   g = Object.create(null);
+  /** Files next to the code that are the same in every version. */
+  libraries = new Map();
   /** The piece of work that runs at this moment, or null. */
   j = null;
   /** Functions that were called from outside although the build did not expect it. With one of these, nothing is replaced any more. */
@@ -93,7 +95,7 @@ export class Agent {
     if (deed === 'convert') return did(!!run() && !this.strange.size);
     // From here on there is only one way. It changes which code is found, and nothing else.
     if (deed === 'switch') { let ok = true; try { run()(); this.version = next.target; } catch (e) { ok = false; report(e); } return did(ok); }
-    if (deed === 'retire') { this.#next = this.#loaded = null; return did(true); } if (deed === 'drop' && next?.attempt === attempt) { this.#next = null; this.#host.drop?.(next.target); }
+    if (deed === 'retire') { this.#next = this.#loaded = null; queueMicrotask(() => { for (const f of globalThis[SHOWN] ?? []) try { f(); } catch (e) { report(e); } }); return did(true); } if (deed === 'drop' && next?.attempt === attempt) { this.#next = null; this.#host.drop?.(next.target); }
   }
 }
 const report = (e) => { if (typeof reportError === 'function') reportError(e); else queueMicrotask(() => { throw e; }); };

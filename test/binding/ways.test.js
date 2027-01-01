@@ -163,6 +163,8 @@ export const WAYS = {
   'outside is called for each of a list': ['const state = { n: 0 }; const all = [state]; window.f = window.g; window.keep = (s) => { s.n += AMOUNT; };', 'all.forEach(window.f);'],
   'outside is called when a promise is kept': ['const state = { n: 0 }; window.f = window.g; window.keep = (s) => { s.n += AMOUNT; };', 'Promise.resolve(state).then(window.f);'],
   'outside sorts a list': ['const state = { n: 0 }; const all = [state, { n: 1 }]; window.keep = (s) => { s.n += AMOUNT; };', 'all.sort(window.f);'],
+  'outside keeps what a function gives back': ['const state = { n: 0 }; const change = window.keeper(state);', 'change((n) => n + AMOUNT);'],
+  'outside keeps what a function gives back, and the function comes from elsewhere': ['const state = { n: 0 }; const change = window.keeper(state); const more = (n) => { const r = n + AMOUNT; return r; };', 'change(more);'],
   'how often outside is asked to call us': ['const state = { n: 0 }; window.inc = () => { state.n++; };', 'for (let i = 0; i < AMOUNT; i++) window.inc();'],
   'how often something from outside is called': ['const state = { n: 0 }; window.inc = () => { state.n++; }; window.keep = (f) => { for (let i = 0; i < AMOUNT; i++) f(); };', 'window.go(window.keep);'],
   'eval': ['const state = { n: 0 };', 'eval("state.n += AMOUNT");'],
