@@ -33,12 +33,16 @@ jobs:
       - if: runner.os == 'Windows'
         shell: pwsh
         run: if (-not (Test-Path 'C:\Program Files (x86)\NSIS\makensis.exe')) { choco install nsis -y --no-progress }
+      # A new machine first asks its owner some questions, in front of everything else.
+      - if: matrix.os == 'windows-11-arm'
+        shell: pwsh
+        run: Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -or $_.Name -match 'OOBE|WWAHost|CloudExperience' } | Format-Table Name, Id, MainWindowTitle; Get-Process WWAHost, UserOOBEBroker, CloudExperienceHost* -ErrorAction SilentlyContinue | Stop-Process -Force
       - if: runner.os == 'Linux'
         run: sudo "$(which node)" test/desktop/installed.js "$RUNNER_TEMP/desk" node_modules/electron/dist
       - if: runner.os != 'Linux'
         run: node test/desktop/installed.js "${{ runner.temp }}/desk" node_modules/electron/dist
       - if: always()
-        run: mkdir -p shots && cp "${{ runner.temp }}"/desk/*.png shots/ || true
+        run: mkdir -p shots; if [ "$RUNNER_OS" = Linux ]; then sudo chmod -R a+rX "$RUNNER_TEMP/desk"; fi; cp "${{ runner.temp }}"/desk/*.png shots/ || true
         shell: bash
       - if: always()
         uses: actions/upload-artifact@v4

@@ -7,7 +7,7 @@ export default {
   trust(crt) { fs.copyFileSync(crt, `${home}/server.crt`); sh('su', '-', USER, '-c', 'mkdir -p .pki/nssdb && certutil -d sql:.pki/nssdb -N --empty-password && certutil -d sql:.pki/nssdb -A -t C,, -n server -i server.crt'); },
   own(dir) { sh('chown', '-R', USER, dir); sh('chown', USER, path.dirname(dir), path.dirname(path.dirname(dir))); },
   async desktop() { screen = spawn('Xvfb', [DISPLAY, '-screen', '0', '1000x700x24', '-nolisten', 'tcp', '-ac'], { stdio: 'ignore' }); await until('a screen', () => fs.existsSync(`/tmp/.X11-unix/X${DISPLAY.slice(1)}`)); desk = spawn('openbox', [], { stdio: 'ignore', env }); },
-  async start(out) { spawn('su', ['-', USER, '-c', `DISPLAY=${DISPLAY} ${this.name}`], { stdio: ['ignore', out, out] }); win = await until('a window', () => x('search', '--onlyvisible', '--name', 'Notes').split('\n').at(-1)); },
+  async start(out) { spawn('su', ['-', USER, '-c', `unset XDG_CONFIG_HOME; DISPLAY=${DISPLAY} ${this.name}`], { stdio: ['ignore', out, out] }); win = await until('a window', () => x('search', '--onlyvisible', '--name', 'Notes').split('\n').at(-1)); },
   focus() { const [, px, py] = x('getwindowgeometry', win).match(/Position: (-?\d+),(-?\d+)/); x('mousemove', String(+px + 300), String(+py + 250), 'click', '1'); },
   title: () => x('getwindowname', win), type: (s) => later('type', '--delay', '15', s), key: (k) => later('key', k), close: () => later('key', 'alt+F4'), undo: 'ctrl+z', save: 'ctrl+s',
   processes() { return sh('ps', '-u', USER, '-o', 'pid=,lstart=,args=').split('\n').map((l) => l.trim()).filter((l) => l.includes(`/${this.name}/${this.name}`)).sort(); },

@@ -34,17 +34,24 @@ export function flow(roles) {
   // What the last round writes down, when nothing changes any more.
   const calls = [], stores = [], hands = [], sends = [], reads = [], news = [], args = new Map(), settled = new Map(), rets = new Map(), pts = new Map();
   let role;
+  /** What is in a field of anything that is outside, whoever put it there. */
+  const outside = new Map();
   /** It gets to where nobody can follow it. */
-  const escape = (vals) => { for (const o of vals) { if (o === world || o.out) continue; o.out = true; changed = true; } };
-  const spreadOut = () => { for (const o of everything()) if (o.out) { if (o.kind === 'resolver') add(o.promise.all, [world]); for (const s of o.fields.values()) escape(s); escape(o.all); if (o.kind === 'fn') { for (const p of o.unit.params ?? []) for (const v of p) add(of(held, v), [world]); if (!o.unit.arrow) add(of(self, o.unit), [world]); escape(of(ret, o.unit)); } if (o.cls) for (const m of o.cls.methods.values()) for (const f of m) if (!f.out) { f.out = true; f.blind = true; changed = true; } } };
+  const fresh = [], escape = (vals) => { for (const o of vals) { if (o === world || o.out) continue; o.out = true; changed = true; fresh.push(o); } };
+  const leave = (o) => {
+    for (const [f, s] of o.fields) { escape(s); add(of(outside, f), s); } escape(o.all); if (o.kind === 'resolver') add(o.promise.all, [world]);
+    if (o.kind === 'fn') { for (const p of o.unit.params ?? []) for (const v of p) add(of(held, v), [world]); if (!o.unit.arrow) add(of(self, o.unit), [world]); escape(of(ret, o.unit)); }
+    if (o.cls) for (let c = o.cls; c; c = c.up) for (const m of c.methods.values()) for (const f of m) if (!f.out) { f.out = f.blind = true; changed = true; fresh.push(f); }
+  };
+  const gone = new Set(), spreadOut = () => { for (const o of fresh.splice(0)) gone.add(o); for (const o of gone) leave(o); for (let o; (o = fresh.pop());) if (!gone.has(o)) { gone.add(o); leave(o); } };
   const everything = () => made.values();
   const load = (o, f) => {
-    if (o === world) { const s = new Set([world]); for (const x of everything()) if (x.out && f !== null && x.fields.has(f)) for (const y of x.fields.get(f)) s.add(y); return s; }
-    const s = new Set(o.all); if (f === null) { for (const v of o.fields.values()) for (const x of v) s.add(x); } else for (const x of o.fields.get(f) ?? []) s.add(x);
+    if (o === world) { const s = new Set([world]); if (f !== null) for (const y of outside.get(f) ?? []) s.add(y); return s; }
+    const s = new Set(o.all); if (f === null) { for (const v of o.fields.values()) for (const x of v) s.add(x); } else { for (const x of o.fields.get(f) ?? []) s.add(x); if (o.out) for (const x of outside.get(f) ?? []) s.add(x); }
     for (let c = o.cls; c; c = c.up) { if (f === null) for (const m of c.methods.values()) for (const x of m) s.add(x); else for (const x of c.methods.get(f) ?? []) s.add(x); } return s;
   };
   const save = (objs, f, vals, expr, unit, how = '=') => {
-    for (const o of objs) { if (o === world) { escape(vals); if (f !== null) for (const x of everything()) if (x.out && x.fields.has(f)) add(x.field(f), vals); } else { add(f === null ? o.all : o.field(f), vals); if (o.out) escape(vals); } }
+    for (const o of objs) { if (o === world) { escape(vals); if (f !== null) add(of(outside, f), vals); } else { add(f === null ? o.all : o.field(f), vals); if (o.out) escape(vals); } }
     if (last) stores.push({ objs, f, vals, expr, unit, how });
   };
   const bind = (p, vals, unit, expr) => { // what a pattern takes out of a value

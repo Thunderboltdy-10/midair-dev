@@ -7,6 +7,7 @@ interface Waiting { done(m: Saved): void; failed(e: Error): void }
 const waiting = new Map<number, Waiting>();
 const note = { edits: 0, saves: 0 };
 let last = 0;
+let up = false;
 
 function describe(saves: number): string { return saves === 1 ? 'Saved once' : `Saved ${saves} times`; }
 
@@ -14,7 +15,7 @@ function send(title: string, text: string): Promise<Saved> {
   const id = ++last;
   return new Promise((done, failed) => { waiting.set(id, { done, failed }); background.postMessage({ kind: 'save', id, title, text }); });
 }
-function show(message: string): void { status.textContent = message; document.title = `${title.value} · ${message}`; }
+function show(message: string): void { status.textContent = message; document.title = `${title.value} · ${up ? '' : 'not connected, '}${message}`; }
 async function save(): Promise<void> {
   show('Saving');
   try {
@@ -24,7 +25,7 @@ async function save(): Promise<void> {
   } catch (e) { show(`Not saved: ${(e as Error).message}`); }
 }
 background.addEventListener('message', ({ data }) => {
-  if (data.kind === 'link') { link.textContent = data.up ? 'Connected' : 'Not connected'; return; }
+  if (data.kind === 'link') { up = data.up; link.textContent = data.up ? 'Connected' : 'Not connected'; return; }
   const w = waiting.get(data.id);
   waiting.delete(data.id);
   if (!w) return;
@@ -32,4 +33,4 @@ background.addEventListener('message', ({ data }) => {
 });
 text.addEventListener('input', () => { note.edits++; });
 find('save').addEventListener('click', save);
-window.addEventListener('keydown', (e) => { if (e.ctrlKey && e.key === 's') { e.preventDefault(); save(); } });
+window.addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); save(); } });

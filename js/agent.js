@@ -4,7 +4,7 @@ import { DEED, ORDER } from './core.js';
 const NAME = Symbol.for('midair');
 
 export class Agent {
-  #core; #host; #slots = new Map(); #next = null; #loaded = null; #listeners = new Map(); #channels = new Map(); #early = new Map();
+  #core; #host; #slots = new Map(); #next = null; #loaded = null; #listeners = new Map(); #channels = new Map(); #early = new Map(); #unheard = []; #began = false;
   /** What the variables at the top of the program are called, and how to get to them. */
   g = Object.create(null);
   /** The piece of work that runs at this moment, or null. */
@@ -29,10 +29,16 @@ export class Agent {
   /** That process is not there any more. What is sent to it waits for the next one. */
   parted(role) { this.#channels.delete(role); }
   arrive(role, m) {
-    if (m[0] === 1) { this.#at([5, m[1], m[2]]); return; } let say; while ((say = this.#at([1, m[1]])).wait) this.order(this.#host.hold());
+    if (m[0] === 1) { this.#at([5, m[1], m[2]]); return; }
+    // While the program still starts, it may not listen yet. What arrives then waits for it.
+    if (this.#unheard.length || !this.#began && !this.#listeners.get(role)?.size) { this.#unheard.push([role, m]); return; } this.#hear(role, m);
+  }
+  #catchUp(all) { while (this.#unheard.length && (all || this.#began || this.#listeners.get(this.#unheard[0][0])?.size)) this.#hear(...this.#unheard.shift()); }
+  #hear(role, m) {
+    let say; while ((say = this.#at([1, m[1]])).wait) this.order(this.#host.hold());
     const was = this.j; this.j = say.job; try { for (const f of [...this.#listeners.get(role) ?? []]) { try { f({ data: m[2] }); } catch (e) { report(e); } } } finally { this.j = was; this.#at([3, say.job]); }
   }
-  gone(who) { this.#at([8, who]); }
+  gone(who) { this.#catchUp(true); this.#at([8, who]); }
   stand() { return this.#core.stand()[0]; }
 
   // ---- For the code ---------------------------------------------------------------------------------------------------------------------
@@ -41,7 +47,7 @@ export class Agent {
   add(name, value) { Object.defineProperty(this.g, name, { value, writable: true, enumerable: true, configurable: true }); }
   /** What turns the running version into this one is ready, and is not to be done yet. Code is only loaded once, also if it takes several attempts until it is needed. */
   ready(target, run) { this.#loaded = { target, run }; }
-  start() { this.j = this.#begin('start'); } started() { const j = this.j; this.j = null; this.#at([3, j]); }
+  start() { this.j = this.#begin('start'); } started() { const j = this.j; this.j = null; this.#at([3, j]); this.#began = true; queueMicrotask(() => this.#catchUp()); }
 
   #begin(name) { let say; while ((say = this.#at([0, name])).wait) this.order(this.#host.hold()); return say.job; }
   /** Something outside calls. Inside of a piece of work that runs already, it belongs to that. */
@@ -65,7 +71,7 @@ export class Agent {
     return { postMessage: (v) => {
       const own = this.begin({ name: 'message' }), c = this.#channels.get(role);
       try { if (c) c.post([0, this.#at([4, this.j, c.to]).ticket, v]); else { this.#at([2, this.j]); let e = this.#early.get(role); if (!e) this.#early.set(role, e = []); e.push({ j: this.j, v: structuredClone(v) }); } } finally { this.done(own); }
-    }, addEventListener: (_, f) => { l.add(f); }, removeEventListener: (_, f) => { l.delete(f); } };
+    }, addEventListener: (_, f) => { l.add(f); queueMicrotask(() => this.#catchUp()); }, removeEventListener: (_, f) => { l.delete(f); } };
   }
 
   // ---- What the core answers ------------------------------------------------------------------------------------------------------------
