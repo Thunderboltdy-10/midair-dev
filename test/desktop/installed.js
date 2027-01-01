@@ -28,7 +28,7 @@ async function main() {
     let typed = 'one two three', saves = 1; await on.type(typed); await on.key(on.save); await saved(1); assert.deepEqual(last(), { n: 1, title: 'Untitled', length: 13 }); await title('Saved once'); step('works in its sandbox, with no release server at all');
 
     // A release that is right, but would make a number that is kept mean something else.
-    server.listen(PORT); const unsafe = await make([COUNT]); assert.equal(unsafe.report[0].reasons[0].why, 4); await until('the refusal', () => log().some((l) => l.result === 'for the next start')); await on.type(' x'); typed += ' x'; await on.key(on.save); saves++; await saved(saves); assert.equal(last().n, 2); await title('Saved 2 times'); step('a release that cannot follow changes nothing');
+    server.listen(PORT, 'localhost'); const unsafe = await make([COUNT]); assert.equal(unsafe.report[0].reasons[0].why, 4); await until('the refusal', () => log().some((l) => l.result === 'for the next start')); await on.type(' x'); typed += ' x'; await on.key(on.save); saves++; await saved(saves); assert.equal(last().n, 2); await title('Saved 2 times'); step('a release that cannot follow changes nothing');
 
     // Somebody types all the time and saves now and then. One save takes very long, and the release comes in the middle of it.
     const note = path.join(notes, 'note.txt'); let pipe = null; if (posix) { fs.rmSync(note); sh('mkfifo', '-m', '666', note); }

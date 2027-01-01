@@ -156,8 +156,10 @@ export function describe(files, { app, build }) {
   const handAt = new Map(); for (const h of F.hands) { const c = h.call.callee, f = c.type === 'MemberExpression' ? key(c) : c.name; if (h.at || ONCE.has(f) && F.pts.get(c)?.has(W) && h.call.arguments.length <= (/^set/.test(f) ? 2 : 1)) continue; for (const o of F.pts.get(h.expr) ?? []) if (o.kind === 'fn') count(handAt, h.call, o.unit); }
   /** What a method of the system changes that the program looks at later. */
   const puts = (role, m) => m === null ? [] : [...Object.keys(KEPT).filter((k) => KEPT[k][0].test(m) && asked.has(`${role}:${k}`)), ...TELLS.test(m) ? ['message'] : [], ...BYTES.test(m) && m[0] === 's' && asked.has(`${role}:.*`) ? ['.*'] : []].map((k) => `${role}:${k}`);
+  /** Has the program given away a function, or something that may be one, under this name? */
+  const givenAway = (f) => [...F.outside.get(f) ?? []].some((o) => o === W || o.kind === 'fn');
   /** A call of something that came from outside. It may lead to any function of the program that was ever given away. */
-  const unknown = (n) => { if (n.type !== 'CallExpression' && n.type !== 'NewExpression' || !n.arguments.length || !F.pts.get(n.callee)?.has(W)) return false; const c = n.callee; return c.type === 'Identifier' ? !!c.ref && c.ref.kind !== 'import' : c.type === 'MemberExpression' ? key(c) === null : c.type !== 'ImportExpression' && c.type !== 'Super'; };
+  const unknown = (n) => { if (n.type !== 'CallExpression' && n.type !== 'NewExpression' || !F.pts.get(n.callee)?.has(W)) return false; const c = n.callee; return c.type === 'Identifier' ? !!c.ref && c.ref.kind !== 'import' : c.type === 'MemberExpression' ? key(c) === null || givenAway(key(c)) : c.type !== 'ImportExpression' && c.type !== 'Super'; };
   const own = new Map(); // owner -> cells it fills
   const fill = (owner, c) => { let s = own.get(owner); if (!s) own.set(owner, s = new Set()); s.add(c); };
   const findOwner = (s) => { if (!s.unit.top) return s.unit; const e = s.expr.start !== undefined ? s.expr : s.expr.of ?? s.expr.a; return statement(e); };
