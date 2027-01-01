@@ -214,8 +214,8 @@ def step (p : Program) (looks : Array Bool) (own self : Option Key) (f i : Nat) 
   | .ask d t args => leave looks f i d t (args.map (·.1))
   | .ret a => add ((← get).retAt + f) (← look (← reg f a))
   | .fail a => escape (← look (← reg f a))
-  | .work d _ args => for a in args do add (← reg f d) (← look (← reg f a))
-  | .const .. | .branch .. | .jump .. | .wait => pure ()
+  | .mix d _ args => for a in args do add (← reg f d) (← look (← reg f a))
+  | .const .. | .work .. | .branch .. | .jump .. | .wait => pure ()
 where
   store (l : List Nat) (k : Key) (v : List Nat) : M Unit := do
     for x in l do

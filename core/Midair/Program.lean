@@ -20,6 +20,8 @@ inductive Ins where
   | move (d a : Nat)
   /-- Works something out from values alone, and from what is in the objects among them. It changes nothing and cannot notice anything else. -/
   | work (d t : Nat) (args : List Nat)
+  /-- The same, but what comes out can be one of the objects that went in, or have in it what they have, like two lists one after the other. -/
+  | mix (d t : Nat) (args : List Nat)
   /-- Makes an object. `t` says what the developer calls it. -/
   | make (d t : Nat)
   /-- Makes a function that holds on to some values. -/
@@ -105,20 +107,20 @@ def Ins.read? : Val → Option Ins
     | 0, [d, t] => some (.const d t) | 1, [d, a] => some (.move d a) | 2, d :: t :: l => some (.work d t l) | 3, [d, t] => some (.make d t)
     | 4, d :: f :: l => some (.func d f l) | 5, [d, i] => some (.held d i) | 6, [d, o, t] => some (.get d o t) | 7, [o, t, a] => some (.put o t a)
     | 8, [d, o, i] => some (.take d o i) | 9, [o, i, a] => some (.fill o i a) | 10, [d, g] => some (.read d g) | 11, [g, a] => some (.write g a)
-    | 16, [c, l] => some (.branch c l) | 17, [l] => some (.jump l) | 18, [a] => some (.ret a) | 19, [a] => some (.fail a) | 20, [] => some .wait
+    | 16, [c, l] => some (.branch c l) | 17, [l] => some (.jump l) | 18, [a] => some (.ret a) | 19, [a] => some (.fail a) | 20, [] => some .wait | 21, d :: t :: l => some (.mix d t l)
     | _, _ => none
   | _ => none
 
 /-- The registers that a step looks at. -/
 def Ins.looks : Ins → List Nat
-  | .move _ a => [a] | .work _ _ l => l | .func _ _ l => l | .get _ o _ => [o] | .put o _ a => [o, a] | .take _ o i => [o, i] | .fill o i a => [o, i, a]
+  | .move _ a => [a] | .work _ _ l | .mix _ _ l => l | .func _ _ l => l | .get _ o _ => [o] | .put o _ a => [o, a] | .take _ o i => [o, i] | .fill o i a => [o, i, a]
   | .write _ a => [a] | .call _ _ l => l.map (·.1) | .send _ o _ l => o :: l.map (·.1) | .apply _ a l => a :: l.map (·.1) | .ask _ _ l => l.map (·.1) | .branch c _ => [c] | .ret a => [a] | .fail a => [a] | _ => []
 /-- The register that a step fills. -/
 def Ins.gives : Ins → Option Nat
-  | .const d _ | .move d _ | .work d _ _ | .make d _ | .func d _ _ | .held d _ | .get d _ _ | .take d _ _ | .read d _ | .call d _ _ | .send d _ _ _ | .apply d _ _ | .ask d _ _ => some d
+  | .const d _ | .move d _ | .work d _ _ | .mix d _ _ | .make d _ | .func d _ _ | .held d _ | .get d _ _ | .take d _ _ | .read d _ | .call d _ _ | .send d _ _ _ | .apply d _ _ | .ask d _ _ => some d
   | _ => none
 def Ins.fits (fns vars texts size : Nat) : Ins → Bool
-  | .const _ t | .work _ t _ | .make _ t | .get _ _ t | .put _ t _ | .send _ _ t _ | .ask _ t _ => t < texts
+  | .const _ t | .work _ t _ | .mix _ t _ | .make _ t | .get _ _ t | .put _ t _ | .send _ _ t _ | .ask _ t _ => t < texts
   | .func _ f _ | .call _ f _ => f < fns
   | .read _ g | .write g _ => g < vars
   | .branch _ l | .jump l => l < size

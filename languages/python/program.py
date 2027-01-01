@@ -95,7 +95,7 @@ class Function:
     def lost(self): r = self.reg(); self.do("put", r, "?", r); return r
 
     def work(self, text, *args):
-        r = self.give("work", text, *args)
+        r = self.give("mix" if text in ("+", "*", "|", "&", "-", "min", "max", "sum") else "work", text, *args)
         for m in SAYS.get(text, []):
             if m in self.p.methods and args:
                 at = self.do("branch", r, 0); self.do("send", r, args[-1] if m == "__contains__" else args[0], m, *(args[:1] if m == "__contains__" else args[1:] if m not in ("__hash__", "__format__") else [])); self.here(at)

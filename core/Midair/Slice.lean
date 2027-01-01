@@ -57,15 +57,15 @@ def Look.eff (l : Look) (f i : Nat) : Eff := (((l.effs[f]?).getD #[])[i]?).getD 
 def union (l : List (List Nat)) : List Nat := l.foldl both_ []
 def sorted (l : List Nat) : List Nat := dedup (l.mergeSort (· ≤ ·))
 
-/-- Everything that can be found from these objects: where it is, the objects, and the functions. -/
-def contents (p : Program) (s : Flow) (all : Bool) : Nat → List Nat → Array Bool → List Nat → List Nat → List Nat × List Nat
+/-- Everything that can be found from these objects: where it is, and the objects. Without `up`, not what is behind them. -/
+def contents (p : Program) (s : Flow) (all : Bool) (up : Bool := true) : Nat → List Nat → Array Bool → List Nat → List Nat → List Nat × List Nat
   | 0, _, _, places, objs => (places, objs)
   | _ + 1, [], _, places, objs => (places, objs)
   | n + 1, o :: l, seen, places, objs =>
-    if o == 0 || (seen[o]?).getD true then contents p s all n l seen places objs else
-    let fs := ((s.fields[o]?).getD []).filter fun (k, _) => all || !closed p k
+    if o == 0 || (seen[o]?).getD true then contents p s all up n l seen places objs else
+    let fs := ((s.fields[o]?).getD []).filter fun (k, _) => (all || !closed p k) && (up || k != upKey)
     let next := fs.foldl (fun l (_, at_) => s.at' at_ ++ l) l
-    contents p s all n next (seen.set! o true) (fs.map (·.2) ++ places) (o :: objs)
+    contents p s all up n next (seen.set! o true) (fs.map (·.2) ++ places) (o :: objs)
 
 def fuel (s : Flow) : Nat := s.has.foldl (fun n l => n + l.length + 1) 16
 
@@ -105,7 +105,7 @@ def effect (p : Program) (s : Flow) (known : Array (Option Ask)) (topics : List 
   let outside := fun (e : Eff) (t : Nat) (l : List Nat) =>
     if !out then e else
     let k := (known[t]?).getD none
-    let (ps, os) := contents p s false (fuel s) (union (l.map fun a => s.at' (r a))) (Array.replicate s.objs.size false) [] []
+    let (ps, os) := contents p s false true (fuel s) (union (l.map fun a => s.at' (r a))) (Array.replicate s.objs.size false) [] []
     let runs := (os.filterMap fun o => ((s.objs[o]?).bind (·.is))).filter fun g => !(p.fn g).quiet
     { e with out := true, strange := k.isNone, gos := sorted (e.gos ++ runs), risky := !(k.map (·.calm)).getD false,
              needs := e.needs ++ l.map r ++ ps ++ (match k with | some k => if k.reads.any (fun t => (p.text t) == "*".toUTF8.toList) then every else k.reads.map topic | none => every),
@@ -120,7 +120,7 @@ def effect (p : Program) (s : Flow) (known : Array (Option Ask)) (topics : List 
   | .held _ j => { base with needs := ((s.sites[f]?).getD []).filterMap fun o => s.fieldAt[o * width p + Flow.holdKey p j]? }
   | .get _ o t => { base with needs := base.needs ++ places p s (s.at' (r o)) (Flow.key p t) }
   | .take _ o _ => { base with needs := base.needs ++ places p s (s.at' (r o)) anyKey }
-  | .work _ _ l => { base with needs := base.needs ++ (contents p s true (fuel s) (union (l.map fun a => s.at' (r a))) (Array.replicate s.objs.size false) [] []).1 }
+  | .work _ _ l | .mix _ _ l => { base with needs := base.needs ++ (contents p s true false (fuel s) (union (l.map fun a => s.at' (r a))) (Array.replicate s.objs.size false) [] []).1 }
   | .put o t _ => { base with gives := targets p s (s.at' (r o)) (Flow.key p t), lost := (s.at' (r o)).isEmpty }
   | .fill o _ _ => { base with gives := targets p s (s.at' (r o)) anyKey, lost := (s.at' (r o)).isEmpty }
   | .read _ g => { base with needs := [s.varAt + g] }
@@ -323,7 +323,7 @@ def Look.write (l : Look) (names : Named) (s : State) (f i : Nat) (n : Names) : 
   match ((l.p.fn f).code[i]?).getD .wait with
   | .const d x => let (y, n) := into d n; (y ++ str "'" ++ t x, n)
   | .move d a => let (x, n) := reg true a n; let (y, n) := into d n; (y ++ x, n)
-  | .work d x args => let (z, n) := regs (args.map (true, ·)) n; let (y, n) := into d n; (y ++ t x ++ z, n)
+  | .work d x args | .mix d x args => let (z, n) := regs (args.map (true, ·)) n; let (y, n) := into d n; (y ++ t x ++ z, n)
   | .make d _ => let (y, n) := into d n; (y ++ str "new " ++ site 0, n)
   | .func d _ holds => let (z, n) := regs (holds.map fun a => ((e.binds.any fun (x, y) => y == base + a && s.has x), a)) n; let (y, n) := into d n; (y ++ str "fn " ++ site 0 ++ z, n)
   | .held d j => let (y, n) := into d n; (y ++ str "held " ++ digits j, n)
@@ -367,7 +367,7 @@ def Look.print (l : Look) (names : Named) (s : State) (f : Nat) : Name := Id.run
     let (t, m) := l.write names s f i n
     n := m
     let mut to := []
-    for j in l.next f i do
+    for j in (if (l.next f i).all fun j => first j == first ((l.next f i).headD 0) then (l.next f i).take 1 else l.next f i) do
       let k := first j
       match (num[k]?).getD none with
       | some x => to := x :: to

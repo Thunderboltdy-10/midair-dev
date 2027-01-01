@@ -43,7 +43,6 @@ structure Cell where
   name : Name
   role : Nat
   form : Name
-  hidden : Bool
 deriving Inhabited
 
 structure Out where
@@ -65,10 +64,10 @@ def cells (l : Look) (sites : Array Name) : Array Cell := Id.run do
   let mut out : Array Cell := #[]
   for g in [0:p.vars.size] do
     let (n, r, f) := (p.vars[g]?).getD default
-    out := out.push { place := s.varAt + g, name := role r (p.text n), role := r, form := p.text f, hidden := false }
+    out := out.push { place := s.varAt + g, name := role r (p.text n), role := r, form := p.text f }
   -- What can be found from a variable, or from a function that somebody outside holds on to.
   let held := (List.range s.objs.size).filter fun o => match ((s.objs[o]?).bind (·.is)) with | some g => (s.open_[g]?).getD false | none => false
-  let (_, kept) := contents p s true (fuel s) (held ++ union ((List.range p.vars.size).map fun g => s.at' (s.varAt + g))) (Array.replicate s.objs.size false) [] []
+  let (_, kept) := contents p s true true (fuel s) (held ++ union ((List.range p.vars.size).map fun g => s.at' (s.varAt + g))) (Array.replicate s.objs.size false) [] []
   let keeps := kept.foldl (fun a o => a.set! o true) (Array.replicate s.objs.size false)
   let mut looked := Array.replicate s.has.size false
   for f in [0:p.fns.size] do
@@ -83,7 +82,7 @@ def cells (l : Look) (sites : Array Name) : Array Cell := Id.run do
     for (k, at_) in (s.fields[o]?).getD [] do
       if !keep && !(looked[at_]?).getD false then continue
       let r := (p.fn ((s.objs[o]?).getD default).fn).role
-      out := out.push { place := at_, name := role r ((sites[o]?).getD [] ++ [46] ++ keyName p s o k), role := r, form := [], hidden := known && !closed p k && ((s.objs[o]?).bind (·.is)).isNone }
+      out := out.push { place := at_, name := role r ((sites[o]?).getD [] ++ [46] ++ keyName p s o k), role := r, form := [] }
   -- What lies outside is kept as well, if the program looks at it again.
   let mut again : List Nat := []
   for f in [0:p.fns.size] do
@@ -91,7 +90,7 @@ def cells (l : Look) (sites : Array Name) : Array Cell := Id.run do
       let e := l.eff f i
       if e.out then again := e.needs.filter (fun n => s.has.size ≤ n && n < s.has.size + p.texts.size + 1) ++ again
   for t in sorted again do
-    out := out.push { place := t, name := role 0 (str "outside " ++ (if t == l.any then str "anything" else p.text (t - s.has.size))), role := 0, form := [], hidden := false }
+    out := out.push { place := t, name := role 0 (str "outside " ++ (if t == l.any then str "anything" else p.text (t - s.has.size))), role := 0, form := [] }
   return out
 
 def whole (l : Look) (names : Named) (f : Nat) : Name :=
@@ -134,7 +133,7 @@ def describe (given : Program) (show_ : Bool) : Option Answer := do
                             marks := (if open_ && !fn.start then 1 else 0) + (if fn.endless then 8 else 0) + (if (reached[f]?).getD true && effs.any (·.lost) then 6 else 0),
                             uses := sorted (effs.flatMap (·.gos) ++ made ++ (sorted touched).flatMap fun t => (whereCell[t]?).getD []),
                             holds := sorted (holds.flatMap fun t => (whereCell[t]?).getD []) }
-    for c in cs do parts := parts.push { name := c.name, role := c.role, kind := .cell, digest := Hash.short c.form, marks := if c.hidden then 4 else 0 }
+    for c in cs do parts := parts.push { name := c.name, role := c.role, kind := .cell, digest := Hash.short c.form, marks := 0 }
     -- What each beginning does to each cell.
     let mut begun : Array (List (Nat × Result)) := Array.replicate cs.size []
     for x in [0:n] do

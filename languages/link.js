@@ -5,7 +5,7 @@
 // both something that things are put into and taken out of.
 import { createHash } from 'node:crypto';
 
-const OPS = { const: 'rt', move: 'rr', work: 'rt*', make: 'rt', func: 'rf*', held: 'rn', get: 'rrt', put: 'rtr', take: 'rrr', fill: 'rrr', read: 'rv', write: 'vr', call: 'rf+', send: 'rrt+', apply: 'rr+', ask: 'rt+', branch: 'rl', jump: 'l', ret: 'r', fail: 'r', wait: '' }, NUM = Object.fromEntries(Object.keys(OPS).map((k, i) => [k, i]));
+const OPS = { const: 'rt', move: 'rr', work: 'rt*', make: 'rt', func: 'rf*', held: 'rn', get: 'rrt', put: 'rtr', take: 'rrr', fill: 'rrr', read: 'rv', write: 'vr', call: 'rf+', send: 'rrt+', apply: 'rr+', ask: 'rt+', branch: 'rl', jump: 'l', ret: 'r', fail: 'r', wait: '', mix: 'rt*' }, NUM = Object.fromEntries(Object.keys(OPS).map((k, i) => [k, i]));
 
 /** What something in a library does to what it is called on (`0`) and with. Steps of a function with that many parameters. */
 export const kinds = {
@@ -17,6 +17,8 @@ export const kinds = {
   look: (n, t) => [['work', n, t, ...range(n).slice(1)], ['take', n + 1, 0, n], ['ret', n + 1]],
   /** Something is put into it or taken out, and perhaps given back. */
   change: (n, t) => [['work', n, t, ...range(n).slice(1)], ['take', n + 1, 0, n], ...(n > 1 ? range(n).slice(1) : [n]).map((i) => ['fill', 0, n, i]), ['ret', n + 1]],
+  /** Something is put into it, at a place that has nothing to do with what it is. */
+  add: (n, t) => [['work', n, t, ...range(n).slice(1, -1)], ['fill', 0, n, n - 1], ['ret', n]],
   /** The same, and gives back the thing itself, to go on with. */
   chain: (n, t) => [...kinds.change(n, t).slice(0, -1), ['ret', 0]],
   /** Everything in others is put into it. */
