@@ -71,7 +71,7 @@ def propose (a b : Map) : Plan := Id.run do
   if c.newCells b then
     for j in [0:m] do
       if let some q := b.at? j then
-        if q.unknown || q.hidden then fill := j :: fill
+        if q.unknown || q.hidden && q.kind != .contract then fill := j :: fill
         if q.kind == .cell && (c.came j).isNone then fill := q.writes.map (·.1) ++ fill
   return { c with fresh := spread m edges (fun x => (ub[x]?).getD []) fill }
 

@@ -7,3 +7,4 @@ import Midair
 #print axioms Midair.unaffected'
 #print axioms Midair.kept
 #print axioms Midair.missed_nothing
+#print axioms Midair.still_there
