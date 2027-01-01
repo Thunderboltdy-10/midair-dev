@@ -19,16 +19,18 @@ pub unsafe fn itself() { let mut b = [0u8; 4100]; let n = libc::proc_pidpath(lib
 fn system(by: u64) -> bool { for (a, b) in &OWN { let a = a.load(Relaxed); if a == 0 { return false; } if by >= a && by < b.load(Relaxed) { return true; } } false }
 fn ticks(n: i64) -> i64 { (n as i128 * BASE.1.load(Relaxed) as i128 / BASE.0.load(Relaxed) as i128) as i64 }
 fn unticks(n: i64) -> i64 { (n as i128 * BASE.0.load(Relaxed) as i128 / BASE.1.load(Relaxed) as i128) as i64 }
+/// What one of the system's counters says to whoever asks: never less than before, also while the clock of a life goes back to what it was told at its start.
+fn on(which: usize, real: u64, by: u64) -> u64 { if system(by) || world().is_none() { return real; } never_back(which, real as i64 - ticks(lag(by)), real as i64) as u64 }
 fn lag(by: u64) -> i64 { if system(by) { 0 } else { world().map_or(0, |w| w.lag.load(Acquire)) } }
 extern "C" { fn uuid_generate_random(o: *mut u8); fn mach_continuous_time() -> u64; fn mach_approximate_time() -> u64; fn mach_continuous_approximate_time() -> u64; fn clock_gettime_nsec_np(c: clockid_t) -> u64; fn mach_wait_until(t: u64) -> c_int; pub fn mkostemps(t: *mut c_char, k: c_int, f: c_int) -> c_int; pub fn mkostemp(t: *mut c_char, f: c_int) -> c_int; }
 /// Hands on who asks.
 macro_rules! by { ($($n:ident $arm:literal $intel:literal $f:ident;)*) => { $(#[unsafe(naked)] unsafe extern "C" fn $n() { #[cfg(target_arch = "aarch64")] std::arch::naked_asm!(concat!("mov ", $arm, ", x30"), "b {f}", f = sym $f); #[cfg(target_arch = "x86_64")] std::arch::naked_asm!(concat!("mov ", $intel, ", [rsp]"), "jmp {f}", f = sym $f); })* } }
 by! { absolute_ "x0" "rdi" absolute; continuous_ "x0" "rdi" continuous; approximate_ "x0" "rdi" approximate; continuous_approximate_ "x0" "rdi" continuous_approximate; nsec_ "x1" "rsi" nsec; gettime_ "x2" "rdx" gettime; timeofday_ "x2" "rdx" timeofday; }
-#[allow(deprecated)] unsafe extern "C" fn absolute(by: u64) -> u64 { mach_absolute_time() - ticks(lag(by)) as u64 }
-unsafe extern "C" fn continuous(by: u64) -> u64 { mach_continuous_time() - ticks(lag(by)) as u64 }
-unsafe extern "C" fn approximate(by: u64) -> u64 { mach_approximate_time() - ticks(lag(by)) as u64 }
-unsafe extern "C" fn continuous_approximate(by: u64) -> u64 { mach_continuous_approximate_time() - ticks(lag(by)) as u64 }
-unsafe extern "C" fn nsec(c: clockid_t, by: u64) -> u64 { let n = clock_gettime_nsec_np(c); if n == 0 || !counts(c) || system(by) { return n; } let Some(w) = world() else { return n }; let n = n as i64 - w.lag.load(Acquire); (if is_day(c) { day(w, n) } else { n }) as u64 }
+#[allow(deprecated)] unsafe extern "C" fn absolute(by: u64) -> u64 { on(16, mach_absolute_time(), by) }
+unsafe extern "C" fn continuous(by: u64) -> u64 { on(17, mach_continuous_time(), by) }
+unsafe extern "C" fn approximate(by: u64) -> u64 { on(18, mach_approximate_time(), by) }
+unsafe extern "C" fn continuous_approximate(by: u64) -> u64 { on(19, mach_continuous_approximate_time(), by) }
+unsafe extern "C" fn nsec(c: clockid_t, by: u64) -> u64 { let n = clock_gettime_nsec_np(c); if n == 0 || !counts(c) || system(by) { return n; } let Some(w) = world() else { return n }; let n = n as i64 - w.lag.load(Acquire); (if is_day(c) { day(w, n) } else { never_back(c as usize, n, n + w.lag.load(Acquire)) }) as u64 }
 unsafe extern "C" fn gettime(c: clockid_t, t: *mut timespec, by: u64) -> c_int { if system(by) { libc::clock_gettime(c, t) } else { super::clock_gettime(c, t) } }
 unsafe extern "C" fn timeofday(t: *mut timeval, z: *mut c_void, by: u64) -> c_int { if system(by) { libc::gettimeofday(t, z) } else { super::gettimeofday(t, z) } }
 

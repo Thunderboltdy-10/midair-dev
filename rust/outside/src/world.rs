@@ -67,12 +67,12 @@ pub const PAGES: usize = 1 << 20;
 #[repr(C)] pub struct Book { pub count: AtomicU64, /** Where to look first in the book of the life before, and what was already taken out of it. */ pub from: AtomicU64, pub used: [AtomicU64; PAGES / 64], pub list: [std::cell::UnsafeCell<Entry>; PAGES] }
 #[derive(Clone, Copy)] pub struct Books { pub own: *const Book, pub old: *const Book } unsafe impl Send for Books {} unsafe impl Sync for Books {}
 pub const CLOCK: u32 = u32::MAX; pub const STEADY: u32 = u32::MAX - 1;
-/// What the time that only ever goes on was last, for any thread of this process: whoever asks next never gets less.
-#[allow(dead_code)] static STEADY_AT: AtomicI64 = AtomicI64::new(0);
+/// What the time that only ever goes on was last, for any thread of this process: whoever asks next never gets less. Systems have more than one such clock.
+#[allow(dead_code)] struct Steady { at: AtomicI64, real: AtomicI64 } #[allow(dead_code)] static STEADIES: [Steady; 24] = [const { Steady { at: AtomicI64::new(0), real: AtomicI64::new(0) } }; 24];
 /// Nor does it ever stand still, since programs find out how fast they are by doing twice as much until some time has passed: a few milliseconds without any
 /// would become many seconds. Whoever was told something later goes on from there, at half the speed, until the clock has caught up. `real`: the real time.
-#[allow(dead_code)] fn never_back(n: i64, real: i64) -> i64 { static SAID: AtomicI64 = AtomicI64::new(0); let last = STEADY_AT.load(SeqCst); if n >= last { SAID.store(real, SeqCst); return n.max(STEADY_AT.fetch_max(n, SeqCst)); }
-    let on = last + (real - SAID.swap(real, SeqCst)).max(0) / 2; on.max(STEADY_AT.fetch_max(on, SeqCst)) }
+#[allow(dead_code)] fn never_back(which: usize, n: i64, real: i64) -> i64 { let s = &STEADIES[which.min(23)]; let last = s.at.load(SeqCst); if n >= last { s.real.store(real, SeqCst); return n.max(s.at.fetch_max(n, SeqCst)); }
+    let on = last + (real - s.real.swap(real, SeqCst)).max(0) / 2; on.max(s.at.fetch_max(on, SeqCst)) }
 /// Whoever asks for the time all the time does not make anything of every answer: the first ones count, and then fewer and fewer.
 #[allow(dead_code)] pub fn counts_much(k: u64) -> bool { k < 32 || k & ((1 << (59 - k.leading_zeros())) - 1) == 0 }
 impl Books {
