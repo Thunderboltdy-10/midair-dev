@@ -60,7 +60,7 @@ inductive Result where
 deriving Repr, DecidableEq, Inhabited
 
 inductive Command where
-  | order (to : Nat) (attempt : Nat) (waits : List Name) (peers lost : List Nat) (o : Order)
+  | order (to : Nat) (attempt : Nat) (target : Name) (waits : List Name) (peers lost : List Nat) (o : Order)
   /-- Write the decision so that it stays written. -/
   | store (attempt : Nat) (version : Name)
   /-- Read what is written. -/
@@ -80,9 +80,12 @@ inductive Happening where
   | late (attempt : Nat) (p : Phase)
   | stored (attempt : Nat) (ok : Option Bool)
   | found (attempt : Nat) (version : Name)
+  /-- Try once more with those who could not follow. -/
+  | again
 deriving Repr, DecidableEq, Inhabited
 
-def Coord.tell (c : Coord) (o : Order) : List Command := c.members.map fun m => .order m c.attempt c.waits c.members c.lost o
+def Coord.say (c : Coord) (o : Order) (m : Nat) : Command := .order m c.attempt c.target c.waits c.members c.lost o
+def Coord.tell (c : Coord) (o : Order) : List Command := c.members.map (c.say o)
 
 /-- Lets in whoever came in the meantime. -/
 def Coord.rest (c : Coord) : Coord × List Command :=
@@ -148,6 +151,7 @@ def Coord.step (c : Coord) : Happening → Coord × List Command
     if a = c.attempt ∧ c.phase = .unsure then
       if v = c.target then c.decided else if v = c.version then c.abort 7 none else (c, [])
     else (c, [])
+  | .again => if c.phase = .switching then (c, c.waiting.map (c.say .switch)) else (c, [])
 
 /-- What happens, and every step that follows from it at once. -/
 def Coord.on (c : Coord) (h : Happening) : Coord × List Command :=

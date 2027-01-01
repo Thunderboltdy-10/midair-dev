@@ -1,0 +1,35 @@
+name: core
+on:
+  push: { paths: ["core/**", "js/**", "test/core/**", ".github/workflows/core.yml"] }
+  pull_request: { paths: ["core/**", "js/**", "test/core/**", ".github/workflows/core.yml"] }
+  workflow_dispatch:
+concurrency: { group: "${{ github.workflow }}-${{ github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+jobs:
+  # Every theorem is checked, and what is shipped is what the checked source gives, byte for byte.
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: lean
+        with: { path: ~/lean, key: lean-4.24.0-linux }
+      - if: steps.lean.outputs.cache-hit != 'true'
+        run: mkdir -p ~/lean && curl -sSfL https://github.com/leanprover/lean4/releases/download/v4.24.0/lean-4.24.0-linux.tar.zst | tar --zstd -x -C ~/lean --strip-components=1
+      - run: echo "$HOME/lean/bin" >> "$GITHUB_PATH"
+      - run: cp core/out/midair.wasm /tmp/committed.wasm && sh core/build.sh
+      - run: cmp core/out/midair.wasm /tmp/committed.wasm
+      - name: No gaps, and no axioms but those of Lean itself
+        run: cd core && lake env lean Axioms.lean | tee /tmp/axioms.txt && ! grep -E "sorryAx|ofReduceBool|trustCompiler" /tmp/axioms.txt && ! grep -rnE "\b(sorry|native_decide|axiom|unsafe|implemented_by|extern)\b" Midair --include=*.lean
+  # The compiled core, through many orders of events, on every system.
+  cases:
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-latest, windows-latest, macos-latest] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: node --test --test-reporter=spec "test/core/*.test.js"
+        env: { SEEDS: "3000" }

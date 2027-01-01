@@ -83,6 +83,10 @@ deriving Repr, DecidableEq, Inhabited
 
 structure Member where
   me : Nat
+  /-- The version that runs here. -/
+  version : Name := []
+  /-- The version that the update is to. -/
+  target : Name := []
   gate : Gate := .idle
   /-- The last update it took part in. -/
   attempt : Nat := 0
@@ -93,6 +97,8 @@ structure Member where
   mourns : List Nat := []
   /-- The new version has been made ready here. -/
   ready : Bool := false
+  /-- The host was asked to put it in place and has not answered yet. It is asked once. -/
+  asked : Bool := false
   jobs : List Job := []
   next : Nat := 0
   /-- Whoever brings work here can wait for a while, so there is no need to give up when something comes in. -/
@@ -157,7 +163,7 @@ def Member.start (m : Member) (n : Name) (t : Option Ticket) (loose : Bool) : Me
   ({ m with jobs := j :: m.jobs, next := m.next + 1 }, m.next)
 
 /-- Goes back to how it was before the update was offered. -/
-def Member.reset (m : Member) : Member := { m with gate := .idle, waits := [], mourns := [], ready := false }
+def Member.reset (m : Member) : Member := { m with gate := .idle, waits := [], mourns := [], ready := false, asked := false }
 
 /-- Something wants to begin, and nobody here or elsewhere would be kept from ending if it had to wait. Before it has promised anything, a process
 that cannot make others wait gives the update up at once: the person using it comes first. -/
@@ -207,14 +213,14 @@ def Member.over (m : Member) (id who : Nat) : Member × List Act :=
   | none => (m, [])
 
 /-- The coordinator says something. What belongs to another attempt, or comes at the wrong time, is not heard. -/
-def Member.hear (m : Member) (a : Nat) (waits : List Name) (peers lost : List Nat) : Order → Member × List Act
+def Member.hear (m : Member) (a : Nat) (target : Name) (waits : List Name) (peers lost : List Nat) : Order → Member × List Act
   -- A new attempt means that the one before was given up, even if that has not been heard yet. What is switched hears of its release first.
   | .stage => if m.attempt < a ∧ m.gate ≠ .switched then
-      ({ m with gate := .staged, attempt := a, waits, peers, mourns := lost, ready := false },
+      ({ m with gate := .staged, attempt := a, target, waits, peers, mourns := lost, ready := false, asked := false },
         (if m.gate = .idle then [] else [.do m.attempt .drop, .open]) ++ .do a .stage :: lost.map .mourn) else (m, [])
   | .close => if m.gate = .staged ∧ m.attempt = a then { m with gate := .closing }.settle else (m, [])
   | .arm => if m.gate = .drained ∧ m.attempt = a then (m, [.do a .convert]) else (m, [])
-  | .switch => if m.gate = .promised ∧ m.attempt = a then (m, [.do a .switch]) else (m, [])
+  | .switch => if m.gate = .promised ∧ m.attempt = a ∧ m.asked = false then ({ m with asked := true }, [.do a .switch]) else (m, [])
   | .release => if m.gate = .switched ∧ m.attempt = a then (m.reset, [.open, .tell a .released]) else (m, [])
   | .retire => if m.gate = .idle ∧ m.attempt = a then (m, [.do a .retire]) else (m, [])
   | .abort => if m.gate ≠ .idle ∧ m.gate ≠ .switched ∧ m.attempt = a then (m.reset, [.do a .drop, .open]) else (m, [])
@@ -228,7 +234,9 @@ def Member.did (m : Member) (a : Nat) (d : Deed) (ok : Bool) : Member × List Ac
     else (m.reset, [.tell a (.refused 2), .do a .drop, .open])
   | .convert, .drained => if ok then ({ m with gate := .promised }, [.tell a .armed]) else (m.reset, [.tell a (.refused 2), .do a .drop, .open])
   -- There is no way back from here. Whoever runs the host is told, and may try again.
-  | .switch, .promised => if ok then ({ m with gate := .switched }, [.tell a .switched]) else (m, [.tell a (.refused 3)])
+  | .switch, .promised =>
+    if m.asked = false then (m, []) else
+    if ok then ({ m with gate := .switched, version := m.target, asked := false }, [.tell a .switched]) else ({ m with asked := false }, [.tell a (.refused 3)])
   | .retire, .idle => if ok then (m, [.tell a .retired]) else (m, [])
   | _, _ => (m, [])
 
@@ -236,7 +244,7 @@ inductive Event where
   | begin (n : Name) | take (t : Ticket) | more (job : Nat) | less (job : Nat) | hand (job to : Nat) | over (job who : Nat)
   /-- This process is not there any more. Nothing that it sent arrives after that. -/
   | gone (who : Nat)
-  | hear (attempt : Nat) (waits : List Name) (peers lost : List Nat) (o : Order)
+  | hear (attempt : Nat) (target : Name) (waits : List Name) (peers lost : List Nat) (o : Order)
   | did (attempt : Nat) (d : Deed) (ok : Bool)
 deriving Repr, DecidableEq, Inhabited
 
@@ -244,7 +252,7 @@ deriving Repr, DecidableEq, Inhabited
 def Member.step (m : Member) : Event → Member × List Act
   | .begin n => m.begin n | .take t => m.take t | .more j => m.more j | .less j => m.less j | .hand j k => m.hand j k | .over j k => m.over j k
   | .gone k => m.gone k
-  | .hear a w p l o => m.hear a w p l o
+  | .hear a t w p l o => m.hear a t w p l o
   | .did a d ok => m.did a d ok
 
 end Midair

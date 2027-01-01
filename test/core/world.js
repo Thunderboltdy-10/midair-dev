@@ -26,10 +26,10 @@ export class World {
   later(name, f, from, to) { this.pool.push({ name, f, from, to, slow: this.roll(4) === 0 }); } // some take very much longer than others
   decide(h) {
     for (const c of this.coord.ask(6, h)) {
-      if (c[0] === 0) { const [, m, a, w, peers, lost, o] = c, p = this.procs.get(m); this.later(`${ORDER[o]} to ${p.role}`, () => { if (!p.dead) this.at(p, [6, a, w, peers, lost, o]); if (this.o.twice && this.roll(2)) this.later(`${ORDER[o]} to ${p.role} again`, () => !p.dead && this.at(p, [6, a, w, peers, lost, o])); }); }
+      if (c[0] === 0) { const [, m, a, t, w, peers, lost, o] = c, p = this.procs.get(m); this.later(`${ORDER[o]} to ${p.role}`, () => { if (!p.dead) this.at(p, [6, a, t, w, peers, lost, o]); if (this.o.twice && this.roll(2)) this.later(`${ORDER[o]} to ${p.role} again`, () => !p.dead && this.at(p, [6, a, t, w, peers, lost, o])); }); }
       else if (c[0] === 1) this.later('write the decision', () => this.write(c[1], c[2]));
       else if (c[0] === 2) this.later('read the decision', () => this.decide([6, c[1], this.disk]));
-      else if (c[0] === 3) { const p = this.procs.get(c[1]); p.code = c[2]; p.core.ask(3, [p.id, this.o.patient, 0]); for (const f of this.held.splice(0)) this.later('what had to wait', f); }
+      else if (c[0] === 3) { const p = this.procs.get(c[1]); p.code = c[2]; p.core.ask(3, [p.id, this.o.patient, p.code]); for (const f of this.held.splice(0)) this.later('what had to wait', f); }
       else if (c[0] === 4) { if (this.o.late) this.later(`too late for ${PHASE[c[2]]}`, () => this.decide([4, c[1], c[2]])); this.watches.push([c[1], c[2]]); }
       else this.results.push(c[2]);
     }
@@ -76,7 +76,7 @@ export class World {
     const pace = 1 + this.roll(8); // how much happens before somebody does something else
     for (let i = 0; todo.length || this.pool.length; i++) {
       if (i > 5000) throw new Error('it never comes to an end'); const some = () => todo.length && (!this.pool.length || this.roll(pace) === 0) ? this.roll(todo.length) : todo.length + this.roll(this.pool.length); let k = some(); for (let t = 0; t < 6 && this.pool[k - todo.length]?.slow; t++) k = some();
-      const [name, f] = k < todo.length ? todo.splice(k, 1)[0] : ((x) => [x.name, x.f])(this.pool.splice(k - todo.length, 1)[0]); this.log.push(name); f();
+      const [name, f] = k < todo.length ? todo.splice(k, 1)[0] : ((x) => [x.name, x.f])(this.pool.splice(k - todo.length, 1)[0]); this.log.push(name); f(); this.o.each?.(this);
     }
     return this;
   }
@@ -87,6 +87,7 @@ export class World {
     const out = [];
     for (const s of this.store) if (s.n !== 7000) out.push(`save ${s.op} stored ${s.n}`);
     for (const op of this.ops) { if (new Set(op.saw).size > 1) out.push(`save ${op.n} saw ${op.saw}`); const w = this.store.filter((s) => s.op === op.n).length; if (w > 1) out.push(`save ${op.n} was written ${w} times`); if (!op.lost && !op.home.dead && !this.died && (w !== 1 || op.replies !== 1)) out.push(`save ${op.n} was lost`); }
+    for (const p of this.procs.values()) if (!p.dead && p.code && p.core.ask(7, 0)[0][5] !== p.code) out.push('the core and the host disagree about what runs');
     if (this.held.length) out.push('something still waits'); const live = [...this.procs.values()].filter((p) => !p.dead && p.code); if (new Set(live.map((p) => p.code)).size > 1) out.push('two versions are running'); if (live.some((p) => p.code !== this.disk)) out.push('the next start would be another version');
     return out;
   }

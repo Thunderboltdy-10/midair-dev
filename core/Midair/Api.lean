@@ -40,7 +40,7 @@ def Event.of? : Val → Option Event
   | .list [.num 3, .num j] => some (.less j)
   | .list [.num 4, .num j, .num k] => some (.hand j k)
   | .list [.num 5, .num j, .num k] => some (.over j k)
-  | .list [.num 6, .num a, w, p, l, .num o] => do some (.hear a (← w.many Val.text?) (← p.many Val.nat?) (← l.many Val.nat?) (← Order.of? o))
+  | .list [.num 6, .num a, .text t, w, p, l, .num o] => do some (.hear a t (← w.many Val.text?) (← p.many Val.nat?) (← l.many Val.nat?) (← Order.of? o))
   | .list [.num 7, .num a, .num d, .num ok] => do if ok < 2 then some (.did a (← Deed.of? d) (ok == 1)) else none
   | .list [.num 8, .num k] => some (.gone k)
   | _ => none
@@ -61,6 +61,7 @@ def Happening.of? : Val → Option Happening
   | .list [.num 1, .num m, .num a, r] => (Report.of? r).map (.report m a)
   | .list [.num 2, .num m] => some (.join m)
   | .list [.num 3, .num m] => some (.leave m)
+  | .list [.num 7] => some .again
   | .list [.num 4, .num a, .num p] => (Phase.of? p).map (.late a)
   | .list [.num 5, .num a, .num s] => match s with | 0 => some (.stored a (some false)) | 1 => some (.stored a (some true)) | 2 => some (.stored a none) | _ => none
   | .list [.num 6, .num a, .text v] => some (.found a v)
@@ -73,7 +74,7 @@ def Result.val : Result → Val
   | .stuck m => .list [.num 3, .num m]
 
 def Command.val : Command → Val
-  | .order m a w p l o => .list [.num 0, .num m, .num a, .list (w.map .text), .list (p.map .num), .list (l.map .num), .num o.num]
+  | .order m a t w p l o => .list [.num 0, .num m, .num a, .text t, .list (w.map .text), .list (p.map .num), .list (l.map .num), .num o.num]
   | .store a v => .list [.num 1, .num a, .text v]
   | .look a => .list [.num 2, .num a]
   | .admit m v => .list [.num 3, .num m, .text v]
@@ -103,7 +104,7 @@ def answer (c : Core) (op : Nat) (v : Val) : Core × Val :=
       | none => .list [.num 0, Reasons.val [(.mismatch, b.app)]]
       | some q => match q.reasons a b with | [] => .list [.num 1] | r => .list [.num 0, Reasons.val (dedup r)])
   -- 3: this is a process with a number.
-  | 3, .list [.num me, .num patient, .num after] => ({ c with member := some { me, patient := patient == 1, attempt := after } }, .list [])
+  | 3, .list [.num me, .num patient, .text version] => ({ c with member := some { me, version, patient := patient == 1 } }, .list [])
   -- 4: something happened in it.
   | 4, v => match c.member, Event.of? v with
     | some m, some e => let (m, acts) := m.step e; ({ c with member := some m }, .list (acts.map Act.val))
@@ -117,7 +118,7 @@ def answer (c : Core) (op : Nat) (v : Val) : Core × Val :=
   -- 7: how things stand, to show or to log. Names and numbers of parts only.
   | 7, _ => (c, .list [
       match c.member with | none => .list [] | some m => .list [.num m.gate.num, .num m.attempt, .num m.jobs.length, .num (if m.busy then 1 else 0),
-        .list (m.jobs.filterMap fun j => if j.atHome && m.waits.contains j.name then some (.text j.name) else none)],
+        .list (m.jobs.filterMap fun j => if j.atHome && m.waits.contains j.name then some (.text j.name) else none), .text m.version],
       match c.coord with | none => .list [] | some k => .list [.num k.phase.num, .num k.attempt, .text k.version, .list (k.members.map .num), .list (k.waiting.map .num)]])
   | _, _ => (c, fault "question")
 
