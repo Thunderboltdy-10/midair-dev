@@ -1,0 +1,83 @@
+// What runs inside each process of an application, next to its code. It decides nothing. It tells the core what begins and ends, and does what the
+// core asks for. It keeps no list of what happened: only numbers of pieces of work that are still going on.
+import { DEED, ORDER } from './core.js';
+const NAME = Symbol.for('midair');
+
+export class Agent {
+  #core; #host; #slots = new Map(); #next = null; #listeners = new Map(); #channels = new Map(); #later = [];
+  /** What the variables at the top of the program are called, and how to get to them. */
+  g = Object.create(null);
+  /** The piece of work that runs at this moment, or null. */
+  j = null;
+  /** Functions that were called from outside although the build did not expect it. With one of these, nothing is replaced any more. */
+  strange = new Set();
+  /**
+   * @param {import('./core.js').Core} core
+   * @param {{me: number, version: string, patient: boolean, tell(report: any[]): void, load(target: string): Promise<void>, hold(): any[], drop?(target: string): void}} host
+   *   `load` gets the verified code for an update and runs it, which only calls `ready`. `hold` waits for the next order without letting anything else happen.
+   */
+  constructor(core, host) { this.#core = core; this.#host = host; core.ask(3, [host.me, host.patient, host.version]); this.version = host.version; }
+  install() { globalThis[NAME] = this; return this; }
+
+  // ---- For the host ---------------------------------------------------------------------------------------------------------------------
+  /** An order from the coordinator: attempt, target, waits, peers, lost, and what to do. */
+  order([attempt, target, waits, peers, lost, what]) { if (ORDER[what] === 'stage') this.#next = { attempt, target, run: null }; this.#at([6, attempt, target, waits, peers, lost, what]); }
+  /** The way to another process of the application. `post` sends, and what arrives is given to `arrive`. */
+  channel(role, to, post) { this.#channels.set(role, { to, post }); }
+  arrive(role, m) {
+    if (m[0] === 1) { this.#at([5, m[1], m[2]]); return; } let say; while ((say = this.#at([1, m[1]])).wait) this.order(this.#host.hold());
+    const was = this.j; this.j = say.job; try { for (const f of [...this.#listeners.get(role) ?? []]) { try { f({ data: m[2] }); } catch (e) { report(e); } } } finally { this.j = was; this.#at([3, say.job]); }
+  }
+  gone(who) { this.#at([8, who]); }
+  stand() { return this.#core.stand()[0]; }
+
+  // ---- For the code ---------------------------------------------------------------------------------------------------------------------
+  slot(name) { let s = this.#slots.get(name); if (!s) this.#slots.set(name, s = { name, f: null }); return s; }
+  define(vars) { Object.defineProperties(this.g, Object.getOwnPropertyDescriptors(vars)); }
+  add(name, value) { Object.defineProperty(this.g, name, { value, writable: true, enumerable: true, configurable: true }); }
+  /** What turns the running version into the next is ready, and is not to be done yet. */
+  ready(run) { if (this.#next) this.#next.run = run; }
+  start() { this.j = this.#begin('start'); } started() { const j = this.j; this.j = null; this.#at([3, j]); }
+
+  #begin(name) { let say; while ((say = this.#at([0, name])).wait) this.order(this.#host.hold()); return say.job; }
+  /** Something outside calls. Inside of a piece of work that runs already, it belongs to that. */
+  begin(slot) { return this.j === null ? this.j = this.#begin(slot.name) : null; }
+  done(j) { if (j !== null) { this.j = null; this.#at([3, j]); } }
+  odd(slot) { this.strange.add(slot.name); }
+  /** A function that waits for things. `first` is false as soon as it has waited once: whoever called it has then gone on long ago. */
+  in(slot) { if (this.j === null) return { j: this.j = this.#begin(slot.name), alone: true }; this.#at([2, this.j]); return { j: this.j, alone: false }; }
+  off(t, v) { if (t.alone) this.j = null; return v; }
+  on(t, v) { this.j = t.j; t.alone = true; return v; }
+  up(t) { if (this.j !== t.j) { this.j = t.j; t.alone = true; } }
+  end(t) { if (t.alone) this.j = null; this.#at([3, t.j]); }
+  then(p, how, l) {
+    const j = this.j; if (j === null || !(p instanceof Promise)) return p[how](...l); this.#at([2, j]);
+    const over = () => { this.j = null; this.#at([3, j]); }, go = (f) => (v) => { this.j = j; try { return f(v); } finally { over(); } }, is = (f) => typeof f === 'function';
+    if (how === 'finally') return p.finally(go(is(l[0]) ? () => l[0]() : () => {})); const [a, b] = how === 'catch' ? [undefined, l[0]] : l;
+    return p.then(go(is(a) ? a : (v) => v), go(is(b) ? b : (e) => { throw e; }));
+  }
+  connect(role) {
+    const c = () => this.#channels.get(role) ?? (() => { throw new Error('midair: there is no process ' + role); })(); let l = this.#listeners.get(role); if (!l) this.#listeners.set(role, l = new Set());
+    return { postMessage: (v) => { const { to, post } = c(), own = this.begin({ name: 'message' }); try { post([0, this.#at([4, this.j, to]).ticket, v]); } finally { this.done(own); } }, addEventListener: (_, f) => { l.add(f); }, removeEventListener: (_, f) => { l.delete(f); } };
+  }
+
+  // ---- What the core answers ------------------------------------------------------------------------------------------------------------
+  #at(e) {
+    const say = {};
+    for (const a of this.#core.ask(4, e)) switch (a[0]) {
+      case 0: this.#host.tell([a[1], a[2]]); break; case 1: this.#do(a[1], DEED[a[2]], a[2]); break; case 2: say.job = a[1]; break; case 3: say.wait = true; break; case 4: say.ticket = a[1]; break;
+      case 5: for (const c of this.#channels.values()) if (c.to === a[1]) c.post([1, a[2], this.#host.me]); break;
+      case 6: break; case 8: this.#host.mourn?.(a[1]); break; default: throw new Error('midair: work was counted wrongly');
+    }
+    return say;
+  }
+  #do(attempt, deed, n) {
+    const next = this.#next, did = (ok) => this.#at([7, attempt, n, ok]);
+    if (deed === 'stage') { if (this.strange.size) { queueMicrotask(() => did(false)); return; } this.#host.load(next.target).then(() => did(next.run !== null && !this.strange.size), () => did(false)); return; }
+    if (deed === 'convert') return did(next?.run != null && !this.strange.size);
+    // From here on there is only one way. It changes which code is found, and nothing else.
+    if (deed === 'switch') { let ok = true; try { next.run(); this.version = next.target; } catch (e) { ok = false; report(e); } return did(ok); }
+    if (deed === 'retire') { this.#next = null; return did(true); } if (deed === 'drop' && next?.attempt === attempt) { this.#next = null; this.#host.drop?.(next.target); }
+  }
+}
+const report = (e) => { if (typeof reportError === 'function') reportError(e); else queueMicrotask(() => { throw e; }); };

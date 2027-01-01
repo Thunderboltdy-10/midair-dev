@@ -61,7 +61,7 @@ export function read(text, file = 'app.js') {
       case 'CatchClause': { const t = scope(s, unit, false); for (const id of names(n.param)) put(t, id.name, 'catch', n); if (n.param) pattern(n.param, t, unit); return walk(n.body, t, unit); }
       case 'VariableDeclaration': for (const d of n.declarations) { pattern(d.id, s, unit); walk(d.init, s, unit); } return;
       case 'AssignmentExpression': pattern(n.left, s, unit); return walk(n.right, s, unit);
-      case 'MemberExpression': walk(n.object, s, unit); if (n.computed) walk(n.property, s, unit); return;
+      case 'MemberExpression': walk(n.object, s, unit); if (n.computed || n.property.type === 'PrivateIdentifier') walk(n.property, s, unit); return;
       case 'Property': case 'MethodDefinition': if (n.computed) walk(n.key, s, unit); return walk(n.value, s, unit);
       case 'LabeledStatement': return walk(n.body, s, unit); case 'BreakStatement': case 'ContinueStatement': return;
       case 'ImportDeclaration': return;
@@ -71,7 +71,7 @@ export function read(text, file = 'app.js') {
       case 'Super': case 'MetaProperty': if (n.type === 'Super' || n.meta.name === 'new') unit.fixed ??= n.type === 'Super' ? 'super' : 'new.target'; return;
       case 'WithStatement': dynamic.push(n); break;
       case 'CallExpression': if (n.callee.type === 'Identifier' && n.callee.name === 'eval') dynamic.push(n); break;
-      case 'YieldExpression': break;
+      case 'YieldExpression': break; case 'PrivateIdentifier': unit.fixed ??= 'a private name'; return; case 'AwaitExpression': if (unit.top) unit.fixed = 'waits at the top'; break;
     }
     for (const x of inside(n)) walk(x, s, unit);
   };

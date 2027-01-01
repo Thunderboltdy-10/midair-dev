@@ -184,6 +184,7 @@ export function describe(files, { app, build }) {
   for (const { role, prog } of roles) {
     const order = [], seen = new Map();
     for (const n of prog.ast.body) {
+      if (n.type === 'ClassDeclaration') part(`${role}:${n.id.name}@class`, role, 2, { digest: hash(text(n, prog.top)), marks: HIDDEN });
       if (n.type === 'FunctionDeclaration' || n.type === 'ClassDeclaration' && pure({ ...n, type: 'ClassExpression' }) || n.type === 'EmptyStatement' || /^Export(Named|All)Declaration$/.test(n.type) && !n.declaration) continue;
       if (n.type === 'VariableDeclaration' && n.declarations.every((d) => d.id.type === 'Identifier' && inline.has(d.id.ref))) continue;
       const late = n.type === 'VariableDeclaration' && n.declarations.every((d) => d.id.type === 'Identifier' && pure(d.init)) || n.type === 'ImportDeclaration' && role !== 'window' && n.source.value.startsWith('node:'), h = hash(text(n, prog.top)), k = (seen.get(h) ?? 0) + 1; seen.set(h, k);
