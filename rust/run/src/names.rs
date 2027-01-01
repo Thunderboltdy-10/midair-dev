@@ -11,7 +11,7 @@ use std::sync::Arc;
 pub type Turn = HashMap<Box<[u8]>, Box<[u8]>>;
 
 /// Goes through the words of a text; what is written as %3D is not part of one.
-fn words(b: &[u8], mut i: usize, mut f: impl FnMut(usize, usize)) { while i < b.len() { if b[i] == b'%' && i + 2 < b.len() && b[i + 1].is_ascii_hexdigit() && b[i + 2].is_ascii_hexdigit() { i += 3; continue; } if !part(b[i]) { i += 1; continue; } let from = i; while i < b.len() && part(b[i]) { i += 1; } if i - from >= 4 && i - from <= 8192 { f(from, i); } } }
+pub fn words(b: &[u8], mut i: usize, mut f: impl FnMut(usize, usize)) { while i < b.len() { if b[i] == b'%' && i + 2 < b.len() && b[i + 1].is_ascii_hexdigit() && b[i + 2].is_ascii_hexdigit() { i += 3; continue; } if !part(b[i]) { i += 1; continue; } let from = i; while i < b.len() && part(b[i]) { i += 1; } if i - from >= 4 && i - from <= 8192 { f(from, i); } } }
 /// Goes through what may be one name although there is more in it than letters: a key in base64 has `+` and `/` in it, and `=` at its end. It is told as it is
 /// by itself, since the same one may also be written as %2F or \/.
 fn blobs(b: &[u8], mut i: usize, mut f: impl FnMut(usize, usize, Vec<u8>)) {

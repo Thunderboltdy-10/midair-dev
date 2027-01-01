@@ -14,7 +14,12 @@ any language, with any number of updates:
 * `nobody_late`: a version only takes over when it has answered whatever the one before has answered. Otherwise its own answer would still
   come, and whoever has one already would take it for the answer to the next thing.
 
-What is taken as given: that midair writes down what it does, and that a running program is one that only knows what it gets.
+`Calls`, further down, says the same about what the program asks others, such as a database: what a version is told was really answered back then,
+only the one in front asks, and nothing is asked twice.
+
+What is taken as given: that midair writes down what it does, and that a running program is one that only knows what it gets. What is not in here
+yet: what a program prints, who hangs up when, what names stood for that were looked up, and the names that midair itself changes in what goes out
+and comes back after an update.
 -/
 namespace Midair.Life
 
@@ -889,6 +894,416 @@ theorem nobody_late {t s l c a} (h : check (t ++ [.turn l]) = some s) (n : c ∉
 #print axioms all_of_it
 #print axioms one_voice
 
+/-! # What a program asks others, and the names it gives
+
+A program does not only answer, it also asks: a database, a bank. Nobody there may be asked twice for the same thing, and the new version has to
+hear what was really answered back then. midair writes that down as well, and `Calls.check` reads it. What a yes means:
+
+* `nothing_made_up`: whatever a version is told in a call was really said by somebody outside, before.
+* `only_who_is_in_front`: whoever is asked outside is asked by the version that is the program at that moment, or by one that called there itself
+  at its own start, for something that nobody had ever asked. The check counts those.
+* `nothing_twice`: what goes outside is what the version said there, in that order, and no part of it goes there twice.
+* `the_same_question`: a version is told an answer only if it has put the same question, word for word. The check counts the ones where the
+  question was another one.
+* `names_of_its_own`: when a name in something is replaced, then by one that this version has really given. -/
+namespace Calls
+
+inductive Deed where
+  | act (a : Act)
+  /-- A life gets through to somebody outside. -/
+  | reach (l k : Nat)
+  /-- A life says something in a call. -/
+  | asks (l k : Nat) (b : Bytes)
+  /-- That goes outside. -/
+  | sent (l k : Nat) (b : Bytes)
+  /-- Somebody outside says something in a call. These are counted, in all calls together. -/
+  | back (k : Nat) (b : Bytes)
+  /-- A life is told the n-th of them. -/
+  | hears (l k n : Nat) (how : List Piece)
+deriving Inhabited
+
+/-! ## What happened, said without the check -/
+
+def front (t : List Deed) : Nat := t.foldl (fun f d => match d with | .act (.turn l) => l | _ => f) 0
+def asked (l k : Nat) (t : List Deed) : List UInt8 := t.flatMap fun | .asks l' k' b => if l' = l ∧ k' = k then b.toList else [] | _ => []
+def went (l k : Nat) (t : List Deed) : List UInt8 := t.flatMap fun | .sent l' k' b => if l' = l ∧ k' = k then b.toList else [] | _ => []
+/-- What came back, in all calls. -/
+def backs (t : List Deed) : List (Nat × Bytes) := t.filterMap fun | .back k b => some (k, b) | _ => none
+/-- What had gone out in a call since something last came back there. The last thing first. -/
+def since' (k : Nat) : List Deed → List UInt8
+  | [] => []
+  | .sent _ k' b :: r => if k' = k then since' k r ++ b.toList else since' k r
+  | .back k' _ :: r => if k' = k then [] else since' k r
+  | _ :: r => since' k r
+def since (k : Nat) (t : List Deed) : List UInt8 := since' k t.reverse
+/-- All that a life said in one place: on a connection, or in a call. -/
+def text (l : Nat) (call : Bool) (c : Nat) (t : List Deed) : List UInt8 := t.flatMap fun
+  | .act (.said l' c' b) => if l' = l ∧ call = false ∧ c' = c then b.toList else []
+  | .asks l' k b => if l' = l ∧ call = true ∧ k = c then b.toList else []
+  | _ => []
+def Part (a b : List UInt8) : Prop := ∃ x y, b = x ++ a ++ y
+
+/-! ## The check -/
+
+/-- A list that is as long as it has to be. -/
+def put (d : α) (a : Array α) (i : Nat) (x : α) : Array α := if h : i < a.size then a.set i x else (a ++ Array.replicate (i - a.size) d).push x
+theorem put_get (d : α) (a : Array α) (i x j) : (put d a i x).getD j d = if i = j then x else a.getD j d := by
+  unfold put; split
+  · rename_i h; simp only [Array.getD_eq_getD_getElem?, Array.getElem?_set]; split
+    · subst_vars; simp
+    · rfl
+  · rename_i h; simp only [Array.getD_eq_getD_getElem?, Array.getElem?_push, Array.getElem?_append, Array.size_append, Array.size_replicate]
+    have e : a.size + (i - a.size) = i := by omega
+    simp only [e, Array.getElem?_replicate]; by_cases k : i = j
+    · subst k; simp
+    · have k' : ¬ j = i := fun e => k e.symm
+      simp only [k, k', if_false]; split
+      · rfl
+      · rw [Array.getElem?_eq_none (by omega)]; split <;> simp_all
+
+/-- One text for each life and place. -/
+abbrev Table := Array (Array Bytes)
+def Table.at (t : Table) (l k : Nat) : Bytes := (t.getD l #[]).getD k #[]
+def Table.put (t : Table) (l k : Nat) (b : Bytes) : Table := Calls.put #[] t l (Calls.put #[] (t.getD l #[]) k b)
+theorem Table.put_at (t : Table) (l k b l' k') : (t.put l k b).at l' k' = if l = l' ∧ k = k' then b else t.at l' k' := by
+  unfold Table.put Table.at; rw [put_get]; by_cases h : l = l'
+  · subst h; simp only [if_true, true_and]; rw [put_get]
+  · simp [h]
+
+structure St where
+  front : Nat := 0
+  /-- What came back: in which call, what had been asked there since the time before, and what it was. -/
+  backs : Array (Nat × Bytes × Bytes) := #[]
+  /-- What has gone out in each call since something came back. -/
+  out : Array Bytes := #[]
+  /-- Who called there while it was still out of sight. -/
+  own : Array (Option Nat) := #[]
+  /-- What each life has asked in each call since it heard something there, and what of it is still to go outside. -/
+  asks : Table := #[]
+  owed : Table := #[]
+  /-- All that each life has said on connections and in calls. -/
+  said : Table := #[]
+  told : Table := #[]
+  /-- Who was told what although they had asked otherwise. -/
+  other : List (Nat × Nat × Nat) := []
+deriving Inhabited
+
+def St.speaks (s : St) (l k : Nat) : Bool := l == s.front || s.own.getD k none == some l
+
+/-- Whether a text is a part of another one. -/
+def isPart (a b : Bytes) : Bool := (List.range (b.size + 1)).any fun i => b.getD i 0 == a.getD 0 0 && b.extract i (i + a.size) == a
+def St.knows (s : St) (l : Nat) (b : Bytes) : Bool := (s.said.getD l #[]).any (isPart b) || (s.told.getD l #[]).any (isPart b)
+/-- Every name that is put in place of another one is one that this life has given. -/
+def St.named (s : St) (l : Nat) (how : List Piece) : Bool := how.all fun | .name _ b => s.knows l b | _ => true
+
+/-- What the one that takes over has asked and the one before has not. -/
+def rest (out asks : Bytes) : Bytes := if out.isPrefixOf asks then asks.extract out.size asks.size else #[]
+
+def St.next1 (s : St) (l k : Nat) : Bytes := if s.own.getD k none == some l then s.owed.at l k else rest (s.out.getD k #[]) (s.asks.at l k)
+/-- What is still to go outside when this one takes over. -/
+def St.next (s : St) (l : Nat) : Array Bytes := (Array.range (max (s.asks.getD l #[]).size (s.owed.getD l #[]).size)).map (s.next1 l)
+
+def step (s : St) : Deed → Option St
+  | .act (.said l c b) => some { s with said := s.said.put l c (s.said.at l c ++ b) }
+  | .act (.give l _ _ how) => if s.named l how then some s else none
+  | .act (.came _ _ how) => if s.named s.front how then some s else none
+  | .act (.turn l) => if l > s.front then
+      some { s with front := l, owed := Calls.put #[] s.owed l (s.next l) } else none
+  | .act _ => some s
+  | .reach l k => if s.own.getD k none == none then some { s with own := if l = s.front then s.own else Calls.put none s.own k (some l), owed := if l = s.front then s.owed else s.owed.put l k #[] } else none
+  | .asks l k b => some { s with asks := s.asks.put l k (s.asks.at l k ++ b), told := s.told.put l k (s.told.at l k ++ b), owed := if s.speaks l k then s.owed.put l k (s.owed.at l k ++ b) else s.owed }
+  | .sent l k b => if s.speaks l k && b.isPrefixOf (s.owed.at l k) then some { s with owed := s.owed.put l k ((s.owed.at l k).extract b.size (s.owed.at l k).size), out := Calls.put #[] s.out k (s.out.getD k #[] ++ b) } else none
+  | .back k b => some { s with backs := s.backs.push (k, s.out.getD k #[], b), out := Calls.put #[] s.out k #[] }
+  | .hears l k n how => do
+    let (_, q, b) ← s.backs[n]?
+    let _ ← change (.data b) how
+    if s.named l how then
+      (if q.isPrefixOf (s.asks.at l k) then some { s with asks := s.asks.put l k ((s.asks.at l k).extract q.size (s.asks.at l k).size) }
+      else some { s with asks := s.asks.put l k #[], other := (l, k, n) :: s.other })
+    else none
+
+def run (s : St) (t : List Deed) : Option St := t.foldlM step s
+def check (t : List Deed) : Option St := run {} t
+
+/-! ## The proof -/
+
+theorem front_snoc (t d) : front (t ++ [d]) = match d with | .act (.turn l) => l | _ => front t := by simp only [front, List.foldl_append, List.foldl_cons, List.foldl_nil]
+theorem asked_snoc (l k t d) : asked l k (t ++ [d]) = asked l k t ++ asked l k [d] := by simp [asked]
+theorem went_snoc (l k t d) : went l k (t ++ [d]) = went l k t ++ went l k [d] := by simp [went]
+theorem backs_snoc (t d) : backs (t ++ [d]) = backs t ++ backs [d] := by simp [backs]
+theorem text_snoc (l i c t d) : text l i c (t ++ [d]) = text l i c t ++ text l i c [d] := by simp [text]
+theorem since_snoc (k t d) : since k (t ++ [d]) = match d with | .sent _ k' b => if k' = k then since k t ++ b.toList else since k t | .back k' _ => if k' = k then [] else since k t | _ => since k t := by
+  simp only [since, List.reverse_append, List.reverse_cons, List.reverse_nil, List.nil_append, List.cons_append]; cases d <;> rfl
+
+theorem isPart_is {a b} (h : isPart a b = true) : Part a.toList b.toList := by
+  simp only [isPart, List.any_eq_true, Bool.and_eq_true, beq_iff_eq] at h; obtain ⟨i, _, _, e⟩ := h
+  have e := congrArg Array.toList e; simp only [Array.toList_extract, List.extract_eq_drop_take] at e
+  refine ⟨b.toList.take i, (b.toList.drop i).drop (i + a.size - i), ?_⟩; rw [← e, List.append_assoc, List.take_append_drop, List.take_append_drop]
+
+structure Inv (t : List Deed) (s : St) : Prop where
+  front : s.front = front t
+  backs : ∀ n k q b, s.backs[n]? = some (k, q, b) → ∃ t₀ t₁, t = t₀ ++ .back k b :: t₁ ∧ (backs t₀).length = n ∧ q.toList = since k t₀
+  count : s.backs.size = (Calls.backs t).length
+  out : ∀ k, (s.out.getD k #[]).toList = since k t
+  own : ∀ k l, s.own.getD k none = some l → .reach l k ∈ t
+  asks : ∀ l k, ∃ p, asked l k t = p ++ (s.asks.at l k).toList
+  said : ∀ l c, (s.said.at l c).toList = text l false c t
+  told : ∀ l c, (s.told.at l c).toList = text l true c t
+  owed : ∀ l k, s.speaks l k = true → (went l k t ++ (s.owed.at l k).toList).Sublist (asked l k t)
+  went : ∀ l k, (Calls.went l k t).Sublist (asked l k t)
+  quiet : ∀ l k, s.front < l → s.own.getD k none ≠ some l → Calls.went l k t = []
+
+theorem Inv.start : Inv [] {} := by
+  refine ⟨rfl, ?_, rfl, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> intros <;> simp_all [Table.at, since, since', text, asked, Calls.went]
+
+theorem next_at (s : St) (l k) : (s.next l).getD k #[] = s.next1 l k := by
+  unfold St.next; rw [Array.getD_eq_getD_getElem?, Array.getElem?_map, Array.getElem?_range]; split
+  · rfl
+  · rename_i h; have a : s.asks.at l k = #[] := by unfold Table.at; rw [Array.getD_eq_getD_getElem?, Array.getElem?_eq_none (by omega)]; rfl
+    have o : s.owed.at l k = #[] := by unfold Table.at; rw [Array.getD_eq_getD_getElem?, Array.getElem?_eq_none (by omega)]; rfl
+    simp [St.next1, a, o, rest]
+theorem turn_at (s : St) (l j k) : Table.at (Calls.put #[] s.owed l (s.next l)) j k = if l = j then s.next1 l k else s.owed.at j k := by
+  unfold Table.at; rw [put_get]; split
+  · exact next_at s l k
+  · rfl
+
+/-- What is left of something that began with something else. -/
+theorem after {a b : Bytes} (h : a.isPrefixOf b = true) : b.toList = a.toList ++ (b.extract a.size b.size).toList := by
+  rw [← Array.isPrefixOf_toList, List.isPrefixOf_iff_prefix] at h; obtain ⟨r, h⟩ := h
+  have w : b.size - a.size = r.length := by have := congrArg List.length h; simp only [List.length_append, Array.length_toList] at this; omega
+  simp only [Array.toList_extract, List.extract_eq_drop_take, w]; rw [← h]; simp
+theorem rest_ends (a b : Bytes) : ∃ p, b.toList = p ++ (rest a b).toList := by
+  unfold rest; split
+  · exact ⟨_, after ‹_›⟩
+  · exact ⟨b.toList, by simp⟩
+
+/-- Nothing that the check looks at has changed. -/
+theorem Inv.same {t s d} (h : Inv t s) (f : Calls.front (t ++ [d]) = Calls.front t) (b : Calls.backs [d] = []) (o : ∀ k, since k (t ++ [d]) = since k t)
+    (a : ∀ l k, asked l k [d] = []) (w : ∀ l k, Calls.went l k [d] = []) (x : ∀ l i c, text l i c [d] = []) : Inv (t ++ [d]) s := by
+  refine ⟨f ▸ h.front, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · intro n k q b' e; obtain ⟨t₀, t₁, r, g⟩ := h.backs n k q b' e; exact ⟨t₀, t₁ ++ [d], by rw [r]; simp, g⟩
+  · rw [backs_snoc, b, List.append_nil]; exact h.count
+  · intro k; rw [o]; exact h.out k
+  · intro k l e; exact List.mem_append_left _ (h.own k l e)
+  · intro l k; rw [asked_snoc, a, List.append_nil]; exact h.asks l k
+  · intro l c; rw [text_snoc, x, List.append_nil]; exact h.said l c
+  · intro l c; rw [text_snoc, x, List.append_nil]; exact h.told l c
+  · intro l k e; rw [asked_snoc, a, went_snoc, w, List.append_nil, List.append_nil]; exact h.owed l k e
+  · intro l k; rw [asked_snoc, a, went_snoc, w, List.append_nil, List.append_nil]; exact h.went l k
+  · intro l k e g; rw [went_snoc, w, List.append_nil]; exact h.quiet l k e g
+
+theorem keep {t : List Deed} {s : St} (h : Inv t s) (d) : ∀ n k q b, s.backs[n]? = some (k, q, b) → ∃ t₀ t₁, t ++ [d] = t₀ ++ .back k b :: t₁ ∧ (backs t₀).length = n ∧ q.toList = since k t₀ :=
+  fun n k q b e => by obtain ⟨t₀, t₁, r, g⟩ := h.backs n k q b e; exact ⟨t₀, t₁ ++ [d], by rw [r]; simp, g⟩
+
+theorem Inv.step {t s d s'} (h : Inv t s) (e : step s d = some s') : Inv (t ++ [d]) s' := by
+  have hb := keep h d; have ho : ∀ k l, s.own.getD k none = some l → .reach l k ∈ t ++ [d] := fun k l e => List.mem_append_left _ (h.own k l e)
+  cases d with
+  | act a => cases a with
+    | came c m how => simp only [Calls.step] at e; split at e <;> cases e; exact h.same (by rw [front_snoc]) rfl (fun k => by rw [since_snoc]) (fun _ _ => rfl) (fun _ _ => rfl) (fun _ _ _ => rfl)
+    | begin => cases e; exact h.same (by rw [front_snoc]) rfl (fun k => by rw [since_snoc]) (fun _ _ => rfl) (fun _ _ => rfl) (fun _ _ _ => rfl)
+    | give l c m how => simp only [Calls.step] at e; split at e <;> cases e; exact h.same (by rw [front_snoc]) rfl (fun k => by rw [since_snoc]) (fun _ _ => rfl) (fun _ _ => rfl) (fun _ _ _ => rfl)
+    | told c b => cases e; exact h.same (by rw [front_snoc]) rfl (fun k => by rw [since_snoc]) (fun _ _ => rfl) (fun _ _ => rfl) (fun _ _ _ => rfl)
+    | said l c b =>
+      cases e; refine ⟨by rw [front_snoc]; exact h.front, hb, ?_, ?_, ho, ?_, ?_, ?_, ?_, ?_, ?_⟩
+      · rw [backs_snoc]; simpa [Calls.backs] using h.count
+      · intro k; rw [since_snoc]; exact h.out k
+      · intro l k; rw [asked_snoc]; simpa [asked] using h.asks l k
+      · intro l' c'; rw [text_snoc, Table.put_at]; split
+        · rename_i q; obtain ⟨r, r'⟩ := q; subst r; subst r'; rw [Array.toList_append, h.said]; congr 1; simp [text]
+        · rename_i q; rw [h.said]; simp [text]; intro a b; exact absurd ⟨a, b⟩ q
+      · intro l' c'; rw [text_snoc, h.told]; simp [text]
+      · intro l k e; rw [asked_snoc, went_snoc]; simpa [asked, Calls.went] using h.owed l k e
+      · intro l k; rw [asked_snoc, went_snoc]; simpa [asked, Calls.went] using h.went l k
+      · intro l k e g; rw [went_snoc]; simpa [Calls.went] using h.quiet l k e g
+    | turn l =>
+      simp only [Calls.step] at e; split at e <;> cases e; rename_i lt
+      refine ⟨by rw [front_snoc], hb, ?_, ?_, ho, ?_, ?_, ?_, ?_, ?_, ?_⟩
+      · rw [backs_snoc]; simpa [Calls.backs] using h.count
+      · intro k; rw [since_snoc]; exact h.out k
+      · intro l k; rw [asked_snoc]; simpa [asked] using h.asks l k
+      · intro l' c'; rw [text_snoc, h.said]; simp [text]
+      · intro l' c'; rw [text_snoc, h.told]; simp [text]
+      · intro j k e; rw [asked_snoc, went_snoc, turn_at]; simp only [asked, Calls.went, List.flatMap_cons, List.flatMap_nil, List.append_nil]; split
+        · subst j; unfold St.next1; split
+          · rename_i o; exact h.owed l k (by simp only [St.speaks, o, Bool.or_true])
+          · rename_i o; have := h.quiet l k lt (by simpa using o); rw [Calls.went] at this; rw [this]; obtain ⟨p, a⟩ := h.asks l k; obtain ⟨r, b⟩ := rest_ends (s.out.getD k #[]) (s.asks.at l k)
+            rw [asked] at a; rw [a, b, ← List.append_assoc]; exact List.sublist_append_right _ _
+        · rename_i n; refine h.owed j k ?_; simp only [St.speaks, Bool.or_eq_true, beq_iff_eq] at e ⊢; rcases e with e | e; exact absurd e.symm n; exact .inr e
+      · intro l k; rw [asked_snoc, went_snoc]; simpa [asked, Calls.went] using h.went l k
+      · intro j k e g; rw [went_snoc]; simpa [Calls.went] using h.quiet j k (Nat.lt_trans lt e) g
+  | reach l k =>
+    simp only [Calls.step] at e; split at e <;> cases e; rename_i free; simp only [beq_iff_eq] at free
+    refine ⟨by rw [front_snoc]; exact h.front, hb, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    · rw [backs_snoc]; simpa [Calls.backs] using h.count
+    · intro k; rw [since_snoc]; exact h.out k
+    · intro k' l' e; dsimp only at e; split at e
+      · exact ho k' l' e
+      · rw [put_get] at e; split at e
+        · cases e; subst_vars; simp
+        · exact ho k' l' e
+    · intro l k; rw [asked_snoc]; simpa [asked] using h.asks l k
+    · intro l' c'; rw [text_snoc, h.said]; simp [text]
+    · intro l' c'; rw [text_snoc, h.told]; simp [text]
+    · intro j i e; rw [asked_snoc, went_snoc]; simp only [asked, Calls.went, List.flatMap_cons, List.flatMap_nil, List.append_nil]; split
+      · rename_i f; rw [if_pos f] at e; exact h.owed j i e
+      · rename_i f; rw [if_neg f] at e; rw [Table.put_at]; split
+        · simpa using h.went j i
+        · rename_i n; refine h.owed j i ?_; simp only [St.speaks, Bool.or_eq_true, beq_iff_eq] at e ⊢; rcases e with e | e; exact .inl e; rw [put_get] at e; split at e
+          · cases e; exact absurd ⟨rfl, ‹_›⟩ n
+          · exact .inr e
+    · intro l k; rw [asked_snoc, went_snoc]; simpa [asked, Calls.went] using h.went l k
+    · intro j i e g; rw [went_snoc]; have : s.own.getD i none ≠ some j := by
+        intro q; apply g; dsimp only; split; exact q; rw [put_get]; split
+        · subst_vars; rw [free] at q; cases q
+        · exact q
+      simpa [Calls.went] using h.quiet j i e this
+  | asks l k b =>
+    cases e; refine ⟨by rw [front_snoc]; exact h.front, hb, ?_, ?_, ho, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    · rw [backs_snoc]; simpa [Calls.backs] using h.count
+    · intro k; rw [since_snoc]; exact h.out k
+    · intro j i; rw [asked_snoc, Table.put_at]; obtain ⟨p, a⟩ := h.asks j i; refine ⟨p, ?_⟩; split
+      · rename_i q; obtain ⟨r, r'⟩ := q; subst r; subst r'; rw [a]; simp [asked]
+      · rename_i q; rw [a]; simp [asked]; intro a b; exact absurd ⟨a, b⟩ q
+    · intro l' c'; rw [text_snoc, h.said]; simp [text]
+    · intro l' c'; rw [text_snoc, Table.put_at]; split
+      · rename_i q; obtain ⟨r, r'⟩ := q; subst r; subst r'; rw [Array.toList_append, h.told]; congr 1; simp [text]
+      · rename_i q; rw [h.told]; simp [text]; intro a b; exact absurd ⟨a, b⟩ q
+    · intro j i e; have e : s.speaks j i = true := e; have w := h.owed j i e; rw [asked_snoc, went_snoc]; by_cases q : l = j ∧ k = i
+      · obtain ⟨r, r'⟩ := q; subst r; subst r'; dsimp only; rw [if_pos e, Table.put_at, if_pos ⟨rfl, rfl⟩]; simp only [asked, Calls.went, List.flatMap_cons, List.flatMap_nil, List.append_nil, and_self, if_true, Array.toList_append] at w ⊢; rw [← List.append_assoc]; exact w.append (List.Sublist.refl _)
+      · dsimp only; have z : Table.at (if s.speaks l k = true then s.owed.put l k (s.owed.at l k ++ b) else s.owed) j i = s.owed.at j i := by split; rw [Table.put_at, if_neg q]; rfl
+        rw [z]; simpa [asked, Calls.went, q] using w
+    · intro j i; rw [asked_snoc, went_snoc]; simp only [Calls.went, List.flatMap_cons, List.flatMap_nil, List.append_nil]; exact (h.went j i).trans (List.sublist_append_left _ _)
+    · intro l k e g; rw [went_snoc]; simpa [Calls.went] using h.quiet l k e g
+  | sent l k b =>
+    simp only [Calls.step] at e; split at e <;> cases e; rename_i ok; simp only [Bool.and_eq_true] at ok; obtain ⟨sp, pre⟩ := ok
+    have w := h.owed l k sp; rw [after pre, ← List.append_assoc] at w
+    refine ⟨by rw [front_snoc]; exact h.front, hb, ?_, ?_, ho, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    · rw [backs_snoc]; simpa [Calls.backs] using h.count
+    · intro i; rw [since_snoc, put_get]; dsimp only; by_cases q : k = i
+      · subst q; rw [if_pos rfl, if_pos rfl, Array.toList_append, h.out]
+      · rw [if_neg q, if_neg q]; exact h.out i
+    · intro l k; rw [asked_snoc]; simpa [asked] using h.asks l k
+    · intro l' c'; rw [text_snoc, h.said]; simp [text]
+    · intro l' c'; rw [text_snoc, h.told]; simp [text]
+    · intro j i e; rw [asked_snoc, went_snoc, Table.put_at]; by_cases q : l = j ∧ k = i
+      · obtain ⟨r, r'⟩ := q; subst r; subst r'; simpa [asked, Calls.went] using w
+      · simpa [asked, Calls.went, q] using h.owed j i e
+    · intro j i; rw [asked_snoc, went_snoc]; by_cases q : l = j ∧ k = i
+      · obtain ⟨r, r'⟩ := q; subst r; subst r'; simpa [asked, Calls.went] using (List.sublist_append_left _ _).trans w
+      · simpa [asked, Calls.went, q] using h.went j i
+    · intro j i e g; rw [went_snoc, h.quiet j i e g]; simp only [Calls.went, List.flatMap_cons, List.flatMap_nil, List.append_nil, List.nil_append]; rw [if_neg]; rintro ⟨r, r'⟩; subst r; subst r'
+      simp only [St.speaks, Bool.or_eq_true, beq_iff_eq] at sp; rcases sp with sp | sp; exact absurd sp (Nat.ne_of_gt e); exact g sp
+  | back k b =>
+    cases e; refine ⟨by rw [front_snoc]; exact h.front, ?_, ?_, ?_, ho, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    · intro n k' q b' e; dsimp only at e; rw [Array.getElem?_push] at e; split at e
+      · cases e; exact ⟨t, [], rfl, by rw [← h.count]; symm; assumption, h.out k⟩
+      · exact hb n k' q b' e
+    · rw [backs_snoc]; simp [Calls.backs, h.count]
+    · intro i; rw [since_snoc, put_get]; dsimp only; by_cases q : k = i
+      · subst q; rw [if_pos rfl, if_pos rfl]
+      · rw [if_neg q, if_neg q]; exact h.out i
+    · intro l k; rw [asked_snoc]; simpa [asked] using h.asks l k
+    · intro l' c'; rw [text_snoc, h.said]; simp [text]
+    · intro l' c'; rw [text_snoc, h.told]; simp [text]
+    · intro l k e; rw [asked_snoc, went_snoc]; simpa [asked, Calls.went] using h.owed l k e
+    · intro l k; rw [asked_snoc, went_snoc]; simpa [asked, Calls.went] using h.went l k
+    · intro l k e g; rw [went_snoc]; simpa [Calls.went] using h.quiet l k e g
+  | hears l k n how =>
+    obtain ⟨⟨k', q, b⟩, hn, e⟩ := bind_some e; obtain ⟨m, hm, e⟩ := bind_some e
+    have z : ∀ x o, (∃ p, asked l k t = p ++ x.toList) → Inv (t ++ [.hears l k n how]) { s with asks := s.asks.put l k x, other := o } := fun x o a => by
+      refine ⟨by rw [front_snoc]; exact h.front, hb, ?_, ?_, ho, ?_, ?_, ?_, ?_, ?_, ?_⟩
+      · rw [backs_snoc]; simpa [Calls.backs] using h.count
+      · intro k; rw [since_snoc]; exact h.out k
+      · intro j i; rw [asked_snoc, Table.put_at]; split
+        · rename_i q; obtain ⟨r, r'⟩ := q; subst r; subst r'; simpa [asked] using a
+        · simpa [asked] using h.asks j i
+      · intro l' c'; rw [text_snoc, h.said]; simp [text]
+      · intro l' c'; rw [text_snoc, h.told]; simp [text]
+      · intro l k e; rw [asked_snoc, went_snoc]; simpa [asked, Calls.went] using h.owed l k e
+      · intro l k; rw [asked_snoc, went_snoc]; simpa [asked, Calls.went] using h.went l k
+      · intro l k e g; rw [went_snoc]; simpa [Calls.went] using h.quiet l k e g
+    obtain ⟨p, a⟩ := h.asks l k; split at e
+    · split at e <;> cases e
+      · have pre : q.isPrefixOf (s.asks.at l k) = true := ‹_›; exact z _ _ ⟨p ++ q.toList, by rw [a, after pre]; simp⟩
+      · exact z _ _ ⟨asked l k t, by simp⟩
+    · cases e
+
+theorem holds {t s} (h : check t = some s) : Inv t s := by
+  have : ∀ (b a : List Deed) (s₀ : St), Inv a s₀ → run s₀ b = some s → Inv (a ++ b) s := by
+    intro b; induction b with
+    | nil => intro a s₀ i e; cases e; rw [List.append_nil]; exact i
+    | cons x b ih => intro a s₀ i e; simp only [run, List.foldlM_cons] at e; obtain ⟨s₁, e₁, e⟩ := bind_some e; have := ih (a ++ [x]) s₁ (i.step e₁) e; simpa using this
+  simpa using this t [] {} Inv.start h
+
+/-- What was before one of the deeds, and what the check made of it. -/
+theorem at_it {t₀ d t₁ s} (h : check (t₀ ++ d :: t₁) = some s) : ∃ s₀ s₁, Inv t₀ s₀ ∧ step s₀ d = some s₁ ∧ run s₁ t₁ = some s := by
+  simp only [check, run, List.foldlM_append, List.foldlM_cons] at h; obtain ⟨s₀, e₀, h⟩ := bind_some h; obtain ⟨s₁, e₁, h⟩ := bind_some h; exact ⟨s₀, s₁, holds e₀, e₁, h⟩
+
+/-! ## What a yes means -/
+
+/-- **Nothing is made up.** What a version is told in a call has come from outside before, and is as it was, but for names. -/
+theorem nothing_made_up {t₀ t₁ s l k n how} (h : check (t₀ ++ .hears l k n how :: t₁) = some s) : ∃ k' b m, (backs t₀)[n]? = some (k', b) ∧ change (.data b) how = some m := by
+  obtain ⟨s₀, s₁, i, e, _⟩ := at_it h; obtain ⟨⟨k', q, b⟩, hn, e⟩ := bind_some e; obtain ⟨m, hm, _⟩ := bind_some e
+  obtain ⟨a, c, r, len, _⟩ := i.backs n k' q b hn; refine ⟨k', b, m, ?_, hm⟩
+  have z : backs (a ++ .back k' b :: c) = backs a ++ (k', b) :: backs c := by unfold Calls.backs; rw [List.filterMap_append]; rfl
+  rw [r, z, ← len, List.getElem?_append_right (Nat.le_refl _), Nat.sub_self]; rfl
+
+/-- **Only who is in front** asks somebody outside, or who called there itself while it was out of sight. -/
+theorem only_who_is_in_front {t₀ t₁ s l k b} (h : check (t₀ ++ .sent l k b :: t₁) = some s) : l = front t₀ ∨ .reach l k ∈ t₀ := by
+  obtain ⟨s₀, s₁, i, e, _⟩ := at_it h; simp only [step] at e; split at e <;> cases e; rename_i ok _; rw [Bool.and_eq_true] at ok; have ok := ok.1; simp only [St.speaks, Bool.or_eq_true, beq_iff_eq] at ok
+  rcases ok with e | e; exact .inl (i.front ▸ e); exact .inr (i.own k l e)
+
+/-- **Nothing twice.** What went outside is what the version said there, in that order, and nothing of it went there twice. -/
+theorem nothing_twice {t s} (h : check t = some s) (l k : Nat) : (went l k t).Sublist (asked l k t) := (holds h).went l k
+
+theorem other_stays {t s s'} (h : run s t = some s') : ∀ x ∈ s.other, x ∈ s'.other := by
+  induction t generalizing s with
+  | nil => cases h; exact fun _ => id
+  | cons d t ih =>
+    simp only [run, List.foldlM_cons] at h; obtain ⟨s₁, e, h⟩ := bind_some h; intro x hx; refine ih h x ?_; cases d with
+    | act a => cases a <;> simp only [step] at e <;> (try split at e) <;> cases e <;> exact hx
+    | reach _ _ => simp only [step] at e; split at e <;> cases e; exact hx
+    | asks _ _ _ => cases e; exact hx
+    | sent _ _ _ => simp only [step] at e; split at e <;> cases e; exact hx
+    | back _ _ => cases e; exact hx
+    | hears _ _ _ _ => obtain ⟨_, _, e⟩ := bind_some e; obtain ⟨_, _, e⟩ := bind_some e; split at e; split at e <;> cases e; exact hx; exact List.mem_cons_of_mem _ hx; cases e
+
+/-- **The same question.** Whoever is told an answer has asked, in the same words, what was asked outside for it. That holds for all that the
+check does not name. -/
+theorem the_same_question {t₀ t₁ s l k n how} (h : check (t₀ ++ .hears l k n how :: t₁) = some s) (o : (l, k, n) ∉ s.other) :
+    ∃ k' b a c, t₀ = a ++ .back k' b :: c ∧ (backs a).length = n ∧ Part (since k' a) (asked l k t₀) := by
+  obtain ⟨s₀, s₁, i, e, r⟩ := at_it h; obtain ⟨⟨k', q, b⟩, hn, e⟩ := bind_some e; obtain ⟨m, hm, e⟩ := bind_some e; split at e
+  case isFalse => cases e
+  obtain ⟨a, c, x, len, w⟩ := i.backs n k' q b hn; refine ⟨k', b, a, c, x, len, ?_⟩; split at e <;> cases e
+  · have p : q.isPrefixOf (s₀.asks.at l k) = true := ‹_›; obtain ⟨y, z⟩ := i.asks l k; rw [z, after p, w]; exact ⟨y, _, by rw [List.append_assoc]⟩
+  · exact absurd (other_stays r _ (List.mem_cons_self ..)) o
+
+theorem there {a : Array α} {d : α} {i : Nat} (h : i < a.size) : a.getD i d = a[i] := by simp [Array.getD, h]
+/-- Which pieces a deed puts in place of others, and for whom. -/
+def renames (t : List Deed) : Deed → Option (Nat × List Piece) | .act (.came _ _ how) => some (front t, how) | .act (.give l _ _ how) => some (l, how) | .hears l _ _ how => some (l, how) | _ => none
+
+/-- **Names of its own.** A name that is put in place of another one was given before by the version that it is for. -/
+theorem names_of_its_own {t₀ d t₁ s l how a b} (h : check (t₀ ++ d :: t₁) = some s) (r : renames t₀ d = some (l, how)) (p : .name a b ∈ how) :
+    ∃ call c, Part b.toList (text l call c t₀) := by
+  obtain ⟨s₀, s₁, i, e, _⟩ := at_it h; have k : s₀.named l how = true := by
+    cases d with
+    | act a => cases a <;> simp only [renames, Option.some.injEq, Prod.mk.injEq, reduceCtorEq] at r <;> obtain ⟨r, r'⟩ := r <;> subst r <;> subst r' <;> simp only [step] at e <;> split at e <;> cases e
+               · rw [← i.front]; assumption
+               · assumption
+    | hears l' k n how' => simp only [renames, Option.some.injEq, Prod.mk.injEq] at r; obtain ⟨r, r'⟩ := r; subst r; subst r'; obtain ⟨_, _, e⟩ := bind_some e; obtain ⟨_, _, e⟩ := bind_some e; split at e; assumption; cases e
+    | _ => cases r
+  simp only [St.named, List.all_eq_true] at k; have k := k _ p; simp only [St.knows, Bool.or_eq_true, Array.any_eq_true] at k
+  rcases k with ⟨c, lt, k⟩ | ⟨c, lt, k⟩
+  · refine ⟨false, c, ?_⟩; rw [← i.said]; unfold Table.at; rw [there lt]; exact isPart_is k
+  · refine ⟨true, c, ?_⟩; rw [← i.told]; unfold Table.at; rw [there lt]; exact isPart_is k
+
+#print axioms nothing_made_up
+#print axioms only_who_is_in_front
+#print axioms nothing_twice
+#print axioms the_same_question
+#print axioms names_of_its_own
+end Calls
+
 /-! ## Reading what midair wrote down
 
 One act after the other: a byte that says which one, numbers with four bytes each, and texts with their length before them. -/
@@ -902,16 +1317,22 @@ def message : Read (Msg × List Piece) := do
   let n ← num; let mut how := #[]
   for _ in [0:n] do how := how.push (← match ← byte with | 0 => Piece.same <$> text | 1 => Piece.name <$> text <*> text | 2 => Piece.size <$> text <*> text | _ => failure)
   return (m, how.toList)
-def act : Read Act := do match ← byte with
-  | 0 => let c ← num; let (m, how) ← message; return .came c m how
-  | 1 => return .begin
-  | 2 => let l ← num; let c ← num; let (m, how) ← message; return .give l c m how
-  | 3 => return .said (← num) (← num) (← text)
-  | 4 => return .told (← num) (← text)
-  | 5 => return .turn (← num)
+open Calls in
+def act : Read Deed := do match ← byte with
+  | 0 => let c ← num; let (m, how) ← message; return .act (.came c m how)
+  | 1 => return .act .begin
+  | 2 => let l ← num; let c ← num; let (m, how) ← message; return .act (.give l c m how)
+  | 3 => return .act (.said (← num) (← num) (← text))
+  | 4 => return .act (.told (← num) (← text))
+  | 5 => return .act (.turn (← num))
+  | 6 => return .reach (← num) (← num)
+  | 7 => return .asks (← num) (← num) (← text)
+  | 8 => return .sent (← num) (← num) (← text)
+  | 9 => return .back (← num) (← text)
+  | 10 => let l ← num; let k ← num; let n ← num; let (_, how) ← message; return .hears l k n how
   | _ => failure
 /-- All acts, in order. Nothing may be left over. -/
-def acts (b : ByteArray) : Option (List Act) := Id.run do
+def acts (b : ByteArray) : Option (List Calls.Deed) := Id.run do
   let mut i := 0; let mut all := #[]
   for _ in [0:b.size] do
     if i ≥ b.size then break
@@ -921,10 +1342,17 @@ def acts (b : ByteArray) : Option (List Act) := Id.run do
 def Act.say : Act → String
   | .came c _ _ => s!"something came in on connection {c}" | .begin => "a life began" | .give l c _ _ => s!"life {l} got something on connection {c}"
   | .said l c b => s!"life {l} said {b.size} bytes on connection {c}" | .told c b => s!"connection {c} was told {b.size} bytes" | .turn l => s!"life {l} took over"
-/-- Which act was the first that may not be. -/
-def wrong (t : List Act) : String := Id.run do
-  let mut s := first; let mut k := 0; for a in t do
-    match step s a with | some s' => s := s'; k := k + 1 | none => return s!"no, at act {k}: {a.say}, and it was not the time for that"
+def Calls.Deed.say : Calls.Deed → String
+  | .act a => a.say | .reach l k => s!"life {l} got through in call {k}" | .asks l k b => s!"life {l} said {b.size} bytes in call {k}" | .sent l k b => s!"{b.size} bytes of life {l} went out in call {k}"
+  | .back k b => s!"{b.size} bytes came back in call {k}" | .hears l k n _ => s!"life {l} was told answer {n} in call {k}"
+/-- What is only about what comes in and is answered. -/
+def plain (t : List Calls.Deed) : List Act := t.filterMap fun | .act a => some a | _ => none
+/-- Which deed was the first that may not be. -/
+def wrong (t : List Calls.Deed) : String := Id.run do
+  let mut s := first; let mut c : Calls.St := {}; let mut k := 0; for d in t do
+    match Calls.step c d with | some c' => c := c' | none => return s!"no, at act {k}: {d.say}, and that may not be{match d with | .act _ | .hears .. => ", unless a name in it is one that nobody had given" | _ => ""}"
+    if let .act a := d then match step s a with | some s' => s := s' | none => return s!"no, at act {k}: {a.say}, and it was not the time for that"
+    k := k + 1
   return "no"
 
 end Midair.Life
@@ -932,7 +1360,9 @@ open Midair.Life in
 def main (args : List String) : IO UInt32 := do
   let mut bad : UInt32 := 0; for a in args do
     let t ← match acts (← IO.FS.readBinFile a) with | some t => pure t | none => IO.println s!"{a}: no, it cannot be read"; bad := 1; continue
-    match check t with
-    | none => IO.println s!"{a}: {wrong t}"; bad := 1
-    | some s => let n := (t.filter fun | .turn _ => true | _ => false).length; let m := s.mixed.eraseDups; IO.println s!"{a}: yes. {(arrived t).length} things came in on {s.outs.size} connections, {n} updates, {if m.isEmpty then "every answer from one version" else s!"answers from more than one version on {m}"}"
+    match check (plain t), Calls.check t with
+    | some s, some c =>
+      let n := (plain t).countP fun | .turn _ => true | _ => false; let m := s.mixed.eraseDups; let own := (c.own.toList.filterMap id).length; let told := t.countP fun | .hears .. => true | _ => false
+      IO.println s!"{a}: yes. {(arrived (plain t)).length} things came in on {s.outs.size} connections, {n} updates, {if m.isEmpty then "every answer from one version" else s!"answers from more than one version on {m}"}; {c.backs.size} answers came from outside, {told} times a version was told one, {c.other.length} of them after another question, and {own} calls were made before their time"
+    | _, _ => IO.println s!"{a}: {wrong t}"; bad := 1
   return bad
