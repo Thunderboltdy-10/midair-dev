@@ -57,8 +57,8 @@ export function flow(roles) {
   };
   const enter = (f, objs, list, unit, n) => { // a function of the program is called
     const u = f.unit; if (!u.arrow) add(of(self, u), objs); const ps = u.node.params;
-    for (const [i, p] of ps.entries()) { if (p.type === 'RestElement') { const o = make(p, () => new Obj('obj', f.role, { node: p, unit: u })); for (const a of list.slice(i)) add(o.all, a.vals); bind(p.argument, new Set([o]), u, null); } else { const a = list[i]; bind(p, a?.vals ?? new Set(), u, a ? a.expr : { type: 'Nothing' }); } }
-    if (last) { for (const [i, a] of list.entries()) for (const v of u.params[i] ?? []) { let l = args.get(v); if (!l) args.set(v, l = []); l.push({ expr: a.expr, unit }); } calls.push({ from: unit, to: u, n }); }
+    for (const [i, p] of ps.entries()) { if (p.type === 'RestElement') { const o = make(p, () => new Obj('obj', f.role, { node: p, unit: u })); for (const a of list.slice(i)) add(o.all, a.vals); bind(p.argument, new Set([o]), u, null); } else { const a = list[i]; bind(p, a?.vals ?? new Set(), u, { type: 'Given', unit: u, i }); } }
+    if (last) { for (const [i, a] of list.entries()) for (const v of u.params[i] ?? []) { let l = args.get(v); if (!l) args.set(v, l = []); l.push({ expr: a.expr, unit }); } calls.push({ from: unit, to: u, n, list }); }
     if (u.async) { const o = make('promise' + unitId(u), () => new Obj('promise', f.role, { unit: u, node: u.node })); add(o.all, of(ret, u)); return new Set([o]); } return of(ret, u);
   };
   const ids = new Map(), unitId = (u) => { let i = ids.get(u); if (i === undefined) ids.set(u, i = ids.size); return i; };
@@ -114,7 +114,7 @@ export function flow(roles) {
   function application(n, unit) {
     const c = n.callee.type === 'ChainExpression' ? n.callee.expression : n.callee, list = n.arguments.map((a) => a.type === 'SpreadElement' ? { spread: true, expr: a.argument, vals: (() => { const s = new Set(); for (const o of ev(a.argument, unit)) for (const x of load(o, null)) s.add(x); return s; })() } : { expr: a, vals: ev(a, unit) });
     const given = () => { const s = new Set(); for (const a of list) add(s, a.vals); return s; };
-    const atOnce = (fns, vals, extra = null) => { const out = new Set(); for (const f of fns) if (f.kind === 'fn') add(out, enter(f, new Set(), [0, 1, 2, 3].map((i) => ({ vals, expr: extra ?? { type: 'Any', i } })), unit, n)); else if (f === world) out.add(world); return out; };
+    const atOnce = (fns, vals, extra = null) => { const out = new Set(); for (const f of fns) if (f.kind === 'fn') add(out, enter(f, new Set(), [0, 1, 2, 3].map((i) => ({ vals, expr: extra ?? { type: 'Each', of: n.callee.object ?? n, i, unit } })), unit, n)); else if (f === world) out.add(world); return out; };
     const g = globalName(c) ?? (c.type === 'MemberExpression' ? globalName(c.object) : null);
     // The other processes of the application: `midair.connect('role')` gives the end of a connection.
     if (g === 'midair' && c.type === 'MemberExpression') { const to = n.arguments[0]?.type === 'Literal' ? n.arguments[0].value : null; if (key(c) === 'connect') return new Set([make(`port ${role} ${to}`, () => new Obj('port', role, { to }))]); return new Set([world]); }

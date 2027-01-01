@@ -21,7 +21,8 @@ export function* names(p) {
 }
 
 export function read(text, file = 'app.js') {
-  const comments = []; const ast = parse(text, { ecmaVersion: 'latest', sourceType: 'module', allowReturnOutsideFunction: true, allowHashBang: true, onComment: comments });
+  const tokens = []; const ast = parse(text, { ecmaVersion: 'latest', sourceType: 'module', allowReturnOutsideFunction: true, allowHashBang: true, onToken: tokens });
+  const up = [ast]; for (let n; (n = up.pop());) for (const x of inside(n)) { x.parent = n; up.push(x); }
   const top = new Unit(ast, null), units = [top], globals = new Set(), dynamic = [];
   const scope = (up, unit, fn) => ({ up, unit, fn, has: new Map() });
   const put = (s, name, kind, decl) => { let v = s.has.get(name); if (!v) { v = new Var(name, s.unit, kind, s); v.decl = decl; s.has.set(name, v); s.unit.vars.push(v); } return v; };
@@ -76,5 +77,5 @@ export function read(text, file = 'app.js') {
   };
   const s = scope(null, top, true); vars(ast, s); walk(ast, s, top); top.scope = s;
   for (const u of units) if (u.generator) u.fixed ??= 'a generator';
-  return { text, file, ast, top, units, globals, dynamic: dynamic.length > 0 };
+  return { text, file, tokens, ast, top, units, globals, dynamic: dynamic.length > 0 };
 }

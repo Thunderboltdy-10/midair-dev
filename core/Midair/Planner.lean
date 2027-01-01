@@ -68,11 +68,10 @@ def propose (a b : Map) : Plan := Id.run do
     else (match c.came (x - n) with | some i => [i] | none => []) ++ ((ub[x - n]?).getD []).map (n + ·)) seeds
   let c := { c with touchedA := both.extract 0 n, touchedB := both.extract n (n + m) }
   let mut fill := []
-  if c.newCells b then
-    for j in [0:m] do
-      if let some q := b.at? j then
-        if q.unknown || q.hidden && q.kind != .contract then fill := j :: fill
-        if q.kind == .cell && (c.came j).isNone then fill := q.writes.map (·.1) ++ fill
+  for j in [0:m] do
+    if let some q := b.at? j then
+      if q.wild && (c.newCells b || !c.wasWild a j q) || q.unknown && c.newCells b then fill := j :: fill
+      if q.kind == .cell && (c.came j).isNone then fill := q.writes.map (·.1) ++ fill
   return { c with fresh := spread m edges (fun x => (ub[x]?).getD []) fill }
 
 /-! ## What the plan comes to -/

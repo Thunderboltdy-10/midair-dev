@@ -1,0 +1,208 @@
+// Writes down what the flow analysis found, in the form that the core reads: every part of the application, what it can reach, and what fills each cell.
+import { createHash } from 'node:crypto';
+import { inside, names, read } from './scope.js';
+import { flow, key, AT_ONCE } from './flow.js';
+
+const hash = (s) => createHash('sha256').update(s).digest('hex').slice(0, 32);
+const ROOT = 1, UNKNOWN = 2, HIDDEN = 4, UNCOUNTED = 8, LATE = 16;
+/** A wait that ends by itself. What is handed to one of these is called once and then forgotten. */
+const ONCE = new Set(['setTimeout', 'setImmediate', 'queueMicrotask', 'requestAnimationFrame', 'requestIdleCallback', 'nextTick']);
+/** What a page or a system keeps for a program through its methods: who changes it, and who can see that. Plain properties need no such list. */
+const KEPT = { class: [/^(add|remove|toggle|replace)$/, /^contains$/], attribute: [/^(setAttribute|removeAttribute|toggleAttribute)$/, /^(getAttribute|hasAttribute|getAttributeNames)$/], item: [/^(setItem|removeItem)$/, /^getItem$/], property: [/^(setProperty|removeProperty)$/, /^getPropertyValue$/],
+  tree: [/^(append|prepend|before|after|appendChild|insertBefore|replaceChildren|replaceWith|replaceChild|removeChild|insertAdjacentHTML|insertAdjacentElement|insertAdjacentText|remove)$/, /^(querySelectorAll|getElementsByClassName|getElementsByTagName|closest|matches|contains|indexOf)$/] };
+const TREE = /^(children|childNodes|firstChild|lastChild|firstElementChild|lastElementChild|nextSibling|previousSibling|nextElementSibling|previousElementSibling|parentNode|parentElement|childElementCount|innerHTML|outerHTML|textContent|innerText)$/, TREE_SET = /^(innerHTML|outerHTML|textContent|innerText)$/;
+
+const literal = (n) => n && (n.type === 'Literal' && !n.regex || n.type === 'UnaryExpression' && ['-', '+', '!', 'void'].includes(n.operator) && literal(n.argument) || n.type === 'TemplateLiteral' && !n.expressions.length);
+/** Makes something, and can neither notice nor change anything else. */
+const pure = (n) => !n || literal(n) || n.type === 'ArrowFunctionExpression' || n.type === 'FunctionExpression' || n.type === 'ArrayExpression' && n.elements.every(pure) || n.type === 'ObjectExpression' && n.properties.every((p) => p.type === 'Property' && !p.computed && pure(p.value))
+  || n.type === 'Literal' || n.type === 'NewExpression' && n.callee.type === 'Identifier' && !n.callee.ref && /^(Map|Set|WeakMap|WeakSet)$/.test(n.callee.name) && !n.arguments.length || n.type === 'NewExpression' && n.callee.type === 'MemberExpression' && n.callee.object.name === 'Intl' && !n.callee.object.ref && n.arguments.every(pure)
+  || n.type === 'ClassExpression' && !n.superClass && n.body.body.every((m) => m.type !== 'StaticBlock' && !m.static && !m.computed);
+
+/** @param {{role: string, text: string, file?: string}[]} files one built file for each process @param {{app: string, build: string}} about */
+export function describe(files, { app, build }) {
+  const roles = files.map((f) => ({ role: f.role, prog: read(f.text, f.file ?? f.role + '.js') })), F = flow(roles), W = F.world;
+  const progOf = new Map(), nameOf = new Map(), varName = new Map(), inline = new Map(), stmtOf = new Map(), units = [];
+  const stores = new Map(), count = (m, k, v) => { let l = m.get(k); if (!l) m.set(k, l = []); l.push(v); };
+  for (const s of F.stores) if (s.v) count(stores, s.v, s);
+
+  // Names. They come from what the developer wrote, never from a place in the text or the order of things.
+  const src = (n) => progOf.get(n).text.slice(n.start, n.end);
+  const label = (n) => n.type === 'Identifier' ? n.name : n.type === 'MemberExpression' && !n.computed ? `${label(n.object)}.${n.property.name}` : n.type === 'ThisExpression' ? 'this' : n.type === 'CallExpression' ? `${label(n.callee)}(${n.arguments.map((a) => a.type === 'Literal' ? a.raw : '').join()})` : '';
+  const hint = (n) => { if (n.id) return n.id.name; const p = n.parent; if (!p) return '';
+    if (p.type === 'VariableDeclarator' && p.init === n && p.id.type === 'Identifier') return p.id.name; if (p.type === 'AssignmentExpression') return label(p.left); if (p.type === 'AssignmentPattern') return label(p.left);
+    if (p.type === 'Property') return (p.kind === 'init' ? '' : p.kind + ' ') + (p.computed ? '[]' : String(p.key.name ?? p.key.value)) + (p.parent.type === 'ObjectExpression' && hint(p.parent) ? '@' + hint(p.parent) : '');
+    if (p.type === 'MethodDefinition' || p.type === 'PropertyDefinition') return `${hint(p.parent.parent)}.${p.static ? 'static ' : ''}${p.kind === 'get' || p.kind === 'set' ? p.kind + ' ' : ''}${p.computed ? '[]' : p.key.name ?? p.key.value}`;
+    if (p.type === 'CallExpression' || p.type === 'NewExpression') { const i = p.arguments.indexOf(n); return i < 0 ? '' : `${label(p.callee)}(${p.arguments.slice(0, i).map((a) => a.type === 'Literal' ? a.raw : '').join()})#${i}`; }
+    return p.type === 'ReturnStatement' ? 'return' : p.type === 'AwaitExpression' || p.type === 'ConditionalExpression' || p.type === 'LogicalExpression' ? hint(p) : ''; };
+  for (const { role, prog } of roles) { const all = [prog.ast]; for (let n; (n = all.pop());) { progOf.set(n, prog); for (const x of inside(n)) all.push(x); } nameOf.set(prog.top, role + ':'); prog.top.role = role; for (const u of prog.units) { u.role = role; u.prog = prog; if (!u.top) units.push(u); } }
+
+  /** The text of a piece of code with the full names of everything it refers to, and without the functions inside it, which are parts of their own. */
+  const text = (n, unit, deep = false) => {
+    const prog = progOf.get(n), put = new Map();
+    const look = (x) => { if (x !== n && x.unit && !deep) { put.set(x.start, [x.end, `{fn ${nameOf.get(x.unit) ?? hint(x)}}`]); return; } if (x.type === 'Identifier' && x.ref) { const s = x.ref, k = inline.has(s) ? `(${text(inline.get(s), unit)})` : s.unit !== unit || s.unit.top ? '$' + varName.get(s) : null; if (k) { const p = x.parent; put.set(x.start, [x.end, p?.type === 'Property' && p.shorthand ? `${x.name}: ${k}` : k]); } } for (const y of inside(x)) look(y); };
+    look(n); const out = []; let line = null, i = first(prog.tokens, n.start);
+    for (; i < prog.tokens.length && prog.tokens[i].start < n.end;) { const t = prog.tokens[i], p = put.get(t.start); if (line !== null && prog.text.slice(line, t.start).includes('\n')) out.push('\n'); if (p && p[0] > t.start) { out.push(p[1]); line = p[0]; while (i < prog.tokens.length && prog.tokens[i].start < p[0]) i++; } else { out.push(prog.text.slice(t.start, t.end)); line = t.end; i++; } } return out.join(' ');
+  };
+  const first = (t, at) => { let lo = 0, hi = t.length; while (lo < hi) { const m = lo + hi >> 1; if (t[m].start < at) lo = m + 1; else hi = m; } return lo; };
+  // A variable that never changes and begins with a plain value is that value.
+  for (const { prog } of roles) for (const u of prog.units) { for (const v of u.vars) { const d = v.decl; if (v.kind === 'const' && d?.type === 'VariableDeclarator' && d.id.type === 'Identifier' && literal(d.init)) inline.set(v, d.init); v.outer = v.scope === prog.top.scope; } }
+  const nameUnit = (u) => [nameOf.get(u.up) + (u.up.top ? '' : '/'), hint(u.node)];
+  const nameVars = (u) => { const seen = new Map(), at = nameOf.get(u); for (const v of u.vars) { const k = (seen.get(v.name) ?? 0) + 1; seen.set(v.name, k); varName.set(v, `${at}${u.top ? '' : '.'}${v.name}${k > 1 ? '#' + k : ''}`); } };
+  const nameKids = (u) => { nameVars(u); const by = new Map(); for (const k of u.kids) { const [b, h] = nameUnit(k); count(by, b + h, k); }
+    for (const [n, l] of by) { if (l.length === 1 && !n.endsWith('/') && !n.endsWith(':')) { nameOf.set(l[0], n); continue; } const same = new Map(); for (const k of l) { const own = `${n}~${hash(text(k.node, k, true)).slice(0, 10)}`, c = (same.get(own) ?? 0) + 1; same.set(own, c); nameOf.set(k, own + (c > 1 ? '+' + c : '')); } }
+    for (const k of u.kids) nameKids(k); };
+  for (const { prog } of roles) nameKids(prog.top);
+  const siteName = new Map(); { const by = new Map(); for (const o of F.objs) if (o.kind !== 'fn' && o.kind !== 'port') { const u = o.unit; count(by, (u ? nameOf.get(u) : o.role + ':') + '{' + (o.event ? 'message' : o.kind === 'resolver' ? 'resolver' : o.cls ? 'new ' + hint(o.cls.node) : o.node ? hint(o.node) : '') + '}', o); } for (const [n, l] of by) for (const o of l) siteName.set(o, l.length === 1 ? n : `${n}~${o.node ? hash(text(o.node, o.unit ?? null, true)).slice(0, 10) + (l.filter((x) => x !== o && x.node && src(x.node) === src(o.node)).length ? '+' + l.indexOf(o) : '') : l.indexOf(o)}`); }
+  const unitObj = new Map(); for (const o of F.objs) if (o.kind === 'fn') unitObj.set(o.unit, o);
+
+  // What is still there when nothing is going on: what the variables of the program lead to, and what is held outside.
+  const lasting = new Set(), todo = []; const keep = (x) => { if (x !== W && !lasting.has(x)) { lasting.add(x); todo.push(x); } };
+  for (const { prog } of roles) for (const v of prog.top.vars) if (v.outer || v.inner) keep(v); for (const o of F.objs) if (o.out || o.kind === 'port') keep(o);
+  const isVar = (x) => x.scope !== undefined && x.unit !== undefined && !x.kind?.startsWith?.('obj') && x.fields === undefined;
+  for (let x; (x = todo.pop());) { if (isVar(x)) for (const o of F.held.get(x) ?? []) keep(o); else { for (const s of x.fields.values()) s.forEach(keep); if (x.kind !== 'promise') x.all.forEach(keep); if (x.cls) for (let c = x.cls; c; c = c.up) for (const m of c.methods.values()) m.forEach(keep); if (x.methods) for (const m of x.methods.values()) m.forEach(keep); if (x.kind === 'fn') { for (const v of x.unit.holds) keep(v); if (x.unit.arrow && x.unit.self) for (const o of F.self.get(outerThis(x.unit)) ?? []) keep(o); } } }
+  function outerThis(u) { while (u.arrow && u.up) u = u.up; return u; }
+  /** Does this variable keep something between one piece of work and the next? */
+  const changed = (v) => (stores.get(v) ?? []).length > 0, isCell = (v) => lasting.has(v) && !inline.has(v) && !(['function', 'class', 'self'].includes(v.kind) && !changed(v));
+  const fieldCell = (o, f) => `${siteName.get(o)}.${f ?? '*'}`, hasCells = (o) => lasting.has(o) && o.kind !== 'fn' && o.kind !== 'port' && o.kind !== 'resolver' && o.kind !== 'promise';
+
+  // Which code can be begun from which.
+  const next = new Map(), entries = new Map(); const ownerOf = (unit, n) => unit && !unit.top ? unit : n ? statement(n) : null;
+  function statement(n) { while (n && n.parent && n.parent.type !== 'Program') n = n.parent; return n; }
+  const link = (from, to, n) => { if (!from || !to) return; let s = next.get(from); if (!s) next.set(from, s = new Set()); s.add(to); if (n) count(entries, n, to); };
+  for (const c of F.calls) if (c.from) link(ownerOf(c.from, c.n), c.to, c.n);
+  const handlers = new Map(); for (const o of F.objs) if (o.kind === 'port') handlers.set(`${o.to}>${o.role}`, [...(o.fields.get('onmessage') ?? [])].filter((x) => x.kind === 'fn').map((x) => x.unit));
+  for (const s of F.sends) for (const h of handlers.get(`${s.from}>${s.to}`) ?? []) link(ownerOf(s.unit, s.expr), h, s.expr.parent);
+  const reach = (x) => { const seen = new Set([x]), l = [x]; for (let y; (y = l.pop());) for (const z of next.get(y) ?? []) if (!seen.has(z)) { seen.add(z); l.push(z); } return seen; };
+  const isRoot = (u) => !!unitObj.get(u)?.out;
+
+  // What the program itself puts into a page or a system, and what it asks back later.
+  const begun = new Set(); for (const u of units) if (isRoot(u) || [...handlers.values()].some((l) => l.includes(u))) for (const x of reach(u)) begun.add(x);
+  const asked = new Set(), unitAt = new Map();
+  for (const r of F.reads) if (r.objs.has(W) && r.f !== null && begun.has(r.unit)) { asked.add(`${r.unit.role}:.${r.f}`); if (r.f === 'className') asked.add(r.unit.role + ':class'); if (TREE.test(r.f)) asked.add(r.unit.role + ':tree'); }
+  const methods = (u, f) => { const l = [u.top ? null : u.node.body]; for (let n; (n = l.pop());) { if (n.type === 'CallExpression' && n.callee.type === 'MemberExpression' && (F.pts.get(n.callee.object)?.has(W))) f(key(n.callee), n); for (const x of inside(n)) if (!x.unit) l.push(x); } };
+  for (const u of units) if (begun.has(u)) methods(u, (m, n) => { if (m === null) return; for (const k in KEPT) if (KEPT[k][1].test(m)) asked.add(`${u.role}:${k}`); if (/^(querySelector|querySelectorAll|closest|matches)$/.test(m)) { const a = n.arguments[0]; if (a?.type !== 'Literal' || !/^#[\w-]+$/.test(a.value)) for (const k of ['class', 'attribute', 'tree']) asked.add(`${u.role}:${k}`); } if (/^getElementsByClassName$/.test(m)) asked.add(u.role + ':class'); });
+
+  // ---- What a value is made from ------------------------------------------------------------------------------------------------------
+  const deepMemo = new Map(), deep = (u) => { let d = deepMemo.get(u); if (!d) { const l = [...reach(u)].map((x) => x.type ? text(x, x) : `${nameOf.get(x)}=${text(x.node, x)}`).sort(); deepMemo.set(u, d = hash(l.join('\n\n'))); } return d; };
+  const busy = new Map(); let low = Infinity; const memo = new Map();
+  const made = (n, unit) => { // what is in an expression, as a text that is the same only where the same is meant
+    if (!n) return 'nothing'; if (memo.has(n)) return memo.get(n); if (busy.has(n)) { low = Math.min(low, busy.get(n)); return '~' + (busy.size - busy.get(n)); }
+    const was = low, at = busy.size; low = Infinity; busy.set(n, at); const r = made1(n, unit); busy.delete(n); if (low >= at) { memo.set(n, r); low = was; } else low = Math.min(low, was); return r.length > 400 ? '#' + hash(r) : r;
+  };
+  const local = (v, unit) => { // a variable that is gone when the work is done
+    if (inline.has(v)) return made(inline.get(v), v.unit); if (v.kind === 'function' || v.kind === 'class' || v.kind === 'self') return `{${varName.get(v)}}`; if (isCell(v)) return '$' + varName.get(v);
+    const l = stores.get(v) ?? [], one = new Map(l.map((s) => [s.expr, s])); if (one.size === 1) { const [s] = one.values(); return s.how === '=' ? made(s.expr, s.unit ?? v.unit) : `${v.name}@${hash(text(v.unit.node, v.unit))}`; }
+    return `${v.name}@${v.unit.top ? 'top' : hash(text(v.unit.node, v.unit))}`;
+  };
+  const content = (o, f, seen = new Set()) => { // what is in an object, or in one of its fields
+    if (o === W) return 'outside'; if (o.kind === 'fn') return `{${nameOf.get(o.unit)}}`; if (o.kind === 'port' || o.kind === 'resolver' || o.kind === 'class') return o.kind;
+    if (hasCells(o)) return `$${fieldCell(o, f)}`; if (o.event) { const l = F.sends.filter((s) => s.to === o.role); return l.map((s) => made(s.expr, s.unit)).sort().join('|'); }
+    const l = []; for (const s of byObj.get(o) ?? []) if (f === null || s.f === null || s.f === f) l.push(`${s.how}${s.f ?? '*'}:${made(s.expr, s.unit)}`); if (o.kind === 'promise') l.push(settledAs(o)); if (o.node && !l.length) return `{${siteName.get(o)}}`; return [...new Set(l)].sort().join('|');
+  };
+  const settledAs = (o) => (F.settled.get(o) ?? []).map((s) => made(s.expr, s.unit)).concat(o.unit && o.node === o.unit.node ? [...F.rets.get(o.unit) ?? []].map((e) => made(e, o.unit) + '@' + hash(text(o.unit.node, o.unit))) : []).sort().join('|') || siteName.get(o);
+  const byObj = new Map(); for (const s of F.stores) if (!s.v) for (const o of s.objs) if (o !== W) count(byObj, o, s);
+  const whole = (n, unit) => { const l = [...F.pts.get(n) ?? []].filter((o) => o !== W); return l.length ? `${made(n, unit)}<${l.map((o) => content(o, null)).sort().join(';')}>` : made(n, unit); };
+  /** What a function is called with. What is in an object is looked at where it is used. */
+  const given = (n, unit) => n.type === 'SpreadElement' ? '...' + whole(n.argument, unit) : [...F.pts.get(n) ?? []].some((o) => o !== W && o.kind !== 'fn') ? 'object' : made(n, unit);
+  const fnsIn = (n) => [...F.pts.get(n.callee) ?? []].every((o) => o === W) ? n.arguments.flatMap((a) => [...F.pts.get(a) ?? []]).filter((o) => o.kind === 'fn').map((o) => o.unit) : [];
+  /** Which object it is, and not what is in it. */
+  const pathBusy = new Set(), known = (n) => { const s = F.pts.get(n); return s?.size && !s.has(W); };
+  const path = (n, unit) => {
+    if (!known(n)) return made(n, unit); if (pathBusy.has(n)) return '~'; pathBusy.add(n); let r; const m = (x) => path(x, unit), m1 = (x) => known(x) ? m(x) : made(x, unit);
+    switch (n.type) {
+      case 'Identifier': { const v = n.ref, l = v && !isCell(v) && !inline.has(v) ? [...new Map((stores.get(v) ?? []).map((s) => [s.expr, s])).values()] : []; r = l.length === 1 && l[0].how === '=' && l[0].expr.start !== undefined ? path(l[0].expr, l[0].unit ?? v.unit) : made(n, unit); break; }
+      case 'ObjectExpression': case 'ArrayExpression': r = `{${siteName.get(F.objs.find((x) => x.node === n))}}`; break;
+      case 'MemberExpression': r = `${m(n.object)}.${key(n) ?? `[${made(n.property, unit)}]`}`; break; case 'AwaitExpression': r = `await ${m(n.argument)}`; break; case 'ChainExpression': case 'ParenthesizedExpression': r = m(n.expression); break;
+      case 'CallExpression': case 'NewExpression': { const to = [...new Set(entries.get(n) ?? [])], own = [...F.pts.get(n)].filter((o) => o.node === n && o.kind === 'promise' && F.settled.has(o)); r = `${n.type[0]}${known(n.callee) && n.callee.type === 'MemberExpression' ? m1(n.callee.object) + '.' + key(n.callee) : m1(n.callee)}(${n.arguments.map((a) => m1(a.type === 'SpreadElement' ? a.argument : a)).join()})` + (own.length ? own.map((o) => F.settled.get(o).map((s) => path(s.expr, s.unit)).sort().join('|')).join() : to.map((u) => { const l = [...F.rets.get(u) ?? []]; return l.length === 1 ? `${nameOf.get(u)}>${path(l[0], u)}` : hash(text(u.node, u)) + l.map((e) => path(e, u)).join('|'); }).sort().join()); break; }
+      default: r = made(n, unit);
+    }
+    pathBusy.delete(n); return r.length > 400 ? '#' + hash(r) : r;
+  };
+  function made1(n, unit) {
+    const m = (x) => made(x, unit);
+    switch (n.type) {
+      case 'Nothing': return 'nothing'; case 'Given': return `${nameOf.get(n.unit)}(${n.i})`; case 'Part': { const l = [...n.objs].filter((o) => o !== W).map((o) => content(o, n.f)); return `${m(n.of)}.${n.f ?? '*' + (n.i ?? '')}${l.length ? `<${l.sort().join(';')}>` : ''}`; }
+      case 'Each': return `each${n.i} of ${whole(n.of, n.unit)}`; case 'Op': return `(${m(n.a)}${n.op}${n.b ? m(n.b) : ''})`; case 'Either': return `(${m(n.a)}??=${m(n.b)})`; case 'Spread': return `...${whole(n.of, unit)}`; case 'Resolver': return 'resolver'; case 'Message': return 'message';
+      case 'Literal': return n.raw; case 'Identifier': return n.ref ? local(n.ref, unit) : n.name; case 'ThisExpression': return 'this';
+      case 'FunctionExpression': case 'ArrowFunctionExpression': case 'FunctionDeclaration': return `{${nameOf.get(n.unit)}}`; case 'ClassExpression': return `{class ${hash(text(n, unit, true))}}`;
+      case 'ObjectExpression': case 'ArrayExpression': { const o = F.objs.find((x) => x.node === n); return o && hasCells(o) ? `{${siteName.get(o)}}` : `[${(n.properties ?? n.elements).map((p) => !p ? '' : p.type === 'SpreadElement' ? '...' + whole(p.argument, unit) : p.type === 'Property' ? `${p.computed ? m(p.key) : p.key.name ?? p.key.value}:${m(p.value)}` : m(p)).join()}]`; }
+      case 'MemberExpression': { const l = [...F.pts.get(n.object) ?? []].filter((o) => o !== W), f = key(n); return `${known(n.object) ? path(n.object, unit) : m(n.object)}.${f ?? `[${m(n.property)}]`}${l.length ? `<${l.map((o) => content(o, f)).sort().join(';')}>` : ''}`; }
+      case 'AwaitExpression': { const l = [...F.pts.get(n.argument) ?? []].filter((o) => o.kind === 'promise'); return `await ${l.length ? l.map(settledAs).sort().join('|') : m(n.argument)}`; }
+      case 'CallExpression': case 'NewExpression': { const to = [...new Set([...entries.get(n) ?? [], ...fnsIn(n)])]; return `${n.type[0]}${m(n.callee)}${to.length ? '#' + hash(to.map(deep).sort().join()) : ''}(${n.arguments.map((a) => whole(a.type === 'SpreadElement' ? a.argument : a, unit)).join()})${n.callee.type === 'MemberExpression' && [...F.pts.get(n.callee.object) ?? []].some((o) => o !== W) ? `<${[...F.pts.get(n.callee.object)].filter((o) => o !== W).map((o) => content(o, null)).sort().join(';')}>` : ''}`; }
+      case 'AssignmentExpression': return n.operator === '=' ? m(n.right) : `(${m(n.left)}${n.operator}${m(n.right)})`;
+      case 'ChainExpression': case 'ParenthesizedExpression': return m(n.expression); case 'ConditionalExpression': return `(${m(n.test)}?${m(n.consequent)}:${m(n.alternate)})`;
+      case 'BinaryExpression': case 'LogicalExpression': return `(${n.left.type === 'PrivateIdentifier' ? n.left.name : m(n.left)} ${n.operator} ${m(n.right)})`; case 'UnaryExpression': case 'UpdateExpression': return `(${n.operator}${m(n.argument)})`;
+      case 'TemplateLiteral': return '`' + n.quasis.map((q, i) => q.value.raw + (n.expressions[i] ? '${' + m(n.expressions[i]) + '}' : '')).join('') + '`';
+      default: return text(n, unit, true);
+    }
+  }
+
+  // ---- What a piece of code does to what is kept, step by step, and nothing else about it ------------------------------------------------
+  const cells = new Map(), cellsOf = (s) => { const out = []; if (s.v) { if (isCell(s.v)) out.push(varName.get(s.v)); } else for (const o of s.objs) { if (o === W) { const r = s.unit.role; for (const k of [s.f === null ? null : `${r}:.${s.f}`, s.f === 'className' ? r + ':class' : null, TREE_SET.test(s.f) ? r + ':tree' : null]) if (k && asked.has(k)) out.push(k); } else if (hasCells(o)) { out.push(fieldCell(o, s.f)); } } return [...new Set(out)]; };
+  const storeAt = new Map(); for (const s of F.stores) { const c = s.how === 'init' && !s.v && [...s.objs].every((o) => !hasCells(o)) ? [] : cellsOf(s); if (c.length) { s.cells = c; count(storeAt, s.unit.top ? s.expr : s.unit, s); } }
+  const handAt = new Map(); for (const h of F.hands) { const c = h.call.callee, f = c.type === 'MemberExpression' ? key(c) : c.name; if (h.at || ONCE.has(f) && F.pts.get(c)?.has(W)) continue; for (const o of F.pts.get(h.expr) ?? []) if (o.kind === 'fn') count(handAt, h.call, o.unit); }
+  const own = new Map(); // owner -> cells it fills
+  const fill = (owner, c) => { let s = own.get(owner); if (!s) own.set(owner, s = new Set()); s.add(c); };
+  const findOwner = (s) => { if (!s.unit.top) return s.unit; const e = s.expr.start !== undefined ? s.expr : s.expr.of ?? s.expr.a; return statement(e); };
+  for (const s of F.stores) if (s.cells) { const o = findOwner(s); if (o) for (const c of s.cells) fill(o, c); }
+  for (const u of units) methods(u, (m) => { for (const k in KEPT) if (m !== null && KEPT[k][0].test(m) && asked.has(`${u.role}:${k}`)) fill(u, `${u.role}:${k}`); });
+  for (const [call, l] of handAt) { let u = call; while (u && !u.unit && u.type !== 'Program') u = u.parent; const o = u.unit ?? statement(call); for (const t of l) fill(o, nameOf.get(t) + '@outside'); }
+  const matters = new Map(), mattersTo = (x) => { let r = matters.get(x); if (r === undefined) matters.set(x, r = [...reach(x)].some((y) => own.has(y))); return r; };
+  const at = new Map(); for (const s of F.stores) if (s.cells) { const u = s.unit; count(at, u, s); }
+  /** The steps of one function, in order. Everything that decides whether a step is taken is part of it. */
+  const steps = (owner) => {
+    const unit = owner.type ? roles.find((r) => r.prog === progOf.get(owner)).prog.top : owner, root = owner.type ? owner : owner.node, out = [], mine = (at.get(unit) ?? []).filter((s) => !unit.top || findOwner(s) === owner), done = new Set();
+    const put = (e) => { for (const s of mine) if (!done.has(s) && (s.expr === e || s.expr.a === e || s.expr.of === e && s.expr.type !== 'Given')) { done.add(s); for (const c of s.cells) out.push(`${c} ${s.how} ${made(s.expr, unit)}${s.objs ? '' : ''}`); } };
+    const walk = (n) => {
+      if (!n) return; if (n !== root && n.unit) { put(n); return; } const all = (l) => { for (const x of l) walk(x); }, inner = (...l) => { const k = out.length; for (const x of l) walk(x); return out.length > k; };
+      switch (n.type) {
+        case 'IfStatement': case 'ConditionalExpression': { walk(n.test); const k = out.push(`if ${made(n.test, unit)}`); inner(n.consequent); const e = out.push('else'); inner(n.alternate); if (out.length === e) { out.pop(); if (out.length === k) out.pop(); } else out.push('end'); break; }
+        case 'LogicalExpression': { walk(n.left); const k = out.push(`if ${n.operator} ${made(n.left, unit)}`); inner(n.right); if (out.length === k) out.pop(); else out.push('end'); break; }
+        case 'WhileStatement': case 'DoWhileStatement': case 'ForStatement': case 'ForInStatement': case 'ForOfStatement': { const k = out.push(`${n.type} ${n.test ? made(n.test, unit) : n.right ? whole(n.right, unit) : ''} ${n.init ? text(n.init, unit, true) : ''} ${n.update ? text(n.update, unit, true) : ''}`); all(inside(n)); if (out.length === k) out.pop(); else out.push('end'); break; }
+        case 'SwitchStatement': { const k = out.push(`switch ${made(n.discriminant, unit)}`); let any = false; for (const c of n.cases) { out.push(`case ${made(c.test, unit)}`); const j = out.length; all(c.consequent); any ||= out.length > j + 0; } if (!any) out.length = k - 1; else out.push('end'); break; }
+        case 'TryStatement': { const k = out.push('try'); inner(n.block); if (n.handler) { out.push('catch'); inner(n.handler.body); } if (n.finalizer) { out.push('finally'); inner(n.finalizer); } if (out.length === k + !!n.handler + !!n.finalizer) out.length = k - 1; else out.push('end'); break; }
+        case 'ReturnStatement': case 'ThrowStatement': walk(n.argument); out.push(n.type === 'ThrowStatement' ? 'throw' : 'return'); break; case 'BreakStatement': case 'ContinueStatement': out.push(n.type + (n.label?.name ?? '')); break;
+        case 'AwaitExpression': walk(n.argument); out.push(`await ${n.argument.type === 'CallExpression' ? made(n.argument.callee, unit) : made(n.argument, unit)}`); break;
+        case 'CallExpression': case 'NewExpression': { all(inside(n)); for (const t of new Set(entries.get(n) ?? [])) if (mattersTo(t)) out.push(`go ${nameOf.get(t)}(${n.arguments.map((a) => given(a, unit)).join()})${n.callee.type === 'MemberExpression' ? given(n.callee.object, unit) : ''}`);
+          for (const t of handAt.get(n) ?? []) out.push(`hand ${nameOf.get(t)} ${made(n.callee, unit)}(${n.arguments.map((a) => made(a, unit)).join()})`);
+          if (n.callee.type === 'MemberExpression' && F.pts.get(n.callee.object)?.has(W)) for (const k in KEPT) if (KEPT[k][0].test(key(n.callee) ?? '') && asked.has(`${unit.role}:${k}`)) out.push(`${k} ${made(n.callee, unit)}(${n.arguments.map((a) => whole(a, unit)).join()})`); break; }
+        default: all(inside(n));
+      }
+      put(n);
+    };
+    if (!owner.type) for (const s of mine) if (s.expr.type === 'Given') { done.add(s); for (const c of s.cells) out.push(`${c} given ${s.expr.i}`); } walk(root);
+    for (const s of mine) if (!done.has(s)) { for (const c of s.cells) out.push(`${c} ${s.how} ${made(s.expr, unit)} in ${hash(text(root, unit))}`); } while (out.at(-1) === 'return') out.pop(); return out.join('\n');
+  };
+  const stepsMemo = new Map(), stepsOf = (x) => { let s = stepsMemo.get(x); if (s === undefined) stepsMemo.set(x, s = steps(x)); return s; };
+  const effect = (x) => hash([...reach(x)].filter(mattersTo).map((y) => `${y.type ? 'start' : nameOf.get(y)}:\n${stepsOf(y)}`).sort().join('\n\n'));
+
+  // ---- The parts ------------------------------------------------------------------------------------------------------------------------
+  const parts = new Map(), index = Object.fromEntries(roles.map((r, i) => [r.role, i])); const info = { stepsOf, units: [], vars: varName, inline, nameOf, isCell, lasting, late: [], roles, flow: F, siteName };
+  const part = (name, role, kind, o) => { const p = { name, role: index[role], kind, digest: '', marks: 0, uses: new Set(), first: null, writes: [], holds: [], ...o }; parts.set(name, p); return p; };
+  const cell = (name, role, firstValue = null) => parts.get(name) ?? part(name, role, 1, { digest: 'value', first: firstValue });
+  const owners = [...units], starts = [];
+  for (const { role, prog } of roles) {
+    const order = [], seen = new Map();
+    for (const n of prog.ast.body) {
+      if (n.type === 'FunctionDeclaration' || n.type === 'ClassDeclaration' && pure({ ...n, type: 'ClassExpression' }) || n.type === 'EmptyStatement' || /^Export(Named|All)Declaration$/.test(n.type) && !n.declaration) continue;
+      if (n.type === 'VariableDeclaration' && n.declarations.every((d) => d.id.type === 'Identifier' && inline.has(d.id.ref))) continue;
+      const late = n.type === 'VariableDeclaration' && n.declarations.every((d) => d.id.type === 'Identifier' && pure(d.init)) || n.type === 'ImportDeclaration' && role !== 'window' && n.source.value.startsWith('node:'), h = hash(text(n, prog.top)), k = (seen.get(h) ?? 0) + 1; seen.set(h, k);
+      const name = `${role}:start ${h}${k > 1 ? '+' + k : ''}`; nameOf.set(n, name); part(name, role, 3, { digest: h, marks: late ? LATE : 0 }); starts.push(n); owners.push(n); if (late) info.late.push({ name, role, node: n }); else order.push(h);
+    }
+    part(`${role}:order`, role, 2, { digest: hash(order.join()), marks: HIDDEN });
+  }
+  for (const u of units) { const o = unitObj.get(u), loose = u.async && starts.some((s) => reach(s).has(u)), p = part(nameOf.get(u), u.role, 0, { digest: hash(text(u.node, u)), marks: (o?.out || loose ? ROOT : 0) | (u.prog.dynamic ? UNKNOWN | HIDDEN : 0) | (u.generator && u.async || u.fixed === 'for await' ? UNCOUNTED : 0) });
+    if (u.fixed || o?.blind) { const c = `${p.name}@fixed`; part(c, u.role, 2, { digest: p.digest, marks: HIDDEN }); p.uses.add(c); } info.units.push({ unit: u, name: p.name, root: !!(p.marks & ROOT) }); }
+  for (const u of units) if (lasting.has(unitObj.get(u))) for (const v of u.holds) if (!v.outer && isCell(v)) { cell(varName.get(v), v.unit.role); parts.get(nameOf.get(u)).holds.push(varName.get(v)); }
+  // What each cell begins with.
+  for (const { role, prog } of roles) for (const v of prog.top.vars) if (isCell(v)) { const d = v.decl, f = d?.type === 'VariableDeclarator' && d.id.type === 'Identifier' ? d.init ? pure(d.init) ? text(d.init, prog.top) : null : 'undefined' : v.kind === 'import' ? `import ${d.type} ${d.imported?.name ?? ''} ${d.parent.source.value}` : v.kind === 'function' ? `{${varName.get(v)}}` : null; cell(varName.get(v), role, f); }
+  for (const o of F.objs) if (hasCells(o) && o.node) for (const s of byObj.get(o) ?? []) if (s.cells) for (const c of s.cells) if (c.startsWith(siteName.get(o) + '.')) { const only = s.how === 'init' && literal(s.expr) ? s.expr.raw ?? text(s.expr, s.unit) : null; if (!parts.has(c)) cell(c, o.role, only); else if (s.how === 'init' && only !== null && parts.get(c).first === null) parts.get(c).first = only; }
+  // Who fills it, from which beginning.
+  for (const x of owners) { const begins = x.type ? true : parts.get(nameOf.get(x)).marks & ROOT; if (!begins) continue; const fills = new Set(); for (const y of reach(x)) for (const c of own.get(y) ?? []) fills.add(c); if (!fills.size) continue; const e = effect(x); for (const c of fills) { const late = x.type && parts.get(nameOf.get(x)).marks & LATE; if (late && parts.get(c)?.first) continue; const role = c.slice(0, c.indexOf(':')); cell(c, role).writes.push([nameOf.get(x), hash(c + e)]); } }
+  // What each piece of code can reach.
+  for (const x of owners) { const p = parts.get(nameOf.get(x)); for (const y of next.get(x) ?? []) p.uses.add(nameOf.get(y)); for (const c of own.get(x) ?? []) if (parts.has(c)) p.uses.add(c);
+    const look = (n) => { if (n.type === 'Identifier' && n.ref && isCell(n.ref) && parts.has(varName.get(n.ref))) p.uses.add(varName.get(n.ref)); if (n.type === 'MemberExpression') for (const o of F.pts.get(n.object) ?? []) { if (o === W) { const k = `${p.name.slice(0, p.name.indexOf(':'))}:.${key(n)}`; if (parts.has(k)) p.uses.add(k); } else if (hasCells(o)) for (const f of [key(n), null]) if (parts.has(fieldCell(o, f))) p.uses.add(fieldCell(o, f)); } for (const y of inside(n)) if (!y.unit) look(y); }; look(x.type ? x : x.node.body); for (const q of x.type ? [] : x.node.params) look(q); }
+  for (const f of files) for (const [name, digest] of Object.entries(f.assets ?? {})) part(`${f.role}:file ${name}`, f.role, 2, { digest, marks: HIDDEN });
+  const raw = [1, app, build, roles.map((r) => r.role), [...parts.values()].map((p) => [p.name, p.role, p.kind, p.digest, p.marks, [...p.uses], p.first === null ? [] : [p.first], p.writes, [...new Set(p.holds)]])];
+  return { raw, parts, info };
+}

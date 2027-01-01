@@ -11,7 +11,8 @@ What an empty list means is proven at the end, for all maps and all plans:
 
 * `unaffected`: what begins at a place that does not have to wait finds the very same parts in both versions, however far it goes. So it
   cannot notice the change, whenever that comes.
-* `kept`: whatever a cell of the running program can hold is something the new version could have put there itself.
+* `kept`: everything that fills a cell of the running program fills it in the same way in the new version, and the new version fills it in no other
+  way, except from places that the old one did not have. So the cell has the value that the same events would have given it in the new version.
 * `missed_nothing`: a cell that is new has the value it would have if the new version had been running all along, because nothing that could
   have filled it has had an occasion to.
 -/
@@ -40,7 +41,7 @@ inductive Why where
   | mismatch
   /-- 3. A cell keeps something in another form now. -/
   | form
-  /-- 4. A cell can hold something that the new version would never have put there, such as euros where it expects cents. -/
+  /-- 4. What happened so far would have left something else in a cell if the new version had been running, such as euros where it expects cents. -/
   | meaning
   /-- 5. A new cell has missed what happened before it was there. -/
   | missed
@@ -86,7 +87,7 @@ def Plan.old (c : Plan) (b : Map) (i : Nat) (p : Part) : Reasons :=
         need (c.ta i || p.alike c q && !c.tb j) .incomplete p.name ++
         need (!p.hidden || p.digest == q.digest) .hidden p.name ++
         need (p.kind != .start || p.digest == q.digest) .start p.name ++
-        (if p.kind == .cell then need (p.digest == q.digest) .form p.name ++ need (p.sources.all q.sources.contains) .meaning p.name else []) ++
+        (if p.kind == .cell then need (p.digest == q.digest) .form p.name ++ need (p.sources.all q.sources.contains && q.first == p.first && q.writes.all fun w => p.sources.contains w.2 || (c.came w.1).isNone) .meaning p.name else []) ++
         need (p.kind != .code || q.holds.all fun h => p.holds.any fun g => c.goes g == some h) .holds p.name) ++
   need (!p.uncounted || !c.ta i) .uncounted p.name
 
@@ -102,13 +103,20 @@ def Plan.new (c : Plan) (a : Map) (j : Nat) (q : Part) : Reasons :=
 
 def Plan.newCells (c : Plan) (b : Map) : Bool := !below b.parts.size fun j => match b.at? j with | some q => q.kind != .cell || (c.came j).isSome | none => true
 
+/-- Was it already like this in the old version? -/
+def Plan.wasWild (c : Plan) (a : Map) (j : Nat) (q : Part) : Bool :=
+  match c.came j with | some i => (match a.at? i with | some p => p.unknown == q.unknown && p.hidden == q.hidden | none => false) | none => false
+/-- It may do more than is listed. -/
+def Part.wild (q : Part) : Bool := (q.unknown || q.hidden) && q.kind != .contract
+
 /-- Every reason against it. -/
 def Plan.reasons (c : Plan) (a b : Map) : Reasons :=
   need (a.app == b.app && a.roles == b.roles) .other b.app ++
   need (a.tidy && b.tidy) .mismatch b.app ++
   (List.range a.parts.size).flatMap (fun i => match a.at? i with | some p => c.old b i p | none => []) ++
   (List.range b.parts.size).flatMap (fun j => match b.at? j with | some q => c.new a j q | none => []) ++
-  (if c.newCells b then (List.range b.parts.size).flatMap (fun j => match b.at? j with | some q => need (!(q.unknown || q.hidden && q.kind != .contract) || c.fr j) .missed q.name | none => []) else [])
+  (if c.newCells b then (List.range b.parts.size).flatMap (fun j => match b.at? j with | some q => need (!(q.unknown || q.hidden && q.kind != .contract) || c.fr j) .missed q.name | none => []) else []) ++
+  (List.range b.parts.size).flatMap (fun j => match b.at? j with | some q => need (!q.wild || c.wasWild a j q || c.fr j) .hidden q.name | none => [])
 
 def Plan.holds (c : Plan) (a b : Map) : Bool := (c.reasons a b).isEmpty
 
@@ -128,15 +136,15 @@ variable {a b : Map} {c : Plan}
 
 theorem holds_old (h : c.holds a b = true) {i : Nat} {p : Part} (hp : a.at? i = some p) : c.old b i p = [] := by
   simp only [Plan.holds, Plan.reasons, List.isEmpty_iff, List.append_eq_nil_iff, List.flatMap_eq_nil_iff, List.mem_range] at h
-  have := h.1.1.2 i (at_lt hp); rw [hp] at this; exact this
+  have := h.1.1.1.2 i (at_lt hp); rw [hp] at this; exact this
 
 theorem holds_new (h : c.holds a b = true) {j : Nat} {q : Part} (hq : b.at? j = some q) : c.new a j q = [] := by
   simp only [Plan.holds, Plan.reasons, List.isEmpty_iff, List.append_eq_nil_iff, List.flatMap_eq_nil_iff, List.mem_range] at h
-  have := h.1.2 j (at_lt hq); rw [hq] at this; exact this
+  have := h.1.1.2 j (at_lt hq); rw [hq] at this; exact this
 
 theorem holds_tidy (h : c.holds a b = true) : a.tidy = true ∧ b.tidy = true := by
   simp only [Plan.holds, Plan.reasons, List.isEmpty_iff, List.append_eq_nil_iff, need_nil, Bool.and_eq_true] at h
-  exact h.1.1.1.2
+  exact h.1.1.1.1.2
 
 /-- A part that is not touched is the same in the new version, and so is everything it uses. -/
 theorem same_step (h : c.holds a b = true) {i : Nat} {p : Part} (hp : a.at? i = some p) (ht : c.ta i = false) :
@@ -195,9 +203,10 @@ theorem unaffected' (h : c.holds a b = true) {j w : Nat} (r : Reach b j w) :
 theorem absent_iff {m : Map} {n : Name} (h : absent m n = true) {i : Nat} {p : Part} (hp : m.at? i = some p) : p.name ≠ n := by
   have := below_iff.mp h i (at_lt hp); rw [hp] at this; simpa using this
 
-/-- **What is there stays right.** A cell that both versions have keeps its form, and each way in which its value can have come about is one of the new version's own. A cell is matched whenever its name is in both. -/
+/-- **What is there stays right.** A cell that both versions have keeps its form and begins with the same value. Each way in which it is filled is also the new version's own, and the new version has no other, except from places that the old one did not have. A cell is matched whenever its name is in both. -/
 theorem kept (h : c.holds a b = true) {i j : Nat} {p q : Part} (hp : a.at? i = some p) (hq : b.at? j = some q) (hn : p.name = q.name) (hc : p.kind = .cell) :
-    c.goes i = some j ∧ q.kind = .cell ∧ p.digest = q.digest ∧ ∀ s ∈ p.sources, s ∈ q.sources := by
+    c.goes i = some j ∧ q.kind = .cell ∧ p.digest = q.digest ∧ (∀ s ∈ p.sources, s ∈ q.sources) ∧ q.first = p.first ∧
+      ∀ w ∈ q.writes, w.2 ∈ p.sources ∨ c.came w.1 = none := by
   have o := holds_old h hp
   simp only [Plan.old, List.append_eq_nil_iff] at o
   have o := o.1.2
@@ -208,10 +217,10 @@ theorem kept (h : c.holds a b = true) {i j : Nat} {p q : Part} (hp : a.at? i = s
     split at o
     · simp at o
     · next q' hq' =>
-      simp only [hc, beq_self_eq_true, if_true, List.append_eq_nil_iff, need_nil, Bool.and_eq_true, beq_iff_eq, List.all_eq_true, List.contains_iff_mem] at o
+      simp only [hc, beq_self_eq_true, if_true, List.append_eq_nil_iff, need_nil, Bool.and_eq_true, beq_iff_eq, List.all_eq_true, List.contains_iff_mem, Bool.or_eq_true, Option.isNone_iff_eq_none] at o
       have e : j' = j := Map.once (holds_tidy h).2 hq' hq (by rw [← o.1.1.1.1.1.1.1.1, hn])
       subst e; rw [hq] at hq'; simp only [Option.some.injEq] at hq'; subst hq'
-      exact ⟨hj', o.1.1.1.1.1.1.1.2.symm, o.1.2.1, o.1.2.2⟩
+      exact ⟨hj', o.1.1.1.1.1.1.1.2.symm, o.1.2.1, o.1.2.2.1.1, o.1.2.2.1.2, o.1.2.2.2⟩
 
 theorem fresh_back (h : c.holds a b = true) {i u : Nat} (r : Reach b i u) : c.fr u = true → c.fr i = true := by
   induction r with
@@ -248,7 +257,7 @@ theorem missed_nothing (h : c.holds a b = true) {j : Nat} {q : Part} (hq : b.at?
       · exact n.2.2 w hw
       · have h' := h
         simp only [Plan.holds, Plan.reasons, List.isEmpty_iff, List.append_eq_nil_iff, hcells, if_true, List.flatMap_eq_nil_iff, List.mem_range] at h'
-        have := h'.2 u (at_lt hy); rw [hy] at this; simp only [need_nil] at this
+        have := h'.1.2 u (at_lt hy); rw [hy] at this; simp only [need_nil] at this
         rcases k with k | ⟨k, k'⟩
         · simpa [k] using this
         · simpa [k, k'] using this
@@ -270,6 +279,11 @@ theorem missed_nothing (h : c.holds a b = true) {j : Nat} {q : Part} (hq : b.at?
     have o := holds_old h hp
     simp only [Plan.old, List.append_eq_nil_iff, hg, hq, need_nil, Bool.and_eq_true, beq_iff_eq] at o
     exact absurd o.1.2.1.1.1.1.1.1.1.1 (hnew i p hp)
+
+/-- **Nothing becomes unknown.** Where the new version may do more than is listed, the old one could already, or nothing that the old version has can begin it. -/
+theorem nothing_wild (h : c.holds a b = true) {j : Nat} {q : Part} (hq : b.at? j = some q) (hw : q.wild = true) : c.wasWild a j q = true ∨ c.fr j = true := by
+  simp only [Plan.holds, Plan.reasons, List.isEmpty_iff, List.append_eq_nil_iff, List.flatMap_eq_nil_iff, List.mem_range] at h
+  have := h.2 j (at_lt hq); rw [hq] at this; simpa [need_nil, hw] using this
 
 /-- **Nobody is left with code that is gone.** Whatever something outside can begin in the old version is still there in the new one. -/
 theorem still_there (h : c.holds a b = true) {i : Nat} {p : Part} (hp : a.at? i = some p) (hr : p.root = true) :
