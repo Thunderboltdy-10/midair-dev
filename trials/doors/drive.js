@@ -1,0 +1,6 @@
+const { Session } = require('node:inspector'), fs = require('fs'); const app = require('./app.js'); const s = new Session(); s.connect(); const ids = {}; s.on('Debugger.scriptParsed', (m) => { ids[m.params.url] = m.params.scriptId; });
+const post = (m, p) => { let r, e; s.post(m, p, (x, y) => { e = x; r = y; }); if (e) throw new Error(JSON.stringify(e)); return r; };
+const work = () => { let t = process.hrtime.bigint(), x = 0; for (let i = 0; i < 3e7; i++) x = (x * 31 + i) | 0; return Number(process.hrtime.bigint() - t) / 1e6; };
+setTimeout(() => { console.log('before', app.look()); work(); const a = work(); post('Debugger.enable'); const id = Object.entries(ids).find(([u]) => u.endsWith('/app.js'))[1], src = post('Debugger.getScriptSource', { scriptId: id }).scriptSource;
+  const t = process.hrtime.bigint(); const r = post('Debugger.setScriptSource', { scriptId: id, scriptSource: src.replaceAll('v1 ', 'version 2: ').replace('a + b', 'a + b * 100') }); console.log('took ms', Number(process.hrtime.bigint() - t) / 1e6, JSON.stringify(r)); post('Debugger.disable');
+  setTimeout(() => { console.log('after', app.look(), 'speed', a.toFixed(1), work().toFixed(1)); process.exit(); }, 50); }, 50);
