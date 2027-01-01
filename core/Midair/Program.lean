@@ -1,0 +1,163 @@
+import Midair.Map
+/-!
+# One form for every program
+
+What a build tool of any language writes down about a program, before anything is decided: its functions as lists of small steps, and nothing about
+the language itself. A binding only translates what its compiler puts out (bytecode, for most). What a library of the language does is written in the
+same form, so the analysis knows no library and no language either.
+
+Values live in registers of a function, in variables of the whole program, and in fields of objects. An object may have another one behind it, in its
+field `up`, where whatever it does not have itself is looked for: the class of an object, a prototype, a module.
+-/
+namespace Midair.Form
+
+/-- What a function is called with: a register, and after the name of a parameter if the caller says it (0 if not, otherwise one more than the text). -/
+abbrev Arg := Nat × Nat
+
+/-- One step. `d` is the register that gets the result. `t` is a text: a constant, a field, the name of something. -/
+inductive Ins where
+  | const (d t : Nat)
+  | move (d a : Nat)
+  /-- Works something out from values alone, and from what is in the objects among them. It changes nothing and cannot notice anything else. -/
+  | work (d t : Nat) (args : List Nat)
+  /-- Makes an object. `t` says what the developer calls it. -/
+  | make (d t : Nat)
+  /-- Makes a function that holds on to some values. -/
+  | func (d f : Nat) (holds : List Nat)
+  | held (d i : Nat)
+  | get (d o t : Nat)
+  | put (o t a : Nat)
+  /-- A field whose name is worked out. It can be any of those whose names begin with `[`. -/
+  | take (d o i : Nat)
+  | fill (o i a : Nat)
+  | read (d g : Nat)
+  | write (g a : Nat)
+  | call (d f : Nat) (args : List Arg)
+  | send (d o t : Nat) (args : List Arg)
+  | apply (d a : Nat) (args : List Arg)
+  /-- Something outside is asked, which may keep what it is given and may call it. -/
+  | ask (d t : Nat) (args : List Arg)
+  | branch (c l : Nat)
+  | jump (l : Nat)
+  | ret (a : Nat)
+  | fail (a : Nat)
+  /-- Others may run before the next step. -/
+  | wait
+deriving Repr, Inhabited, BEq
+
+structure Fn where
+  name : Nat
+  role : Nat
+  params : Nat
+  /-- Somebody outside can begin it from the beginning. -/
+  root : Bool
+  /-- It runs once, when the program starts. -/
+  start : Bool
+  /-- Always gets the object it is called on, or nothing, before everything else. -/
+  this : Bool
+  /-- Its work cannot be counted. -/
+  endless : Bool
+  /-- What a library of the language does, written down by us. Whoever calls it from outside does nothing that they could not do to the object themselves. -/
+  quiet : Bool
+  /-- What the parameters are called, for callers that say it, and then what it holds on to. -/
+  names : List Nat
+  code : Array Ins
+  /-- From, to, where it goes on after something failed, and the register with what it was. -/
+  tries : List (Nat × Nat × Nat × Nat)
+deriving Repr, Inhabited
+
+/-- What is known about something outside: a call of the system or of a library that is not part of the program. Without this, it may do anything. -/
+structure Ask where
+  text : Nat
+  /-- It keeps nothing of what it is given, and changes nothing in it. -/
+  looks : Bool
+  /-- It does not fail in ordinary use. -/
+  calm : Bool
+  /-- It is what every text and number can do, when it is called on one: it gives something back, and changes nothing. -/
+  plain : Bool
+  /-- Names for what lies outside: the files, a table, the answer to somebody. What it gives back depends on `reads`, and it changes `writes`. -/
+  reads : List Nat
+  writes : List Nat
+deriving Repr, Inhabited
+
+structure Program where
+  app : Name
+  build : Name
+  roles : List Name
+  texts : Array Name
+  fns : Array Fn
+  /-- The variables of the whole program: their name, the process that has them, and the form of what they keep. -/
+  vars : Array (Nat × Nat × Nat)
+  asks : Array Ask
+deriving Repr, Inhabited
+
+def Arg.read? : Val → Option Arg
+  | .num r => some (r, 0) | .list [.num t, .num r] => some (r, t + 1) | _ => none
+
+def Ins.read? : Val → Option Ins
+  | .list (.num 12 :: .num d :: .num f :: l) => (l.mapM Arg.read?).map (.call d f)
+  | .list (.num 13 :: .num d :: .num o :: .num t :: l) => (l.mapM Arg.read?).map (.send d o t)
+  | .list (.num 14 :: .num d :: .num a :: l) => (l.mapM Arg.read?).map (.apply d a)
+  | .list (.num 15 :: .num d :: .num t :: l) => (l.mapM Arg.read?).map (.ask d t)
+  | .list (.num k :: l) => do
+    let l ← l.mapM Val.nat?
+    match k, l with
+    | 0, [d, t] => some (.const d t) | 1, [d, a] => some (.move d a) | 2, d :: t :: l => some (.work d t l) | 3, [d, t] => some (.make d t)
+    | 4, d :: f :: l => some (.func d f l) | 5, [d, i] => some (.held d i) | 6, [d, o, t] => some (.get d o t) | 7, [o, t, a] => some (.put o t a)
+    | 8, [d, o, i] => some (.take d o i) | 9, [o, i, a] => some (.fill o i a) | 10, [d, g] => some (.read d g) | 11, [g, a] => some (.write g a)
+    | 16, [c, l] => some (.branch c l) | 17, [l] => some (.jump l) | 18, [a] => some (.ret a) | 19, [a] => some (.fail a) | 20, [] => some .wait
+    | _, _ => none
+  | _ => none
+
+/-- The registers that a step looks at. -/
+def Ins.looks : Ins → List Nat
+  | .move _ a => [a] | .work _ _ l => l | .func _ _ l => l | .get _ o _ => [o] | .put o _ a => [o, a] | .take _ o i => [o, i] | .fill o i a => [o, i, a]
+  | .write _ a => [a] | .call _ _ l => l.map (·.1) | .send _ o _ l => o :: l.map (·.1) | .apply _ a l => a :: l.map (·.1) | .ask _ _ l => l.map (·.1) | .branch c _ => [c] | .ret a => [a] | .fail a => [a] | _ => []
+/-- The register that a step fills. -/
+def Ins.gives : Ins → Option Nat
+  | .const d _ | .move d _ | .work d _ _ | .make d _ | .func d _ _ | .held d _ | .get d _ _ | .take d _ _ | .read d _ | .call d _ _ | .send d _ _ _ | .apply d _ _ | .ask d _ _ => some d
+  | _ => none
+def Ins.fits (fns vars texts size : Nat) : Ins → Bool
+  | .const _ t | .work _ t _ | .make _ t | .get _ _ t | .put _ t _ | .send _ _ t _ | .ask _ t _ => t < texts
+  | .func _ f _ | .call _ f _ => f < fns
+  | .read _ g | .write g _ => g < vars
+  | .branch _ l | .jump l => l < size
+  | _ => true
+
+def Fn.read? : Val → Option Fn
+  | .list [.num name, .num role, .num params, .num marks, .list names, .list code, .list tries] => do
+    let names ← names.mapM Val.nat?
+    let code ← code.mapM Ins.read?
+    let tries ← tries.mapM fun | .list [.num a, .num b, .num c, .num d] => some (a, b, c, d) | _ => none
+    some { name, role, params, root := marks % 2 == 1, start := marks / 2 % 2 == 1, this := marks / 4 % 2 == 1, endless := marks / 8 % 2 == 1, quiet := marks / 16 % 2 == 1, names, code := code.toArray, tries }
+  | _ => none
+
+def Ask.read? : Val → Option Ask
+  | .list [.num text, .num marks, r, w] => do some { text, looks := marks % 2 == 1, calm := marks / 2 % 2 == 1, plain := marks / 4 % 2 == 1, reads := ← r.many Val.nat?, writes := ← w.many Val.nat? }
+  | _ => none
+
+def Program.read? : Val → Option Program
+  | .list [.num 1, .text app, .text build, roles, texts, .list fns, .list vars, .list asks] => do
+    let roles ← roles.many Val.text?
+    let texts ← texts.many Val.text?
+    let fns ← fns.mapM Fn.read?
+    let vars ← vars.mapM fun | .list [.num n, .num r, .num f] => some (n, r, f) | _ => none
+    let asks ← asks.mapM Ask.read?
+    let p : Program := { app, build, roles, texts := texts.toArray, fns := fns.toArray, vars := vars.toArray, asks := asks.toArray }
+    guard (fns.all fun f => f.name < p.texts.size && f.role < roles.length && f.code.all (Ins.fits p.fns.size p.vars.size p.texts.size f.code.size) && f.tries.all fun t => t.2.2.1 < f.code.size)
+    guard (vars.all fun v => v.1 < p.texts.size && v.2.1 < roles.length && v.2.2 < p.texts.size)
+    guard (asks.all fun a => a.text < p.texts.size && (a.reads ++ a.writes).all (· < p.texts.size))
+    some p
+  | _ => none
+
+def Program.text (p : Program) (t : Nat) : Name := (p.texts[t]?).getD []
+def Program.fn (p : Program) (f : Nat) : Fn := (p.fns[f]?).getD default
+
+/-! ## Sets of numbers, in order -/
+
+def both_ : List Nat → List Nat → List Nat
+  | [], l => l
+  | l, [] => l
+  | a :: l, b :: r => if a < b then a :: both_ l (b :: r) else if b < a then b :: both_ (a :: l) r else a :: both_ l r
+termination_by a b => a.length + b.length
+end Midair.Form

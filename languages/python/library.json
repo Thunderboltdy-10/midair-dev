@@ -1,0 +1,29 @@
+{
+  "classes": {
+    "list": { "append": "change/2", "pop": "change/1", "insert": "change/3", "remove": "change/2", "clear": "change/1", "reverse": "change/1", "sort": "change/1", "extend": "join/2", "copy": "copy/1", "index": "look/2", "count": "look/2", "(next)": "look/1" },
+    "dict": { "get": "pick/3", "setdefault": "put/3", "pop": "change/2", "clear": "change/1", "update": "join/2", "copy": "copy/1", "keys": "keys/1", "values": "copy/1", "items": "pairs/1", "(next)": "keys/1" },
+    "set": { "add": "change/2", "discard": "change/2", "remove": "change/2", "pop": "change/1", "clear": "change/1", "update": "join/2", "copy": "copy/1", "union": "copy/2", "intersection": "copy/2", "difference": "copy/2", "(next)": "look/1" },
+    "tuple": { "index": "look/2", "count": "look/2", "(next)": "look/1" },
+    "deque": { "append": "change/2", "appendleft": "change/2", "pop": "change/1", "popleft": "change/1", "clear": "change/1", "extend": "join/2", "(next)": "look/1" }
+  },
+  "calls": {
+    "len": "length/1", "str": "work", "int": "work", "float": "work", "bool": "work", "repr": "work", "abs": "work", "round": "work", "min": "work", "max": "work", "sum": "work", "any": "work", "all": "work", "ord": "work", "chr": "work", "hash": "work", "isinstance": "kind", "type": "kind", "format": "work", "bytes": "work", "divmod": "work", "pow": "work",
+    "range": "copy list", "list": "copy list", "tuple": "copy tuple", "set": "copy set", "frozenset": "copy set", "sorted": "copy list", "reversed": "copy list", "dict": "copy dict", "enumerate": "pairs list", "zip": "pairs list",
+    "collections.deque": "copy deque", "collections.Counter": "copy dict", "collections.OrderedDict": "copy dict", "collections.defaultdict": "filled dict",
+    "json.dumps": "work", "json.loads": "data dict", "math.floor": "work", "math.ceil": "work", "math.sqrt": "work", "re.sub": "work", "re.escape": "work", "html.escape": "work", "os.path.join": "work", "os.path.basename": "work", "urllib.parse.urlparse": "data dict", "urllib.parse.parse_qs": "data dict", "urllib.parse.unquote": "work", "urllib.parse.quote": "work", "datetime.timedelta": "work"
+  },
+  "asks": {
+    "print": { "looks": 1, "calm": 1, "writes": ["output"] },
+    "open": { "looks": 1, "reads": ["files"], "writes": ["files"] }, "read": { "looks": 1, "reads": ["files"] }, "readlines": { "looks": 1, "reads": ["files"] }, "readline": { "looks": 1, "reads": ["files"] }, "write": { "looks": 1, "writes": ["files"] }, "close": { "looks": 1, "calm": 1 }, "flush": { "looks": 1, "calm": 1 }, "fileno": { "looks": 1, "calm": 1 },
+    "os.fsync": { "looks": 1, "calm": 1 }, "os.replace": { "looks": 1, "reads": ["files"], "writes": ["files"] }, "os.remove": { "looks": 1, "writes": ["files"] }, "os.makedirs": { "looks": 1, "writes": ["files"] }, "os.path.exists": { "looks": 1, "calm": 1, "reads": ["files"] }, "os.listdir": { "looks": 1, "reads": ["files"] },
+    "os.environ": { "looks": 1, "calm": 1 }, "os.getpid": { "looks": 1, "calm": 1 }, "sys.argv": { "looks": 1, "calm": 1 }, "sys.stdout": { "looks": 1, "calm": 1 }, "sys.exit": { "looks": 1, "calm": 1 },
+    "time.time": { "looks": 1, "calm": 1 }, "time.monotonic": { "looks": 1, "calm": 1 }, "time.sleep": { "looks": 1, "calm": 1 }, "time.strftime": { "looks": 1, "calm": 1 }, "datetime.datetime.now": { "looks": 1, "calm": 1 }, "random.random": { "looks": 1, "calm": 1 }, "random.randint": { "looks": 1, "calm": 1 }, "random.choice": { "looks": 1, "calm": 1 }, "uuid.uuid4": { "looks": 1, "calm": 1 }, "secrets.token_hex": { "looks": 1, "calm": 1 },
+    "threading.Lock": { "looks": 1, "calm": 1 }, "threading.RLock": { "looks": 1, "calm": 1 }, "__enter__": { "looks": 1, "calm": 1 }, "__exit__": { "looks": 1, "calm": 1 }, "acquire": { "looks": 1, "calm": 1 }, "release": { "looks": 1, "calm": 1 }, "threading.Thread": { "calm": 1 }, "start": { "calm": 1 }, "(task)": { "calm": 1 },
+    "http.server.HTTPServer": { "writes": ["server"] }, "http.server.ThreadingHTTPServer": { "writes": ["server"] }, "serve_forever": { "calm": 1, "reads": ["server"] }, "shutdown": { "calm": 1, "writes": ["server"] },
+    "send_response": { "looks": 1, "calm": 1, "writes": ["answer"] }, "send_header": { "looks": 1, "calm": 1, "writes": ["answer"] }, "end_headers": { "looks": 1, "calm": 1, "writes": ["answer"] }, "send_error": { "looks": 1, "calm": 1, "writes": ["answer"] }, "wfile.write": { "looks": 1, "writes": ["answer"] }, "rfile.read": { "looks": 1, "reads": ["request"] },
+    "(next)": { "looks": 1, "plain": 1, "reads": ["files", "request"] }, "get": { "looks": 1, "plain": 1 }, "fetchall": { "looks": 1, "reads": ["table"] }, "fetchone": { "looks": 1, "reads": ["table"] }, "sqlite3.connect": { "looks": 1, "writes": ["table"] }, "execute": { "looks": 1, "reads": ["table"], "writes": ["table"] }, "commit": { "looks": 1, "writes": ["table"] }
+  },
+  "plain": ["strip", "lstrip", "rstrip", "split", "rsplit", "splitlines", "join", "format", "upper", "lower", "title", "capitalize", "replace", "startswith", "endswith", "encode", "decode", "find", "rfind", "zfill", "isdigit", "isalpha", "isspace", "partition", "rpartition", "ljust", "rjust", "center", "hex", "total_seconds", "isoformat", "timestamp", "strftime", "group", "count", "index"],
+  "lists": ["split", "rsplit", "splitlines", "partition", "rpartition"],
+  "values": ["__name__", "__file__", "__doc__"]
+}

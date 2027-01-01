@@ -1,6 +1,7 @@
 import Midair.Planner
 import Midair.Coord
 import Midair.Release
+import Midair.Describe
 /-!
 # The one door
 
@@ -132,6 +133,13 @@ def answer (c : Core) (op : Nat) (v : Val) : Core × Val :=
     let a : Slot := ⟨wa == 1, ca, ba⟩
     let b : Slot := ⟨wb == 1, cb, bb⟩
     (c, .list [.num (nextPlace a b), match decided a b with | none => .list [] | some s => .list [.num s.count, .text s.build]])
+  -- 10: the map of a program in the form that every language is brought into. 11: what it is made from, for people.
+  | 10, v => (c, match Form.Program.read? v with
+    | none => fault "program"
+    | some p => match Describe.describe p false with | some a => .list [.num 1, a.val p] | none => fault "too large")
+  | 11, v => (c, match (Form.Program.read? v).bind (Describe.describe · true) with
+    | none => fault "program"
+    | some a => .list (a.shown.map fun (a, b, t) => .list [.text a, .text b, .text t]))
   | _, _ => (c, fault "question")
 
 @[export midair_call]

@@ -113,6 +113,10 @@ bool lean_nat_big_lt(lean_object *a, lean_object *b) { return val(a) < val(b); }
 lean_object *lean_nat_big_shiftr(lean_object *a, lean_object *b) { uint64_t n = val(b); return nat(n > 63 ? 0 : val(a) >> n); }
 lean_object *lean_cstr_to_nat(const char *s) { uint64_t r = 0; for (; *s; s++) { r = times(r, 10); if (__builtin_add_overflow(r, (uint64_t)(*s - '0'), &r)) stop(); } return nat(r); }
 uint8_t lean_uint8_of_big_nat(lean_object *a) { return (uint8_t)val(a); }
+uint32_t lean_uint32_of_big_nat(lean_object *a) { return (uint32_t)val(a); }
+uint64_t lean_uint64_of_big_nat(lean_object *a) { return val(a); }
+/* Only decides where something is put in a table, not what anything means. */
+uint64_t lean_uint64_mix_hash(uint64_t a, uint64_t b) { a ^= b + 0x9e3779b97f4a7c15u + (a << 6) + (a >> 2); return a * 0xff51afd7ed558ccdu; }
 
 /* Lists with places. */
 lean_object *lean_array_get_panic(lean_object *d) { (void)d; stop(); }

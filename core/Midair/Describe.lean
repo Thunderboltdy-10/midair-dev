@@ -1,0 +1,204 @@
+import Midair.Slice
+import Midair.Webs
+/-!
+# From a program to its map
+
+The names, the cells, who begins what, and the digests. What comes out is what `Map.make` takes.
+-/
+namespace Midair.Describe
+open Flow Slice Form
+
+/-- What an object is called: what it is, who makes it, and where it goes first. A number only where that is not enough. -/
+def siteNames (p : Program) (s : Flow) : Array Name := Id.run do
+  let mut out : Array Name := #[]
+  let mut seen : List Name := []
+  for o in [0:s.objs.size] do
+    let x := (s.objs[o]?).getD default
+    if let some g := x.is then
+      let n := p.text (p.fn g).name
+      let k := seen.countP (· == n)
+      seen := n :: seen
+      out := out.push (if k == 0 then n else n ++ [35] ++ digits k)
+      continue
+    let fn := p.fn x.fn
+    let only := fun r => s.reg x.fn r == [o]
+    let goes := ((List.range fn.code.size).drop x.at_).findSome? fun i => match (fn.code[i]?).getD .wait with
+      | .put _ t a => if only a then some (p.text t) else none
+      | .write g a => if only a then some (p.text ((p.vars[g]?).getD default).1) else none
+      | _ => none
+    let n := p.text fn.name ++ [47] ++ p.text x.text ++ (match goes with | some t => 62 :: t | none => [])
+    let k := seen.countP (· == n)
+    seen := n :: seen
+    out := out.push (if k == 0 then n else n ++ [35] ++ digits k)
+  return out
+
+def keyName (p : Program) (s : Flow) (o : Nat) (k : Key) : Name :=
+  if k == anyKey then str "*" else if k == upKey then str "^" else if k < p.texts.size + 2 then p.text (k - 2) else
+  let j := k - (p.texts.size + 2)
+  let fn := p.fn (((s.objs[o]?).bind (·.is)).getD 0)
+  123 :: (match fn.names[fn.params + j]? with | some t => p.text t | none => digits j) ++ [125]
+
+structure Cell where
+  place : Nat
+  name : Name
+  role : Nat
+  form : Name
+  hidden : Bool
+deriving Inhabited
+
+structure Out where
+  name : Name
+  role : Nat
+  kind : Kind
+  digest : Name
+  marks : Nat
+  uses : List Nat := []
+  first : Option Name := none
+  writes : List (Nat × Nat) := []
+  holds : List Nat := []
+deriving Inhabited
+
+def cells (l : Look) (sites : Array Name) : Array Cell := Id.run do
+  let p := l.p
+  let s := l.s
+  let role := fun (r : Nat) (n : Name) => (p.roles[r]?).getD [] ++ [58] ++ n
+  let mut out : Array Cell := #[]
+  for g in [0:p.vars.size] do
+    let (n, r, f) := (p.vars[g]?).getD default
+    out := out.push { place := s.varAt + g, name := role r (p.text n), role := r, form := p.text f, hidden := false }
+  -- What can be found from a variable, or from a function that somebody outside holds on to.
+  let held := (List.range s.objs.size).filter fun o => match ((s.objs[o]?).bind (·.is)) with | some g => (s.open_[g]?).getD false | none => false
+  let (_, kept) := contents p s true (fuel s) (held ++ union ((List.range p.vars.size).map fun g => s.at' (s.varAt + g))) (Array.replicate s.objs.size false) [] []
+  let keeps := kept.foldl (fun a o => a.set! o true) (Array.replicate s.objs.size false)
+  let mut looked := Array.replicate s.has.size false
+  for f in [0:p.fns.size] do
+    for i in [0:(p.fn f).code.size] do
+      match ((p.fn f).code[i]?).getD .wait with
+      | .get .. | .take .. | .send .. => for n in (l.eff f i).needs do if n < s.has.size then looked := looked.set! n true
+      | _ => pure ()
+  for o in [1:s.objs.size] do
+    let known := (s.out[o]?).getD false
+    let keep := (keeps[o]?).getD false
+    if !known && !keep then continue
+    for (k, at_) in (s.fields[o]?).getD [] do
+      if !keep && !(looked[at_]?).getD false then continue
+      let r := (p.fn ((s.objs[o]?).getD default).fn).role
+      out := out.push { place := at_, name := role r ((sites[o]?).getD [] ++ [46] ++ keyName p s o k), role := r, form := [], hidden := known && !closed p k && ((s.objs[o]?).bind (·.is)).isNone }
+  -- What lies outside is kept as well, if the program looks at it again.
+  let mut again : List Nat := []
+  for f in [0:p.fns.size] do
+    for i in [0:(p.fn f).code.size] do
+      let e := l.eff f i
+      if e.out then again := e.needs.filter (fun n => s.has.size ≤ n && n < s.has.size + p.texts.size + 1) ++ again
+  for t in sorted again do
+    out := out.push { place := t, name := role 0 (str "outside " ++ (if t == l.any then str "anything" else p.text (t - s.has.size))), role := 0, form := [], hidden := false }
+  return out
+
+def whole (l : Look) (names : Named) (f : Nat) : Name :=
+  l.print names { need := Array.replicate l.places true, on := Array.replicate l.total true, busy := #[], more := false } f
+
+structure Answer where
+  parts : Array Out
+  texts : Array Name
+  /-- For people who look at it: who, what, and the steps. -/
+  shown : List (Name × Name × Name)
+
+def describe (given : Program) (show_ : Bool) : Option Answer := do
+  let p := given.split
+  let s ← flow p
+  let l := prepare p s
+  let sites := siteNames p s
+  let role := fun (r : Nat) (n : Name) => (p.roles[r]?).getD [] ++ [58] ++ n
+  let names : Named := { sites, fns := p.fns.map fun f => role f.role (p.text f.name ++ str "()") }
+  let cs := cells l sites
+  some <| Id.run do
+    let mut texts : Array Name := #[]
+    let mut ids : Std.HashMap (List Nat) Nat := {}
+    let mut shown := []
+    let n := p.fns.size
+    -- The functions come first, then the cells.
+    let mut parts : Array Out := #[]
+    let mut whereCell : Array (List Nat) := Array.replicate l.places []
+    for c in [0:cs.size] do whereCell := whereCell.modify ((cs[c]?).getD default).place (fun l => (n + c) :: l)
+    let mut reached := Array.replicate n false
+    for x in [0:n] do
+      if (p.fn x).start || (s.open_[x]?).getD true then for f in l.reachOf x do reached := reached.set! f true
+    for f in [0:n] do
+      let fn := p.fn f
+      let effs := ((l.effs[f]?).getD #[]).toList
+      let touched := effs.flatMap fun e => (e.needs ++ e.gives).filter (· ≥ s.varAt)
+      let made := fn.code.toList.filterMap fun | .func _ g _ => some g | _ => none
+      let open_ := (s.open_[f]?).getD true
+      let holds := ((s.sites[f]?).getD []).flatMap fun o => ((s.fields[o]?).getD []).filterMap fun (k, at_) => if k ≥ p.texts.size + 2 then some at_ else none
+      parts := parts.push { name := role fn.role (p.text fn.name ++ str "()"), role := fn.role, kind := if fn.start then .start else .code, digest := Hash.short (whole l names f),
+                            marks := (if open_ && !fn.start then 1 else 0) + (if fn.endless then 8 else 0) + (if (reached[f]?).getD true && effs.any (·.lost) then 6 else 0),
+                            uses := sorted (effs.flatMap (·.gos) ++ made ++ (sorted touched).flatMap fun t => (whereCell[t]?).getD []),
+                            holds := sorted (holds.flatMap fun t => (whereCell[t]?).getD []) }
+    for c in cs do parts := parts.push { name := c.name, role := c.role, kind := .cell, digest := Hash.short c.form, marks := if c.hidden then 4 else 0 }
+    -- What each beginning does to each cell.
+    let mut begun : Array (List (Nat × Result)) := Array.replicate cs.size []
+    for x in [0:n] do
+      let fn := p.fn x
+      if !(fn.start || (s.open_[x]?).getD true) then continue
+      let fns := l.reachOf x
+      let itself := if fn.start then l.reachOf x (·.own) else []
+      let mut fills := Array.replicate l.places false
+      let mut asks := []
+      for f in fns do
+        for i in [0:(p.fn f).code.size] do
+          let e := l.eff f i
+          for g in e.gives do fills := fills.set! g true
+          if e.out && itself.contains f then asks := ((l.from_[f]?).getD 0 + i) :: asks
+      for c in [0:cs.size] do
+        let cell := (cs[c]?).getD default
+        if !(fills[cell.place]?).getD false then continue
+        let r := l.slice names fns [cell.place] []
+        if r.text.isEmpty then continue
+        if show_ then shown := (role fn.role (p.text fn.name ++ str "()"), cell.name, r.text) :: shown
+        begun := begun.modify c ((x, r) :: ·)
+      if fn.start then
+        let r := l.slice names fns [] asks
+        if show_ then shown := (role fn.role (p.text fn.name ++ str "()"), str "what it does outside", r.text) :: shown
+        parts := parts.modify x fun o => { o with digest := Hash.short r.text, marks := o.marks + (if r.text.isEmpty then 16 else 0) }
+    -- A value that only the start gives, and always the same one, belongs to the cell.
+    let mut settled := Array.replicate l.places false
+    for t in [s.varAt:l.places] do
+      if ((whereCell[t]?).getD []).isEmpty then settled := settled.set! t false
+    for _ in [0:cs.size + 1] do
+      let mut more := false
+      for c in [0:cs.size] do
+        let cell := (cs[c]?).getD default
+        if (settled[cell.place]?).getD true || cell.place ≥ s.has.size then continue
+        match (begun[c]?).getD [] with
+        | [(x, r)] => if (p.fn x).start && !r.open_ && r.needs.all (fun t => t == cell.place || (settled[t]?).getD false) then settled := settled.set! cell.place true; more := true
+        | _ => pure ()
+      if !more then break
+    for c in [0:cs.size] do
+      let cell := (cs[c]?).getD default
+      let mut first : Option Name := some (str "nothing")
+      let mut writes := []
+      for (x, r) in (begun[c]?).getD [] do
+        let pure_ := (p.fn x).start && !r.open_ && r.needs.all (fun t => t == cell.place || (settled[t]?).getD false)
+        if pure_ && first == some (str "nothing") then first := some (Hash.short r.text) else
+          let key := r.text.map UInt8.toNat
+          let id ← match ids[key]? with
+            | some i => pure i
+            | none => do let i := texts.size; texts := texts.push (Hash.short r.text); ids := ids.insert key i; pure i
+          writes := (x, id) :: writes
+          if (p.fn x).start then first := none
+      parts := parts.modify (n + c) fun o => { o with first, writes }
+    if show_ then
+      for f in [0:n] do
+        for i in [0:(p.fn f).code.size] do
+          let e := l.eff f i
+          if !(p.fn f).quiet && (e.lost || e.strange) then
+            let all : State := { need := Array.replicate l.places true, on := #[], busy := #[], more := false }
+            shown := ((names.fns[f]?).getD [], str (if e.lost then "cannot be followed" else "nothing is known of"), digits i ++ [32] ++ (l.write names all f i []).1 ++ [10]) :: shown
+    return { parts, texts, shown := shown.reverse }
+
+/-- What a build tool gives to `Map.make`. -/
+def Answer.val (p : Program) (a : Answer) : Val :=
+  .list [.num 2, .text p.app, .text p.build, .list (p.roles.map .text), .list (a.texts.toList.map .text), .list (a.parts.toList.map fun o =>
+    .list [.text o.name, .num o.role, .num o.kind.num, .text o.digest, .num o.marks, .list (o.uses.map .num), .list (o.first.toList.map .text),
+           .list (o.writes.flatMap fun (a, b) => [.num a, .num b]), .list (o.holds.map .num)])]
+end Midair.Describe

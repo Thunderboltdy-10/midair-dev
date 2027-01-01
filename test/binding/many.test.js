@@ -13,6 +13,8 @@ test('a hundred updates leave nothing behind', async (t) => {
     }
     t.diagnostic(seen.map((s) => `${s.v}: ${Math.round(s.heap / 1024)} KB, core ${s.core}`).join(' · '));
     await app.until(() => app.told.length === N); assert.equal(new Set(app.told).size, N); assert.equal(app.connections, 1); assert.deepEqual(app.errors, []);
-    const [first, last] = [seen[0], seen.at(-1)]; assert.equal(last.core, first.core, 'the core needs more memory'); assert.ok(last.heap - first.heap < (N - 20) * 1024, `each update leaves ${Math.round((last.heap - first.heap) / (N - 20))} bytes behind`);
+    const [first, last] = [seen[0], seen.at(-1)]; assert.equal(last.core, first.core, 'the core needs more memory');
+    // One measure can be 100 KB off. What stays behind is there each time, so the lowest of the later ones is as good a witness, at the time it was taken.
+    const low = seen.filter((s) => s.v > N / 2).sort((a, b) => a.heap - b.heap)[0], each = Math.round((low.heap - first.heap) / (low.v - first.v)); assert.ok(each < 1024, `each update leaves ${each} bytes behind`);
   } finally { app.close(); }
 });

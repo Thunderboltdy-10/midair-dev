@@ -1,0 +1,61 @@
+// From what a translator of some language writes to the form that the core takes (core/Midair/Program.lean). Nothing here knows a language.
+//
+// A translator gives { roles, fns, vars, asks, known }, where steps are lists such as ['get', d, o, 'name'] with the names of functions, variables and fields
+// as texts. What the library of a language does comes from a few kinds, which are the same everywhere (`kinds`): a list of Python and one of Java are
+// both something that things are put into and taken out of.
+import { createHash } from 'node:crypto';
+
+const OPS = { const: 'rt', move: 'rr', work: 'rt*', make: 'rt', func: 'rf*', held: 'rn', get: 'rrt', put: 'rtr', take: 'rrr', fill: 'rrr', read: 'rv', write: 'vr', call: 'rf+', send: 'rrt+', apply: 'rr+', ask: 'rt+', branch: 'rl', jump: 'l', ret: 'r', fail: 'r', wait: '' }, NUM = Object.fromEntries(Object.keys(OPS).map((k, i) => [k, i]));
+
+/** What something in a library does to what it is called on (`0`) and with. Steps of a function with that many parameters. */
+export const kinds = {
+  /** Something new, with everything in it that it is given. */
+  new: (n, t) => [['make', n, t], ['read', n + 1, t], ['put', n, '^', n + 1], ...range(n).flatMap((i) => [['work', n + 2, t], ['fill', n, n + 2, i]]), ['ret', n]],
+  /** Something new with what was in those that it is given, such as a copy or a part. */
+  copy: (n, t) => [['make', n, t], ['read', n + 1, t], ['put', n, '^', n + 1], ['work', n + 2, t, ...range(n)], ...range(n).flatMap((i) => [['take', n + 3, i, n + 2], ['fill', n, n + 2, n + 3]]), ['ret', n]],
+  /** Gives back something that is in it. */
+  look: (n, t) => [['work', n, t, ...range(n).slice(1)], ['take', n + 1, 0, n], ['ret', n + 1]],
+  /** Something is put into it or taken out, and perhaps given back. */
+  change: (n, t) => [['work', n, t, ...range(n).slice(1)], ['take', n + 1, 0, n], ...(n > 1 ? range(n).slice(1) : [n]).map((i) => ['fill', 0, n, i]), ['ret', n + 1]],
+  /** The same, and gives back the thing itself, to go on with. */
+  chain: (n, t) => [...kinds.change(n, t).slice(0, -1), ['ret', 0]],
+  /** Everything in others is put into it. */
+  join: (n, t) => [['work', n, t, ...range(n).slice(1)], ...range(n).slice(1).flatMap((i) => [['take', n + 1, i, n], ['fill', 0, n, n + 1]]), ['ret', n]],
+  /** Calls what it is given last with everything that is in it, and puts what comes back into something new. */
+  each: (n, t) => [['make', n, t], ['read', n + 1, t], ['put', n, '^', n + 1], ['work', n + 2, t], ['branch', n + 2, 9], ['take', n + 3, 0, n + 2], ['apply', n + 4, n - 1, n + 3], ['fill', n, n + 2, n + 4], ['fill', n, n + 2, n + 3], ['ret', n]],
+  /** Gives back what is there, or puts in what the function that it is given makes. */
+make: (n, t) => [['work', n, t, 1], ['take', n + 1, 0, n], ['branch', n + 1, 6], ['apply', n + 2, n - 1, 1, n + 1], ['fill', 0, n, n + 2], ['ret', n + 2], ['ret', n + 1]],
+  /** Gives back something that is in it, or else what it is given last. */
+  pick: (n, t) => [['work', n, t, ...range(n).slice(1)], ['take', n + 1, 0, n], ['branch', n + 1, 4], ['move', n + 1, n - 1], ['ret', n + 1]],
+  /** Gives back what is there, or puts in what it is given last. */
+  put: (n, t) => [['work', n, t, 1], ['take', n + 1, 0, n], ['branch', n + 1, 5], ['fill', 0, n, n - 1], ['move', n + 1, n - 1], ['ret', n + 1]],
+  /** Something new with the names that are in it, without what they stand for. */
+  keys: (n, t) => [['work', n, t], ['take', n + 1, 0, n], ['work', n, 'name', n + 1], ['make', n + 2, 'list'], ['read', n + 3, 'list'], ['put', n + 2, '^', n + 3], ['fill', n + 2, n, n], ['ret', n + 2]],
+  /** Something new with pairs of what is in those that it is given. */
+  pairs: (n, t) => [['make', n, 'list'], ['read', n + 1, 'list'], ['put', n, '^', n + 1], ['work', n + 2, t], ['make', n + 3, 'pair'], ['put', n + 3, '^', n + 1], ...range(n).flatMap((i) => [['take', n + 4, i, n + 2], ['fill', n + 3, n + 2, n + 4]]), ['fill', n, n + 2, n + 3], ['ret', n]],
+  /** Something new that always has something in it, which the function that it is given makes. */
+  filled: (n, t) => [['make', n, t], ['read', n + 1, t], ['put', n, '^', n + 1], ['work', n + 2, t], ['apply', n + 3, 0], ['fill', n, n + 2, n + 3], ['ret', n]],
+  /** Something that was made from a text, as deep as it likes. */
+  data: (n, t) => [['work', n + 2, 'from', ...range(n)], ['make', n, t], ['read', n + 1, t], ['put', n, '^', n + 1], ['fill', n, n + 2, n + 2], ['fill', n, n + 2, n], ['ret', n]],
+  /** How much is in it. */
+  length: (n, t) => [['work', n, t], ['take', n + 1, 0, n], ['work', n, t, n], ['ret', n]],
+  /** Gives back the same. */
+  same: (n) => [['ret', 0]],
+};
+const range = (n) => Array.from({ length: n }, (_, i) => i);
+
+/** @param {{roles?: string[], fns: any[], vars?: any[], asks?: Record<string, any>, classes?: Record<string, Record<string, string>>, entry?: string[]}} p */
+export function link(p, { app, build }) {
+  const texts = [], at = new Map(), text = (t) => { t = String(t); let i = at.get(t); if (i === undefined) { i = texts.length; texts.push(t); at.set(t, i); } return i; }; text('');
+  const roles = p.roles ?? ['server'], fns = [...p.fns], vars = [...p.vars ?? []], fnAt = new Map(fns.map((f, i) => [f.name, i])), varAt = new Map(vars.map((v, i) => [v.name, i]));
+  const lib = (kind, name, n) => { const id = `${name}/${kind}/${n}`; if (!fnAt.has(id)) { if (!kinds[kind]) throw new Error('midair: no kind ' + kind); fnAt.set(id, fns.length); fns.push({ name: id, quiet: true, params: n, code: kinds[kind](n, kind === 'new' || kind === 'copy' || kind === 'each' ? name.split('.')[0] : name) }); } return id; };
+  // Classes of the library: what can be called on something that it made. Each is an object that is there from the beginning.
+  for (const [name, methods] of Object.entries(p.classes ?? {})) { vars.push({ name }); varAt.set(name, vars.length - 1); const code = [['make', 0, 'class']]; for (const [m, what] of Object.entries(methods)) { const [kind, n = 1] = what.split('/'); code.push(['func', 1, lib(kind, `${name}.${m}`, +n)], ['put', 0, m, 1]); } code.push(['write', name, 0], ['ret', 0]); fnAt.set(name + '/start', fns.length); fns.push({ name: name + '/start', params: 0, start: true, code }); }
+  for (let i = 0; i < fns.length; i++) fns[i] = { ...fns[i], code: fns[i].code.map((s) => s[0] === 'lib' ? ['call', s[1], lib(s[2], s[3], s.length - 4), ...s.slice(4)] : s) };
+  const missing = (what, n) => { throw new Error(`midair: no ${what} ${n}`); }, v = (n) => varAt.get(n) ?? missing('variable', n), f = (n) => fnAt.get(n) ?? missing('function', n);
+  const step = (s) => { const form = OPS[s[0]]; if (form === undefined) missing('step', s[0]); const out = [NUM[s[0]]]; let k = 1; for (const c of form) { if (c === '*') while (k < s.length) out.push(s[k++]); else if (c === '+') while (k < s.length) { const a = s[k++]; out.push(Array.isArray(a) ? [text(a[0]), a[1]] : a); } else { const x = s[k++]; out.push(c === 't' ? text(x) : c === 'f' ? f(x) : c === 'v' ? v(x) : x); } } return out; };
+  const list = fns.map((x) => [text(x.name), roles.indexOf(x.role ?? roles[0]), x.params, (x.root ? 1 : 0) + (x.start ? 2 : 0) + (x.this ? 4 : 0) + (x.endless ? 8 : 0) + (x.quiet ? 16 : 0), (x.names ?? []).map(text), x.code.map(step), x.tries ?? []]);
+  const asks = Object.entries(p.asks ?? {}).map(([n, a]) => [text(n), (a.looks ? 1 : 0) + (a.calm ? 2 : 0) + (a.plain ? 4 : 0), (a.reads ?? []).map(text), (a.writes ?? []).map(text)]);
+  const vs = vars.map((x) => [text(x.name), roles.indexOf(x.role ?? roles[0]), text(x.form ?? '')]);
+  return [1, app, build, roles, texts, list, vs, asks];
+}
