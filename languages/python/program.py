@@ -57,6 +57,10 @@ class Program:
         self.properties = {m.name for _, m in methods if any(isinstance(d, ast.Name) and d.id == "property" for d in m.decorator_list)}
         self.later = {f.name for _, t in self.trees for f in ast.walk(t) if isinstance(f, ast.AsyncFunctionDef)}
         self.modules = {name for name, _ in self.trees}
+        # Where each function is written, and which ones are behind what has no place of its own: a class that is called, and a method that remembers whom it belongs to.
+        self.at, self.via = {}, {}
+        # What is worked out step by step is only followed where it is used up at once.
+        self.eager = {id(a) for _, t in self.trees for c in ast.walk(t) if isinstance(c, ast.Call) and (c.func.attr in ("join", "extend", "update", "fromkeys") if isinstance(c.func, ast.Attribute) else isinstance(c.func, ast.Name) and c.func.id in ("sum", "any", "all", "list", "tuple", "set", "dict", "sorted", "min", "max", "frozenset")) for a in c.args}
         for name, tree in self.trees: Function(self, None, name, name, tree, tree, start=True).whole()
 
     def name(self, n):
@@ -64,7 +68,7 @@ class Program:
         while k in self.names: i += 1; k = f"{n}+{i}"
         self.names.add(k); return k
 
-    def json(self): return {"roles": ["server"], "fns": self.fns, "vars": [{"name": v} for v in self.vars], "asks": self.asks, "classes": {k: {m: w for m, w in v.items()} for k, v in LIB["classes"].items()}}
+    def json(self): return {"roles": ["server"], "fns": self.fns, "vars": [{"name": v} for v in self.vars], "asks": self.asks, "classes": LIB["classes"], "places": {"at": self.at, "via": {k: [n for n in self.at if n in v or n.split("+")[0].rsplit(".", 1)[-1] in v] for k, v in self.via.items()}}}
 
 
 class Function:
@@ -73,6 +77,7 @@ class Function:
         self.p, self.outer, self.module, self.node, self.cls = prog, outer, module, node, cls
         self.code, self.tries, self.start = [], [], start
         self.title = name; self.id = prog.name(name)
+        if not start and hasattr(node, "lineno"): prog.at[self.id] = [module, node.lineno, node.col_offset]
         self.regs, self.n, self.holds, self.ends, self.alias, self.cleanups = {}, 0, [], [], [], []
         self.own = set() if start else bound(node) | set(params(node.args))
         self.boxed = set()
@@ -291,7 +296,7 @@ class Function:
             else: self.lost()
         # What happens when the class is called: something is made, and filled.
         init = self.find(c, "__init__") if not made else ast.FunctionDef("__init__", args, [], [], None); names = params(init.args)[1:] if init else []
-        k = self.p.name(f"{self.title}.{c.name}()"); n = len(names)
+        k = self.p.name(f"{self.title}.{c.name}()"); n = len(names); self.p.via[k] = [f"{self.title}.{c.name}.__init__"]
         code = [["held", n, 0], ["make", n + 1, c.name], ["put", n + 1, "^", n]] + ([["send", n + 2, n + 1, "__init__", *range(n)]] if init else []) + [["ret", n + 1]]
         self.p.fns.append({"name": k, "params": n, "names": names + ["class"], "code": code}); f = self.reg(); self.do("func", f, k, r); self.do("put", r, "()", f)
         if "__call__" in {m.name for m in body if isinstance(m, FUNCS)}: self.do("put", r, "(self)", self.give("get", r, "__call__"))
@@ -337,7 +342,7 @@ class Function:
         if n in self.p.properties: at = self.do("branch", r, 0); self.do("send", r, o, n); self.here(at)
         elif n in self.p.methods:
             # A method that is not called here remembers whom it belongs to.
-            k = self.p.methods[n]; f = self.p.name(f"{self.title}.~{n}"); self.p.fns.append({"name": f, "params": k, "names": [str(i) for i in range(k)] + ["self"], "code": [["held", k, 0], ["send", k + 1, k, n, *range(k)], ["ret", k + 1]]})
+            k = self.p.methods[n]; f = self.p.name(f"{self.title}.~{n}"); self.p.via[f] = [n]; self.p.fns.append({"name": f, "params": k, "names": [str(i) for i in range(k)] + ["self"], "code": [["held", k, 0], ["send", k + 1, k, n, *range(k)], ["ret", k + 1]]})
             at = self.do("branch", r, 0); self.do("func", r, f, o); self.here(at)
         return r
 
@@ -430,7 +435,9 @@ class Function:
         self.gen(e, k + 1, put); self.alias.pop(); self.do("jump", top); self.here(out)
     def e_ListComp(self, e, kind="list"): return self.comp(e, kind, lambda d: self.do("fill", d, self.const("next"), self.expr(e.elt)))
     def e_SetComp(self, e): return self.e_ListComp(e, "set")
-    def e_GeneratorExp(self, e): return self.e_ListComp(e)
+    def e_GeneratorExp(self, e):
+        if id(e) not in self.p.eager: self.lost()
+        return self.e_ListComp(e)
     def e_DictComp(self, e): return self.comp(e, "dict", lambda d: self.do("fill", d, self.expr(e.key), self.expr(e.value)))
     def e_Lambda(self, e):
         t = self.to; n = ast.unparse(t) if t is not None and not isinstance(t, str) else t or ""

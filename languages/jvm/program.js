@@ -1,7 +1,7 @@
 // A program for the Java virtual machine, in the form that every language is brought into (core/Midair/Program.lean). It starts from what every compiler
 // for that machine puts out, so it does not matter which language that was. A class of a library that comes with the program is part of the program.
 // What belongs to the machine itself is in library.json.
-import fs from 'node:fs'; import { readClass, classpath } from './classfile.js';
+import fs from 'node:fs'; import { fileURLToPath } from 'node:url'; import { readClass, classpath } from './classfile.js';
 const LIB = JSON.parse(fs.readFileSync(new URL('library.json', import.meta.url), 'utf8'));
 const rule = (table) => { const exact = new Map(), long = []; for (const [k, v] of Array.isArray(table) ? table.map((k) => [k, true]) : Object.entries(table)) if (k.endsWith('*')) long.push([k.slice(0, -1), v]); else exact.set(k, v); long.sort((a, b) => b[0].length - a[0].length); return (n) => exact.get(n) ?? long.find(([k]) => n.startsWith(k))?.[1]; };
 const isValue = rule(LIB.values), about = rule(LIB.asks), makes = rule(LIB.makes), STATIC = 8, ABSTRACT = 0x400, BRIDGE = 0x40;
@@ -129,4 +129,4 @@ export function program({ app, with: others = [], main }) {
     fns.push({ name: `${o}/class`, params: 0, start: true, typed: true, code: [...code, ['ret', 0]] }); }
   return { roles: ['server'], fns, vars: [...vars.values()], asks: Object.fromEntries(Object.entries(asks).filter(([, v]) => v)), classes: LIB.classes };
 }
-if (process.argv[1] === new URL(import.meta.url).pathname) { const i = process.argv.indexOf('--with'), a = process.argv.slice(2); process.stdout.write(JSON.stringify(program({ app: i < 0 ? a : a.slice(0, i - 2), with: i < 0 ? [] : a.slice(i - 1) }))); }
+if (process.argv[1] === fileURLToPath(import.meta.url)) { const i = process.argv.indexOf('--with'), a = process.argv.slice(2); process.stdout.write(JSON.stringify(program({ app: i < 0 ? a : a.slice(0, i - 2), with: i < 0 ? [] : a.slice(i - 1) }))); }

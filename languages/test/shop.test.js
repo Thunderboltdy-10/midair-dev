@@ -1,10 +1,10 @@
 // The same edits in every language, and the same answers.
-import test from 'node:test'; import assert from 'node:assert/strict'; import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import { execFile } from 'node:child_process'; import { promisify } from 'node:util';
+import test from 'node:test'; import assert from 'node:assert/strict'; import fs from 'node:fs'; import { fileURLToPath } from 'node:url'; import os from 'node:os'; import path from 'node:path'; import { execFile } from 'node:child_process'; import { promisify } from 'node:util';
 import { link } from '../link.js'; import { loadCore } from '../../js/load-node.js'; import { program } from '../jvm/program.js'; import { CASES, SHOP } from './cases.js';
-const run = promisify(execFile), here = new URL('.', import.meta.url).pathname, core = loadCore(), root = fs.mkdtempSync(path.join(os.tmpdir(), 'midair-')); process.on('exit', () => fs.rmSync(root, { recursive: true, force: true }));
+const run = promisify(execFile), here = fileURLToPath(new URL('.', import.meta.url)), core = loadCore(), root = fs.mkdtempSync(path.join(os.tmpdir(), 'midair-')); process.on('exit', () => fs.rmSync(root, { recursive: true, force: true }));
 /** From the source to the neutral form. */
 const BUILD = {
-  py: async (dir, file) => JSON.parse((await run('python3', [here + '../python/program.py', file], { maxBuffer: 1e9 })).stdout),
+  py: async (dir, file) => JSON.parse((await run(process.env.PYTHON ?? 'python3', [here + '../python/program.py', file], { maxBuffer: 1e9 })).stdout),
   java: async (dir, file) => { await run('javac', ['-d', dir + '/out', file], { env: { ...process.env, JAVA_TOOL_OPTIONS: '', _JAVA_OPTIONS: '' } }); return program({ app: [dir + '/out'] }); },
 };
 let count = 0; const only = process.env.ONLY?.split(',');

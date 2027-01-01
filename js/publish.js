@@ -25,23 +25,33 @@ export function signRepository(repo, keys, record, { expires = {} } = {}) {
 }
 
 /**
- * @param {{repo: string, work: string, app: string, channel?: string, platforms?: string[], code: {role: string, name: string, text: string}[], assets?: {role: string, name: string, bytes: Uint8Array}[], library?: {files: {name: string, bytes: Uint8Array}[], libraries: Map<string, Record<string, string>>}, keys?: string, expires?: any}} o
- *   `work` is a folder of the developer that remembers what was released. `code` has one file for each process. `library` is what js/build/library.js gives back.
+ * Makes a release of a build in any language, and finds the way to it from every earlier release.
+ * @param {{repo: string, work: string, app: string, channel?: string, platforms?: string[], files: {role: string, name: string, bytes: Uint8Array | string}[], raw: any, step: (plan: ReturnType<typeof readPlan>, old: {files: {role: string, name: string, bytes(): Buffer}[], names: Set<string>}) => {role: string, bytes: Uint8Array | string}[], keys?: string, expires?: any}} o
+ *   `work` is a folder of the developer that remembers what was released. `raw` is what was found in the program, for the core to make a map of. `step` gives what is needed to get here from
+ *   another build besides the files, and throws if the language cannot do what the plan says.
  */
-export function release(o) {
+export function releaseOf(o) {
   const core = loadCore(), channel = o.channel ?? 'stable', objects = path.join(o.repo, 'objects'), put = (b) => { b = Buffer.from(b); const digest = sha(b), f = path.join(objects, digest); if (!fs.existsSync(f)) fs.writeFileSync(f, b); return { digest, size: b.length }; };
   fs.mkdirSync(objects, { recursive: true }); fs.mkdirSync(o.work, { recursive: true });
-  const assets = [...o.library?.files.map((f) => ({ role: 'window', ...f })) ?? [], ...o.assets ?? []].map((a) => ({ role: a.role, name: a.name, ...put(a.bytes) })), sources = o.code.map((c) => ({ role: c.role, text: c.text, file: c.name, assets: Object.fromEntries(assets.filter((a) => a.role === c.role).map((a) => [a.name, a.digest])) }));
-  const d = describe(sources, { app: o.app, build: '', libraries: o.library?.libraries, strange: (o.assets ?? []).filter((a) => /\.[cm]?js$/.test(a.name)).map((a) => a.name) }), make = Object.fromEntries(o.code.map((c) => [c.role, images(d, c.role)])), files = [...o.code.map((c) => ({ role: c.role, name: c.name, ...put(make[c.role].image()) })), ...assets];
-  const build = buildId(o.app, files.map((f) => [f.role, f.name, f.digest])); d.raw[2] = build; const map = core.map(d.raw), before = fs.readdirSync(o.work).filter((f) => /^\d+\.release$/.test(f)).map((f) => parseInt(f)).sort((a, b) => a - b), sequence = (before.at(-1) ?? 0) + 1;
-  const steps = [], report = [];
+  const files = o.files.map((f) => ({ role: f.role, name: f.name, ...put(f.bytes) })), build = buildId(o.app, files.map((f) => [f.role, f.name, f.digest])); o.raw[2] = build;
+  const map = core.map(o.raw), before = fs.readdirSync(o.work).filter((f) => /^\d+\.release$/.test(f)).map((f) => parseInt(f)).sort((a, b) => a - b), sequence = (before.at(-1) ?? 0) + 1, steps = [], report = [];
   for (const n of before) {
     const old = readRecord(fs.readFileSync(path.join(o.work, n + '.release'))); if (old.build === build || steps.some((s) => s.base === old.build)) continue; const oldMap = unpack(fs.readFileSync(path.join(objects, old.map.digest))), r = core.plan(oldMap, map);
     if (r.reasons) { report.push({ from: n, reasons: r.reasons }); continue; } const p = readPlan(r.plan), names = new Set(oldMap[5].map((x) => x[0]));
-    try { steps.push({ base: old.build, plan: put(pack(r.plan)), patches: o.code.map((c) => ({ role: c.role, ...put(make[c.role].patch(p.swaps, p.runs, names)) })) }); report.push({ from: n, waits: p.waits }); } catch (e) { report.push({ from: n, reasons: [{ why: 0, text: e.message, part: '' }] }); }
+    try { const patches = o.step(p, { names, files: old.files.map((f) => ({ ...f, bytes: () => fs.readFileSync(path.join(objects, f.digest)) })) }); steps.push({ base: old.build, plan: put(pack(r.plan)), patches: patches.map((x) => ({ role: x.role, ...put(x.bytes) })) }); report.push({ from: n, waits: p.waits }); } catch (e) { report.push({ from: n, reasons: [{ why: 0, text: e.message, part: '' }] }); }
   }
   const record = write({ app: o.app, channel, sequence, build, loader: LOADER, platforms: o.platforms ?? [], files, map: put(pack(map)), steps }); readRecord(record);
   fs.writeFileSync(path.join(o.work, sequence + '.release'), record); if (o.keys) signRepository(o.repo, o.keys, record, { expires: o.expires }); return { sequence, build, record, report };
+}
+/**
+ * The same for JavaScript.
+ * @param {{repo: string, work: string, app: string, channel?: string, platforms?: string[], code: {role: string, name: string, text: string}[], assets?: {role: string, name: string, bytes: Uint8Array}[], library?: {files: {name: string, bytes: Uint8Array}[], libraries: Map<string, Record<string, string>>}, keys?: string, expires?: any}} o
+ *   `code` has one file for each process. `library` is what js/build/library.js gives back.
+ */
+export function release(o) {
+  const assets = [...o.library?.files.map((f) => ({ role: 'window', ...f })) ?? [], ...o.assets ?? []], sources = o.code.map((c) => ({ role: c.role, text: c.text, file: c.name, assets: Object.fromEntries(assets.filter((a) => a.role === c.role).map((a) => [a.name, sha(a.bytes)])) }));
+  const d = describe(sources, { app: o.app, build: '', libraries: o.library?.libraries, strange: (o.assets ?? []).filter((a) => /\.[cm]?js$/.test(a.name)).map((a) => a.name) }), make = Object.fromEntries(o.code.map((c) => [c.role, images(d, c.role)]));
+  return releaseOf({ ...o, raw: d.raw, files: [...o.code.map((c) => ({ role: c.role, name: c.name, bytes: make[c.role].image() })), ...assets.map(({ role, name, bytes }) => ({ role, name, bytes }))], step: (p, { names }) => o.code.map((c) => ({ role: c.role, bytes: make[c.role].patch(p.swaps, p.runs, names) })) });
 }
 /** What goes into the installer: the record, everything it names, and what is trusted. */
 export function bundle(repo, record, keys, to) { const r = readRecord(record); fs.mkdirSync(path.join(to, 'objects'), { recursive: true }); fs.writeFileSync(path.join(to, 'record'), record); for (const f of [...r.files, r.map]) fs.copyFileSync(path.join(repo, 'objects', f.digest), path.join(to, 'objects', f.digest)); fs.copyFileSync(path.join(repo, 'metadata', '1.root.json'), path.join(to, 'root.json')); void keys; }

@@ -32,3 +32,8 @@ export const CASES = [
   [false, 'what it listens to', t([['"127.0.0.1"', '"0.0.0.0"']], [['"127.0.0.1"', '"0.0.0.0"']])],
   [false, 'what nobody can follow', t([['def sale(who):', 'def sale(who):\n    exec("state[\'n\'] = 7")']], [['    n += 1;', '    try { Shop.class.getDeclaredField("n").setInt(null, 7); } catch (Exception e) { }\n    n += 1;']])],
 ];
+/** One larger change: another text, a method, a function and a constant more, and each answer shows which version gave it. */
+export const UPDATE = {
+  py: [['{self.n}:{self.price}', 'no. {self.n} for {self.price}'], ['    def text(self):', '    def long(self):\n        return "order " + self.text()\n\n    def text(self):'], ['def sale(who):', 'def label(o):\n    return o.long().upper()\n\n\ndef sale(who):'], ['"last": order.text()', '"last": label(order), "currency": CURRENCY'], ['PRICE = 5', 'PRICE = 5\nCURRENCY = "EUR"']],
+  java: [['return n + ":" + price', 'return "no. " + n + " for " + price'], ['    String text()', '    String full() { return "order " + text(); }\n    String text()'], ['  static synchronized', '  static String label(Order o) { return o.full().toUpperCase(); }\n  static synchronized'], ['order.text() + "\\"', 'label(order) + "\\",\\"currency\\":\\"" + currency + "\\"'], ['static int price = 5;', 'static int price = 5; static String currency = "EUR";']],
+};
