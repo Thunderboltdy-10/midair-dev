@@ -87,8 +87,10 @@ Tests only show what was tried. So an update can be checked afterwards, by a pro
 - Where something else was put in the place of a name (a number for a session, say, that each version makes up for itself), it is a name that this version had really given.
 - Until a new version takes over, it finds every file as it was before the program, or as it wrote it itself, and it writes only to a place of its own, never to where the files really are.
 - Once it has taken over, every file is what it would be if only this version had ever been there.
+- Whatever a new version gets from chance while it catches up is what the version before had got, or something that nobody had ever got, and that only when nothing was left of what was asked for at the same place and moment. No two who ask get the same.
+- The time of the day that it is told is one that the version before had been told as well, or it lies between the last thing that had come in and the next one and does not go back. Only a thread that asks more than 32 times in between may be told something later.
 
-`MIDAIR_JOURNAL` writes the record, and `test/again/proof.js` checks it, and checks that the same record with something made wrong in it is refused. What it takes as given: that midair writes down what it does, and that a program only knows what it gets. What is not in the proof yet: which files a program sees when it looks at what is in a directory, their dates and rights, and the time and the chance that a new version is told while it catches up.
+`MIDAIR_JOURNAL` writes the record, and `test/again/proof.js` checks it, and checks that the same record with something made wrong in it is refused. What it takes as given: that midair writes down what it does, and that a program only knows what it gets. What is not in the proof yet: which files a program sees when it looks at what is in a directory, their dates and rights, clocks that only say how much time has passed, and the time in programs that ask the system without any library. Of a thread that asks for the time all the time, only some of the answers are.
 
 There is a second part, about languages instead of updates: [a map of everything an interpreter can do](docs/factory.md), proven to miss nothing, for any language that is compiled with LLVM.
 

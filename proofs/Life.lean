@@ -1,4 +1,5 @@
 import Std.Data.HashMap
+import Std.Data.HashSet
 /-!
 # An update, and what is proven about it
 
@@ -1990,6 +1991,316 @@ theorem unasked {t₀ t₁ t₂ t₃ s l} (h : check (t₀ ++ .starts l :: (t₁
   rcases i.lives l this q with k | k | k; exact absurd ((i.own q).2 k) o; exact absurd ((i.marks l q).2 k) m; exact right_is i k
 end Files
 
+/-! # Chance
+
+What a program gets from chance goes into names, secrets and numbers, so a new version that lives through everything again has to get the same as the one
+before. midair writes down for every life what it got: how much, and what that was made of. The bytes are made of nothing but that and of a secret that is the same
+for all versions, so the same seed gives the same bytes. What a yes means, for every version that takes over:
+
+* `Given.as_back_then`: all that it got is what the version before had got, the same process of the program and as much of it; or it is something that nobody had
+  ever got. And that only happened when nothing was left of what was asked for back then from the same place in the program, at the same moment.
+* `Given.nobody_twice`: no two who ask are ever given the same.
+* `Given.stays`: what a version got while it was out of sight is what the next one will find. -/
+namespace Given
+
+abbrev Seed := UInt64 × UInt64
+/-- What somebody asked for: how much, which process, where in its code, after how many things had come in; and what they got was made of. -/
+structure Draw where
+  size : Nat
+  who : UInt64
+  site : Nat
+  turn : Nat
+  seed : Seed
+  /-- In what the one before had: where in its list this is, from 1 on, or 0 if it is from even earlier. In what a new one gets: how much was in that list when it asked. -/
+  place : Nat
+deriving Inhabited
+
+inductive Act where
+  /-- All that the version in front had got when another one is about to take over, and what is left from versions before it. -/
+  | had (l : Nat) (ds : List Draw)
+  /-- All that the one that is about to take over got. -/
+  | drew (l : Nat) (ds : List Draw)
+  | turn (l : Nat)
+
+def front (t : List Act) : Nat := t.foldl (fun f a => match a with | .turn l => l | _ => f) 0
+/-- What the one in front had got when it took over. -/
+def mine (t : List Act) : List Draw := (t.foldl (fun (m : List Draw × List Draw) a => match a with | .drew _ ds => (m.1, ds) | .turn _ => (m.2, []) | _ => m) ([], [])).1
+
+def Draw.is (d : Draw) : Nat × UInt64 × Seed := (d.size, d.who, d.seed)
+def Draw.asks (d : Draw) : Nat × UInt64 × Nat × Nat := (d.size, d.who, d.site, d.turn)
+def seeds (ds : List Draw) : List Seed := ds.map (·.seed)
+
+/-- What is right about what a new version got in place of `d`, when the one before had `olds`, and `t` is all that was written down before. -/
+def Right (t : List Act) (olds news : List Draw) (d : Draw) : Prop :=
+  (∃ o ∈ olds, o.size = d.size ∧ o.who = d.who ∧ o.seed = d.seed) ∨
+  (∀ l ds, .had l ds ∈ t ∨ .drew l ds ∈ t → ∀ o ∈ ds, o.seed ≠ d.seed) ∧
+  ∀ o ∈ olds, o.size = d.size → o.who = d.who → o.site = d.site → o.turn = d.turn → o.place ≤ d.place → ∃ d' ∈ news, d'.seed = o.seed
+
+/-! ## The check -/
+
+structure St where
+  front : Nat := 0
+  /-- Everything that anybody got so far. -/
+  seen : Std.HashSet Seed := {}
+  now : List Draw := []
+  had : Option (List Draw) := none
+  new : Option (Nat × List Draw) := none
+deriving Inhabited
+
+def distinct : List Seed → Std.HashSet Seed → Bool
+  | [], _ => true
+  | a :: l, s => !s.contains a && distinct l (s.insert a)
+
+def good (seen : Std.HashSet Seed) (olds news : List Draw) : Bool :=
+  let back := Std.HashSet.ofList (olds.map Draw.is); let used := Std.HashSet.ofList (seeds news)
+  let left := olds.filter fun o => !used.contains o.seed; let asked := Std.HashSet.ofList (left.map Draw.asks)
+  news.all fun d => back.contains d.is || !seen.contains d.seed && (!asked.contains d.asks || left.all fun o => !(o.asks == d.asks && o.place ≤ d.place))
+
+def step (s : St) : Act → Option St
+  | .had l ds => if l = s.front ∧ distinct (seeds ds) {} ∧ s.new.isNone ∧ (let m := Std.HashSet.ofList (ds.map Draw.is); s.now.all fun d => m.contains d.is)
+      then some { s with seen := s.seen.insertMany (seeds ds), had := some ds } else none
+  | .drew l ds => match s.had with
+    | none => none
+    | some olds => if s.new.isNone ∧ distinct (seeds ds) {} ∧ good s.seen olds ds then some { s with seen := s.seen.insertMany (seeds ds), new := some (l, ds) } else none
+  | .turn l => match s.new with
+    | some (l', ds) => if l' = l then some { s with front := l, now := ds, had := none, new := none } else none
+    | none => none
+def check (t : List Act) : Option St := t.foldlM step {}
+
+/-! ## Why it holds -/
+
+theorem not_in {s : Std.HashSet Seed} {a} : s.contains a = false ↔ a ∉ s := by rw [Std.HashSet.mem_iff_contains, Bool.not_eq_true]
+theorem distinct_is : ∀ {l : List Seed} {s}, distinct l s = true → l.Nodup ∧ ∀ a ∈ l, a ∉ s
+  | [], _, _ => ⟨List.nodup_nil, fun _ h => nomatch h⟩
+  | a :: l, s, h => by
+    simp only [distinct, Bool.and_eq_true, Bool.not_eq_true', not_in] at h; obtain ⟨x, y⟩ := distinct_is h.2
+    refine ⟨List.nodup_cons.2 ⟨fun m => y a m (by simp), x⟩, fun b m => ?_⟩; rcases List.mem_cons.1 m with rfl | m; exact h.1; exact fun k => y b m (by simp [k])
+theorem is_is {o d : Draw} : o.is = d.is ↔ o.size = d.size ∧ o.who = d.who ∧ o.seed = d.seed := by simp [Draw.is]
+theorem asks_is {o d : Draw} : o.asks = d.asks ↔ o.size = d.size ∧ o.who = d.who ∧ o.site = d.site ∧ o.turn = d.turn := by simp [Draw.asks]
+
+theorem good_is {seen olds news} (h : good seen olds news = true) : ∀ d ∈ news, (∃ o ∈ olds, o.is = d.is) ∨ d.seed ∉ seen ∧ ∀ o ∈ olds, o.asks = d.asks → o.place ≤ d.place → o.seed ∈ seeds news := by
+  intro d m; have h := List.all_eq_true.1 h d m; simp only [Bool.or_eq_true, Bool.and_eq_true] at h; rcases h with h | ⟨h, k⟩
+  · left; simpa using h
+  · right; refine ⟨not_in.1 (by simpa using h), fun o i e p => ?_⟩; refine Classical.byContradiction fun n => ?_
+    have l : o ∈ olds.filter fun o => !(Std.HashSet.ofList (seeds news)).contains o.seed := by simp [i, n]
+    rcases k with k | k
+    · rw [Bool.not_eq_true', Std.HashSet.contains_ofList, List.contains_eq_mem, decide_eq_false_iff_not] at k; exact k (List.mem_map.2 ⟨o, l, e⟩)
+    · have := List.all_eq_true.1 k o l; simp [e, p] at this
+
+def pair (t : List Act) : List Draw × List Draw := t.foldl (fun m a => match a with | .drew _ ds => (m.1, ds) | .turn _ => (m.2, []) | _ => m) ([], [])
+theorem front_snoc (t a) : front (t ++ [a]) = match a with | .turn l => l | _ => front t := by simp only [front, List.foldl_append, List.foldl_cons, List.foldl_nil]
+theorem pair_snoc (t a) : pair (t ++ [a]) = match a with | .drew _ ds => ((pair t).1, ds) | .turn _ => ((pair t).2, []) | _ => pair t := by simp only [pair, List.foldl_append, List.foldl_cons, List.foldl_nil]
+
+structure Inv (t : List Act) (s : St) : Prop where
+  front : s.front = front t
+  seen : ∀ l ds, .had l ds ∈ t ∨ .drew l ds ∈ t → ∀ d ∈ ds, d.seed ∈ s.seen
+  once : ∀ l ds, .had l ds ∈ t ∨ .drew l ds ∈ t → (seeds ds).Nodup
+  had : ∀ ds, s.had = some ds → .had (Given.front t) ds ∈ t
+  new : ∀ l ds, s.new = some (l, ds) → ∃ a b olds, t = a ++ .drew l ds :: b ∧ .had (Given.front t) olds ∈ a ∧ ∀ d ∈ ds, Right a olds ds d
+  now : pair t = (s.now, (s.new.map (·.2)).getD [])
+
+theorem Inv.start : Inv [] {} := ⟨rfl, fun _ _ h => by simp at h, fun _ _ h => by simp at h, fun _ h => (nomatch h), fun _ _ h => (nomatch h), rfl⟩
+theorem Inv.step (t s a s') (h : Inv t s) (k : Given.step s a = some s') : Inv (t ++ [a]) s' := by
+  cases a with
+  | had l ds =>
+    simp only [Given.step] at k; split at k <;> cases k; rename_i c; obtain ⟨c, e, n, _⟩ := c; replace n : s.new = none := by simpa using n
+    refine ⟨by rw [front_snoc]; exact h.front, fun l' ds' m d i => ?_, fun l' ds' m => ?_, fun ds' e => ?_, fun _ _ e => by simp [n] at e, by rw [pair_snoc]; exact h.now⟩
+    · simp only [List.mem_append, List.mem_singleton, Act.had.injEq, reduceCtorEq, or_false] at m; simp only [Std.HashSet.mem_insertMany_list, List.contains_eq_mem, decide_eq_true_eq]
+      rcases m with (m | ⟨_, rfl⟩) | m; exact .inl (h.seen _ _ (.inl m) d i); exact .inr (List.mem_map_of_mem i); exact .inl (h.seen _ _ (.inr m) d i)
+    · simp only [List.mem_append, List.mem_singleton, Act.had.injEq, reduceCtorEq, or_false] at m; rcases m with (m | ⟨_, rfl⟩) | m; exact h.once _ _ (.inl m); exact (distinct_is e).1; exact h.once _ _ (.inr m)
+    · cases e; rw [front_snoc, ← h.front, ← c]; simp
+  | drew l ds =>
+    simp only [Given.step] at k; split at k; cases k; rename_i olds o; split at k <;> cases k; rename_i c; obtain ⟨n, e, g⟩ := c; replace n : s.new = none := by simpa using n
+    refine ⟨by rw [front_snoc]; exact h.front, fun l' ds' m d i => ?_, fun l' ds' m => ?_, fun ds' e => by rw [front_snoc]; exact List.mem_append_left _ (h.had ds' e), fun l' ds' e => ?_, by rw [pair_snoc, h.now]; rfl⟩
+    · simp only [List.mem_append, List.mem_singleton, Act.drew.injEq, reduceCtorEq, or_false] at m; simp only [Std.HashSet.mem_insertMany_list, List.contains_eq_mem, decide_eq_true_eq]
+      rcases m with m | m | ⟨_, rfl⟩; exact .inl (h.seen _ _ (.inl m) d i); exact .inl (h.seen _ _ (.inr m) d i); exact .inr (List.mem_map_of_mem i)
+    · simp only [List.mem_append, List.mem_singleton, Act.drew.injEq, reduceCtorEq, or_false] at m; rcases m with m | m | ⟨_, rfl⟩; exact h.once _ _ (.inl m); exact h.once _ _ (.inr m); exact (distinct_is e).1
+    · cases e; refine ⟨t, [], olds, rfl, by rw [front_snoc]; exact h.had _ o, fun d m => ?_⟩; rcases good_is g d m with ⟨o, i, e⟩ | ⟨x, y⟩
+      · exact .inl ⟨o, i, is_is.1 e⟩
+      · refine .inr ⟨fun l' ds' m' o i e => x (e ▸ h.seen l' ds' m' o i), fun o i a b c d' p => ?_⟩; have := y o i (asks_is.2 ⟨a, b, c, d'⟩) p; simpa [seeds] using this
+  | turn l =>
+    simp only [Given.step] at k; split at k
+    case h_2 => cases k
+    rename_i l' ds n; split at k <;> cases k; rename_i e; subst e
+    refine ⟨by rw [front_snoc], fun l' ds' m => h.seen l' ds' (by simpa using m), fun l' ds' m => h.once l' ds' (by simpa using m), fun _ e => (nomatch e), fun _ _ e => (nomatch e), by rw [pair_snoc, h.now]; simp [n]⟩
+theorem holds {t s} (h : check t = some s) : Inv t s := by simpa using always Inv Inv.step t [] {} s Inv.start h
+
+/-- **As back then.** -/
+theorem as_back_then {t₀ t₁ s l} (h : check (t₀ ++ .turn l :: t₁) = some s) :
+    ∃ a b olds news, t₀ = a ++ .drew l news :: b ∧ .had (front t₀) olds ∈ a ∧ ∀ d ∈ news, Right a olds news d := by
+  obtain ⟨s₀, s₁, e₀, e, _⟩ := before h; simp only [step] at e; split at e
+  · rename_i l' ds n; split at e
+    · rename_i q; subst q; obtain ⟨a, b, olds, x, y, z⟩ := (holds e₀).new _ _ n; exact ⟨a, b, olds, ds, x, y, z⟩
+    · cases e
+  · cases e
+
+/-- **Nobody twice.** Of all that a version got, no two are the same. -/
+theorem nobody_twice {t s l ds} (h : check t = some s) (m : .had l ds ∈ t ∨ .drew l ds ∈ t) : (seeds ds).Nodup := (holds h).once l ds m
+
+/-- **It stays.** Whatever a version had got when it took over is among what the one after it finds. -/
+theorem stays {t₀ t₁ s l ds} (h : check (t₀ ++ .had l ds :: t₁) = some s) : ∀ d ∈ mine t₀, ∃ o ∈ ds, o.size = d.size ∧ o.who = d.who ∧ o.seed = d.seed := by
+  obtain ⟨s₀, s₁, e₀, e, _⟩ := before h; simp only [step] at e; split at e
+  case isFalse => cases e
+  rename_i c; intro d m; have n : mine t₀ = s₀.now := congrArg Prod.fst (holds e₀).now
+  have := List.all_eq_true.1 c.2.2.2 d (n ▸ m); simp only [Std.HashSet.contains_ofList, List.contains_eq_mem, decide_eq_true_eq, List.mem_map] at this; obtain ⟨o, i, e⟩ := this; exact ⟨o, i, is_is.1 e⟩
+
+end Given
+
+/-! # Time
+
+A version that catches up is somewhere between two things that came in, and its clock has to say so, though the same work may take it longer now. midair writes down
+when each thing came in, and what every thread was told when it asked for the time of the day. (Of those who ask all the time, it writes down the first 32 after each thing and
+then fewer and fewer. Programs that ask the system by themselves, without any library, are not written down.) What a yes means, for every version that takes over:
+
+* `Times.as_it_was`: each time that it was told while it was out of sight is one that the version before had been told as well, the same process of the program;
+  or it is not before the last thing that had come in, not after the next one, and not before what the same thread was told last. Only a thread that had asked
+  more than 32 times after one thing may have been told something later than the next one: whoever waits for the clock to go on has to see it go on. -/
+namespace Times
+
+/-- Which thread of which process was told what, after how many things had come in, and how many times it had asked since the last of them. -/
+structure Told where
+  who : UInt64
+  me : UInt64
+  turn : Nat
+  nth : Nat
+  time : Nat
+deriving Inhabited
+
+inductive Act where
+  /-- The program was started, and from then on: the next thing came in. -/
+  | at (time : Nat)
+  /-- What the version in front was told, when another one is about to take over. -/
+  | had (l : Nat) (ts : List Told)
+  /-- What the one that is about to take over was told. -/
+  | heard (l : Nat) (ts : List Told)
+  | turn (l : Nat)
+
+abbrev Key := UInt64 × UInt64
+def Told.key (d : Told) : Key := (d.who, d.me)
+def front (t : List Act) : Nat := t.foldl (fun f a => match a with | .turn l => l | _ => f) 0
+/-- When the program was started, and when each thing came in. -/
+def times (t : List Act) : List Nat := t.filterMap fun | .at n => some n | _ => none
+/-- What a thread was told last. -/
+def last (k : Key) (ts : List Told) : Option Told := (ts.filter (·.key == k)).getLast?
+
+/-- What is right about what a thread was told, when `before` is all that was told before. -/
+def Right (came : List Nat) (olds before : List Told) (d : Told) : Prop :=
+  (∃ o ∈ olds, o.who = d.who ∧ o.time = d.time) ∨
+  (∃ a, came[d.turn]? = some a ∧ a ≤ d.time) ∧
+  ((∀ b, came[d.turn + 1]? = some b → d.time ≤ b) ∨ ∃ x ∈ before ++ [d], x.key = d.key ∧ 32 ≤ x.nth) ∧
+  ∀ x, last d.key before = some x → x.time ≤ d.time
+
+/-! ## The check -/
+
+structure St where
+  front : Nat := 0
+  came : Array Nat := #[]
+  had : Option (List Told) := none
+  new : Option Nat := none
+deriving Inhabited
+
+/-- `m`: for each thread, what it was told last, and whether it ever asked that often. -/
+def good (came : Array Nat) (old : Std.HashSet (UInt64 × Nat)) : List Told → Std.HashMap Key (Nat × Bool) → Bool
+  | [], _ => true
+  | d :: l, m =>
+    let p := m[d.key]?; let often := decide (32 ≤ d.nth) || match p with | some p => p.2 | none => false
+    (old.contains (d.who, d.time) || (match came[d.turn]? with | some a => decide (a ≤ d.time) | none => false) &&
+      (often || match came[d.turn + 1]? with | some b => decide (d.time ≤ b) | none => true) && match p with | some p => decide (p.1 ≤ d.time) | none => true) &&
+    good came old l (m.insert d.key (d.time, often))
+
+def step (s : St) : Act → Option St
+  | .at n => some { s with came := s.came.push n }
+  | .had l ts => if l = s.front ∧ s.new.isNone then some { s with had := some ts } else none
+  | .heard l ts => match s.had with
+    | none => none
+    | some olds => if s.new.isNone ∧ good s.came (Std.HashSet.ofList (olds.map fun o => (o.who, o.time))) ts {} then some { s with new := some l } else none
+  | .turn l => if s.new = some l then some { s with front := l, had := none, new := none } else none
+def check (t : List Act) : Option St := t.foldlM step {}
+
+/-! ## Why it holds -/
+
+def Knows (m : Std.HashMap Key (Nat × Bool)) (before : List Told) : Prop :=
+  ∀ k, match m[k]? with
+    | none => before.filter (·.key == k) = []
+    | some p => (∃ x, last k before = some x ∧ x.time = p.1) ∧ (p.2 = true → ∃ x ∈ before, x.key = k ∧ 32 ≤ x.nth)
+
+theorem good_is {came old} : ∀ {l before m}, Knows m before → good came old l m = true → ∀ a d b, l = a ++ d :: b →
+    old.contains (d.who, d.time) = true ∨ (∃ n, came[d.turn]? = some n ∧ n ≤ d.time) ∧
+      ((∀ b, came[d.turn + 1]? = some b → d.time ≤ b) ∨ ∃ x ∈ (before ++ a) ++ [d], x.key = d.key ∧ 32 ≤ x.nth) ∧ ∀ x, last d.key (before ++ a) = some x → x.time ≤ d.time
+  | [], _, _, _, _, a, d, b, e => by cases a <;> cases e
+  | c :: l, before, m, k, h, a, d, b, e => by
+    unfold good at h; dsimp only at h; rw [Bool.and_eq_true] at h; obtain ⟨h, r⟩ := h
+    have kc := k c.key
+    have often : (decide (32 ≤ c.nth) || match m[c.key]? with | some p => p.2 | none => false) = true → ∃ x ∈ before ++ [c], x.key = c.key ∧ 32 ≤ x.nth := by
+      intro o; rw [Bool.or_eq_true] at o; rcases o with o | o
+      · exact ⟨c, by simp, rfl, by simpa using o⟩
+      · split at o
+        · rename_i p q; rw [q] at kc; obtain ⟨x, i, y⟩ := kc.2 o; exact ⟨x, by simp [i], y⟩
+        · cases o
+    cases a with
+    | nil =>
+      cases e; rw [List.append_nil]; rw [Bool.or_eq_true] at h; rcases h with h | h; exact .inl h
+      rw [Bool.and_eq_true, Bool.and_eq_true] at h; obtain ⟨⟨h₁, h₂⟩, h₃⟩ := h; refine .inr ⟨?_, ?_, fun x q => ?_⟩
+      · split at h₁
+        · rename_i n q; exact ⟨n, q, by simpa using h₁⟩
+        · cases h₁
+      · rw [Bool.or_eq_true] at h₂; rcases h₂ with h₂ | h₂; exact .inr (often h₂)
+        refine .inl fun n q => ?_; rw [q] at h₂; simpa using h₂
+      · split at h₃
+        · rename_i p z; rw [z] at kc; obtain ⟨⟨y, i, w⟩, _⟩ := kc; rw [q] at i; cases i; rw [w]; simpa using h₃
+        · rename_i z; rw [z] at kc; simp only [last, kc] at q; cases q
+    | cons c' a =>
+      cases e; have := good_is (before := before ++ [c]) (fun k' => ?_) r a d b rfl
+      · simpa only [List.append_assoc, List.singleton_append] using this
+      · rw [Std.HashMap.getElem?_insert]; split
+        · rename_i e; split at e
+          · cases e
+          · rename_i ne; have := k k'; rw [e] at this; rw [List.filter_append, this]; simp only [beq_iff_eq] at ne; simp [ne]
+        · rename_i p e; split at e
+          · rename_i q; simp only [beq_iff_eq] at q; subst q; cases e; exact ⟨⟨c, by simp [last, List.filter_append], rfl⟩, often⟩
+          · rename_i ne; have := k k'; rw [e] at this; simp only [beq_iff_eq] at ne; obtain ⟨⟨x, i, w⟩, y⟩ := this
+            exact ⟨⟨x, by simpa [last, List.filter_append, ne] using i, w⟩, fun o => by obtain ⟨x, i, z⟩ := y o; exact ⟨x, by simp [i], z⟩⟩
+
+theorem front_snoc (t a) : front (t ++ [a]) = match a with | .turn l => l | _ => front t := by simp only [front, List.foldl_append, List.foldl_cons, List.foldl_nil]
+structure Inv (t : List Act) (s : St) : Prop where
+  front : s.front = front t
+  came : s.came.toList = times t
+  had : ∀ ts, s.had = some ts → .had (Times.front t) ts ∈ t
+  new : ∀ l, s.new = some l → ∃ a b olds ts, t = a ++ .heard l ts :: b ∧ .had (Times.front t) olds ∈ a ∧ ∀ before d after, ts = before ++ d :: after → Right (times a) olds before d
+theorem Inv.start : Inv [] {} := ⟨rfl, rfl, fun _ h => (nomatch h), fun _ h => (nomatch h)⟩
+theorem Inv.step (t s a s') (h : Inv t s) (k : Times.step s a = some s') : Inv (t ++ [a]) s' := by
+  have more : ∀ (b : Act), Times.front (t ++ [b]) = Times.front t → ∀ l, s.new = some l → ∃ a c olds ts, t ++ [b] = a ++ .heard l ts :: c ∧ .had (Times.front (t ++ [b])) olds ∈ a ∧ ∀ before d after, ts = before ++ d :: after → Right (times a) olds before d := by
+    intro b f l e; obtain ⟨a, c, olds, ts, x, y, z⟩ := h.new l e; exact ⟨a, c ++ [b], olds, ts, by rw [x]; simp, by rw [f]; exact y, z⟩
+  cases a with
+  | «at» n =>
+    cases k; refine ⟨by rw [front_snoc]; exact h.front, ?_, fun ts e => by rw [front_snoc]; exact List.mem_append_left _ (h.had ts e), more _ (front_snoc ..)⟩
+    simp only [Array.toList_push, h.came, times, List.filterMap_append]; rfl
+  | had l ts =>
+    simp only [Times.step] at k; split at k <;> cases k; rename_i c
+    refine ⟨by rw [front_snoc]; exact h.front, by simpa [times, List.filterMap_append] using h.came, fun ts' e => ?_, more _ (front_snoc ..)⟩
+    cases e; rw [front_snoc, ← h.front, ← c.1]; simp
+  | heard l ts =>
+    simp only [Times.step] at k; split at k; cases k; rename_i olds o; split at k <;> cases k; rename_i c
+    refine ⟨by rw [front_snoc]; exact h.front, by simpa [times, List.filterMap_append] using h.came, fun ts' e => by rw [front_snoc]; exact List.mem_append_left _ (h.had ts' e), fun l' e => ?_⟩
+    cases e; refine ⟨t, [], olds, ts, rfl, by rw [front_snoc]; exact h.had _ o, fun before d after e => ?_⟩
+    have := good_is (before := []) (fun k => by simp) c.2 before d after e; simp only [List.nil_append] at this
+    rcases this with w | w
+    · left; simp only [Std.HashSet.contains_ofList, List.contains_eq_mem, decide_eq_true_eq, List.mem_map, Prod.mk.injEq] at w; exact w
+    · right; simpa only [← h.came, Array.getElem?_toList] using w
+  | turn l =>
+    simp only [Times.step] at k; split at k <;> cases k
+    exact ⟨by rw [front_snoc], by simpa [times, List.filterMap_append] using h.came, fun _ e => (nomatch e), fun _ e => (nomatch e)⟩
+theorem holds {t s} (h : check t = some s) : Inv t s := by simpa using always Inv Inv.step t [] {} s Inv.start h
+
+/-- **As it was.** -/
+theorem as_it_was {t₀ t₁ s l} (h : check (t₀ ++ .turn l :: t₁) = some s) :
+    ∃ a b olds news, t₀ = a ++ .heard l news :: b ∧ .had (front t₀) olds ∈ a ∧ ∀ before d after, news = before ++ d :: after → Right (times a) olds before d := by
+  obtain ⟨s₀, s₁, e₀, e, _⟩ := before h; simp only [step] at e; split at e
+  · rename_i n; exact (holds e₀).new _ n
+  · cases e
+
+end Times
+
 /-! # Who hangs up, what is printed, and what things are called outside
 
 Three more things pass midair's doors, and each has a check of its own, made of the same acts. What a yes means:
@@ -2023,6 +2334,10 @@ inductive Deed where
   | learns (l : Nat) (q a : Bytes)
   /-- Something about files. Who is the program is said for everything at once. -/
   | file (a : Files.Act)
+  /-- What a life got from chance. -/
+  | given (a : Given.Act)
+  /-- What a life was told about the time, and when things came in. -/
+  | clock (a : Times.Act)
 deriving Inhabited
 
 def Deed.call? : Deed → Option Calls.Deed
@@ -2034,6 +2349,10 @@ def Deed.call? : Deed → Option Calls.Deed
 def Deed.act? (d : Deed) : Option Act := match d.call? with | some (.act a) => some a | _ => none
 def Deed.file? : Deed → Option Files.Act | .file a => some a | .call (.act (.turn l)) => some (.turn l) | _ => none
 def files (t : List Deed) : List Files.Act := t.filterMap Deed.file?
+def Deed.given? : Deed → Option Given.Act | .given a => some a | .call (.act (.turn l)) => some (.turn l) | _ => none
+def givens (t : List Deed) : List Given.Act := t.filterMap Deed.given?
+def Deed.clock? : Deed → Option Times.Act | .clock a => some a | .call (.act (.turn l)) => some (.turn l) | _ => none
+def clocks (t : List Deed) : List Times.Act := t.filterMap Deed.clock?
 def calls (t : List Deed) : List Calls.Deed := t.filterMap Deed.call?
 def plain (t : List Deed) : List Act := t.filterMap Deed.act?
 
@@ -2313,6 +2632,10 @@ end Names
 #print axioms Files.out_of_sight
 #print axioms Files.as_if_alone
 #print axioms Files.nobodys
+#print axioms Given.as_back_then
+#print axioms Given.nobody_twice
+#print axioms Given.stays
+#print axioms Times.as_it_was
 
 /-! ## Reading what midair wrote down
 
@@ -2321,6 +2644,7 @@ One act after the other: a byte that says which one, numbers with four bytes eac
 abbrev Read := StateT Nat (ReaderT ByteArray Option)
 def byte : Read UInt8 := do let b ← read; let i ← get; if h : i < b.size then set (i + 1); return b[i] else failure
 def num : Read Nat := do let a ← byte; let b ← byte; let c ← byte; let d ← byte; return a.toNat + b.toNat * 256 + c.toNat * 65536 + d.toNat * 16777216
+def long : Read UInt64 := do let a ← num; let b ← num; return (a + b * 4294967296).toUInt64
 def text : Read Bytes := do let n ← num; let b ← read; let i ← get; if i + n ≤ b.size then set (i + n); return (b.extract i (i + n)).data else failure
 def pieces : Read (List Piece) := do
   let n ← num; let mut how := #[]
@@ -2336,6 +2660,14 @@ def path : Read Files.Path := do
 def paths : Read (List Files.Path) := do
   let n ← num; let mut l := #[]
   for _ in [0:n] do l := l.push (← path)
+  return l.toList
+def draws : Read (List Given.Draw) := do
+  let n ← num; let mut l := #[]
+  for _ in [0:n] do l := l.push { size := ← num, who := ← long, site := ← num, turn := ← num, seed := (← long, ← long), place := ← num }
+  return l.toList
+def toldTimes : Read (List Times.Told) := do
+  let n ← num; let mut l := #[]
+  for _ in [0:n] do l := l.push { who := ← long, me := ← long, turn := ← num, nth := ← num, time := (← long).toNat }
   return l.toList
 def act : Read Deed := do match ← byte with
   | 0 => let c ← num; let (m, how) ← message; return .call (.act (.came c m how))
@@ -2366,6 +2698,11 @@ def act : Read Deed := do match ← byte with
   | 25 => return .file (.starts (← num))
   | 26 => return .file (.writes (← num) (← path) (← path))
   | 27 => return .file (.sees (← num) (← path) (← path) ((← num) != 0))
+  | 28 => return .given (.had (← num) (← draws))
+  | 29 => return .given (.drew (← num) (← draws))
+  | 30 => return .clock (.at (← long).toNat)
+  | 31 => return .clock (.had (← num) (← toldTimes))
+  | 32 => return .clock (.heard (← num) (← toldTimes))
   | _ => failure
 /-- The same with each name only once in memory, so that comparing them is quick. -/
 def Files.Act.share (a : Files.Act) : StateM (Std.HashMap ByteArray Bytes) Files.Act := do
@@ -2400,9 +2737,21 @@ def Deed.say : Deed → String
   | .call d => d.say | .told c b _ => s!"connection {c} was told {b.size} bytes" | .sent l k b _ => s!"{b.size} bytes of life {l} went out in call {k}" | .back k b _ => s!"{b.size} bytes came back in call {k}"
   | .ends l c => s!"life {l} hung up on connection {c}" | .shut c => s!"connection {c} was closed" | .prints l _ b => s!"life {l} printed {b.size} bytes" | .shown _ b => s!"{b.size} bytes were shown"
   | .stands .. => "a name was looked up" | .learns l .. => s!"life {l} was told what a name stands for" | .file a => a.say
+  | .given (.had l ds) => s!"life {l} had got {ds.length} things from chance" | .given (.drew l ds) => s!"life {l} got {ds.length} things from chance" | .given (.turn l) => s!"life {l} took over"
+  | .clock (.at n) => s!"something came in at {n}" | .clock (.had l ts) => s!"life {l} had been told the time {ts.length} times" | .clock (.heard l ts) => s!"life {l} was told the time {ts.length} times" | .clock (.turn l) => s!"life {l} took over"
+/-- What is not right about what a life got from chance. -/
+def Given.St.off (s : Given.St) (ds : List Given.Draw) : String :=
+  let olds := s.had.getD []; let say (d : Given.Draw) := s!"{d.size} bytes of {d.seed.1}.{d.seed.2} for {d.who} at {d.site} after {d.turn} things, {d.place}"
+  match ds.find? (fun d => !good s.seen olds ds || !(Std.HashSet.ofList (olds.map Draw.is)).contains d.is && (s.seen.contains d.seed || olds.any fun o => !(Std.HashSet.ofList (seeds ds)).contains o.seed && o.asks == d.asks && o.place ≤ d.place)) with | none => if distinct (seeds ds) {} then "something that it had got is not there any more" else "the same came twice" | some d => say d ++ " is not what it should be"
+def Times.St.off (s : Times.St) (ts : List Times.Told) : String := Id.run do
+  let old := Std.HashSet.ofList ((s.had.getD []).map fun o => (o.who, o.time)); let mut m : Std.HashMap Key (Nat × Bool) := {}
+  for d in ts do
+    if !good s.came old [d] m then return s!"{d.who}/{d.me} was told {d.time} when it asked for the {d.nth + 1}th time after {d.turn} things, between {s.came[d.turn]?} and {s.came[d.turn + 1]?}, and before that {m[d.key]?}"
+    m := m.insert d.key (d.time, decide (32 ≤ d.nth) || (m[d.key]?.map (·.2)).getD false)
+  return "that is not the time"
 /-- Which deed was the first that may not be. -/
 def wrong (t : List Deed) : String := Id.run do
-  let mut e : Ends.St := {}; let mut c : Calls.St := {}; let mut p : Prints.St := {}; let mut n : Names.St := {}; let mut f : Files.St := {}; let mut k := 0; for d in t do
+  let mut e : Ends.St := {}; let mut c : Calls.St := {}; let mut p : Prints.St := {}; let mut n : Names.St := {}; let mut f : Files.St := {}; let mut g : Given.St := {}; let mut h : Times.St := {}; let mut k := 0; for d in t do
     if let some x := d.call? then match Calls.step c x with | some c' => c := c' | none => return s!"no, at act {k}: {d.say}, and that may not be{match x with | .act _ | .hears .. => ", unless a name in it is one that nobody had given" | _ => ""}"
     match Ends.step e d with | some e' => e := e' | none => return s!"no, at act {k}: {d.say}, and it was not the time for that"
     match Prints.step p d with | some p' => p := p' | none => return s!"no, at act {k}: {d.say}, and what is printed is not what was shown"
@@ -2410,6 +2759,8 @@ def wrong (t : List Deed) : String := Id.run do
     if let some x := d.file? then match Files.step f x with
       | some f' => f := f'
       | none => return s!"no, at act {k}: {d.say}, and {match x with | .turn l => s!"its files are not all where they belong: {(f.off l).map Files.Path.say}{if f.lives.contains (l, false) then ", or it could see something that it should not" else ""}" | .sees .. => "that is from another version" | _ => "that may not be"}"
+    if let some x := d.given? then match Given.step g x with | some g' => g := g' | none => return s!"no, at act {k}: {d.say}, and {match x with | .turn _ => "it is not known what it got from chance" | .had .. => "something that it got is not there any more, or there twice" | .drew _ ds => g.off ds}"
+    if let some x := d.clock? then match Times.step h x with | some h' => h := h' | none => return s!"no, at act {k}: {d.say}, and {match x with | .heard _ ts => h.off ts | _ => "it is not known what that was"}"
     k := k + 1
   return "no"
 
@@ -2418,10 +2769,10 @@ open Midair.Life in
 def main (args : List String) : IO UInt32 := do
   let mut bad : UInt32 := 0; for a in args do
     let t ← match acts (← IO.FS.readBinFile a) with | some t => pure t | none => IO.println s!"{a}: no, it cannot be read"; bad := 1; continue
-    match Ends.check t, Calls.check (calls t), Prints.check t, Names.check t, Files.check (files t) with
-    | some e, some c, some p, some _, some f =>
+    match Ends.check t, Calls.check (calls t), Prints.check t, Names.check t, Files.check (files t), Given.check (givens t), Times.check (clocks t) with
+    | some e, some c, some p, some _, some f, some g, some _ =>
       let s := e.life; let n := (plain t).countP fun | .turn _ => true | _ => false; let m := s.mixed.eraseDups; let own := (c.own.toList.filterMap id).length; let told := t.countP fun | .call (.hears ..) => true | _ => false
       let names := t.foldl (fun n d => n + (match d with | .call _ => 0 | d => (Names.changes d).length)) 0; let cut := e.cut.eraseDups; let waiting := e.waiting; let left := p.owed.foldl (· + ·.size) 0
-      IO.println s!"{a}: yes. {(arrived (plain t)).length} things came in on {s.outs.size} connections, {n} updates, {if m.isEmpty then "every answer from one version" else s!"answers from more than one version on {m}"}; {c.backs.size} answers came from outside, {told} times a version was told one, {c.other.length} of them after another question, and {own} calls were made before their time; {t.countP fun | .shut _ => true | _ => false} hang-ups{if cut.isEmpty then "" else s!", on {cut} only the old version"}{if waiting.isEmpty then "" else s!", still to come on {waiting}"}; {(t.map fun | .shown _ b => b.size | _ => 0).sum} bytes printed{if left == 0 then "" else s!", {left} still to come"}; {names} names changed on the way, {t.countP fun | .learns .. => true | _ => false} looked up again; files were written {(files t).countP fun | .writes .. => true | _ => false} times and looked for {(files t).countP fun | .sees .. => true | _ => false} times, in {f.files.2.places.length} places"
-    | _, _, _, _, _ => IO.println s!"{a}: {wrong t}"; bad := 1
+      IO.println s!"{a}: yes. {(arrived (plain t)).length} things came in on {s.outs.size} connections, {n} updates, {if m.isEmpty then "every answer from one version" else s!"answers from more than one version on {m}"}; {c.backs.size} answers came from outside, {told} times a version was told one, {c.other.length} of them after another question, and {own} calls were made before their time; {t.countP fun | .shut _ => true | _ => false} hang-ups{if cut.isEmpty then "" else s!", on {cut} only the old version"}{if waiting.isEmpty then "" else s!", still to come on {waiting}"}; {(t.map fun | .shown _ b => b.size | _ => 0).sum} bytes printed{if left == 0 then "" else s!", {left} still to come"}; {names} names changed on the way, {t.countP fun | .learns .. => true | _ => false} looked up again; files were written {(files t).countP fun | .writes .. => true | _ => false} times and looked for {(files t).countP fun | .sees .. => true | _ => false} times, in {f.files.2.places.length} places; {g.now.length} things from chance, {t.foldl (fun n d => match d with | .given (.drew _ ds) => n + ds.length | _ => n) 0} in all updates; the time {t.foldl (fun n d => match d with | .clock (.heard _ ts) => n + ts.length | _ => n) 0} times"
+    | _, _, _, _, _, _, _ => IO.println s!"{a}: {wrong t}"; bad := 1
   return bad

@@ -36,7 +36,7 @@ impl Journal {
 fn opens(conn: u64) -> What { What::Open { conn, port: 0, from: crate::Peer { family: 0, port: 0, addr: [0; 16] } } }
 /// Something came in from outside. `how` says which names in it are changed for the version in front.
 pub fn came(what: &What, how: &[Piece]) { let Some(mut j) = j() else { return }; let c = conn(what); if c >= SIGNALS && !j.conns.contains_key(&c) { j.came(&opens(c), &[]); } j.came(what, how); }
-pub fn begin(life: u32) { let Some(mut j) = j() else { return }; let n = j.lives.len() as u32; j.lives.insert(life, n); if n > 0 { j.write(&[1]); } }
+pub fn begin(life: u32) { let Some(mut j) = j() else { return }; let n = j.lives.len() as u32; j.lives.insert(life, n); if n > 0 { j.write(&[1]); } else { drop(j); at(crate::me().began); } }
 pub fn give(life: u32, what: &What, how: &[Piece]) { let Some(mut j) = j() else { return }; let c = conn(what); if c >= SIGNALS && !j.typed.contains(&(life, c)) { j.typed.push((life, c)); j.give(life, &opens(c), &[]); } j.give(life, what, how); }
 pub fn said(life: u32, conn: u64, b: &[u8]) { if b.is_empty() { return; } let Some(mut j) = j() else { return }; let Some(&l) = j.lives.get(&life) else { return }; let (k, c) = match j.conns.get(&conn) { Some(&c) => (3, c), None => (7, j.call(conn)) }; let mut o = vec![k]; num(&mut o, l); num(&mut o, c); text(&mut o, b); j.write(&o); }
 /// `how` says which names in it are changed on the way out.
@@ -87,3 +87,11 @@ pub fn starts(life: u32) { file(25, Some(life), &[]); }
 pub fn writes(life: u32, p: &Path, q: &Path) { file(26, Some(life), &[p, q]); }
 /// A life asks for `p`, and it is at `q`. `all`: it will not ask for what is beneath.
 pub fn sees(life: u32, p: &Path, q: &Path, all: bool) { let Some(mut j) = j() else { return }; let Some(&l) = j.lives.get(&life) else { return }; let mut o = vec![27]; num(&mut o, l); place(&mut o, p); place(&mut o, q); num(&mut o, all as u32); j.write(&o); }
+
+/// What the version in front had got from chance and was told about the time, and what the one that is about to take over got. If that was too much to be written down, it is not known, and then nobody says that it was right.
+pub fn chance(was: u32, life: u32, books: crate::Books) {
+    let Some(mut j) = j() else { return }; for (k, l) in [was, life].into_iter().enumerate() { let Some(&l) = j.lives.get(&l) else { return }; let (mut o, mut n) = (vec![], 0); if !books.whole(k, false, |e, at| { num(&mut o, e.kind); o.extend_from_slice(&e.who.to_le_bytes()); num(&mut o, e.ready.load(std::sync::atomic::Ordering::SeqCst) >> 1); num(&mut o, e.turn as u32); for x in [e.a, e.b] { o.extend_from_slice(&x.to_le_bytes()); } num(&mut o, if k == 0 { at } else { e.saw } as u32); n += 1; }) { return; } let mut h = vec![28 + k as u8]; num(&mut h, l); num(&mut h, n); j.write(&h); j.write(&o); }
+    for (k, l) in [was, life].into_iter().enumerate() { let Some(&l) = j.lives.get(&l) else { return }; let (mut o, mut n) = (vec![], 0); if !books.whole(k, true, |e, _| { for x in [e.who, e.me] { o.extend_from_slice(&x.to_le_bytes()); } num(&mut o, e.turn as u32); num(&mut o, e.nth.min(u32::MAX as u64) as u32); o.extend_from_slice(&e.a.to_le_bytes()); n += 1; }) { return; } let mut h = vec![31 + k as u8]; num(&mut h, l); num(&mut h, n); j.write(&h); j.write(&o); }
+}
+/// When the program was started, and then when each thing came in.
+pub fn at(t: i64) { let Some(mut j) = j() else { return }; let mut o = vec![30]; o.extend_from_slice(&t.to_le_bytes()); j.write(&o); }
