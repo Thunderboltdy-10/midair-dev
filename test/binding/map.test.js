@@ -32,3 +32,6 @@ no('a listener that is not there any more', [['window', "document.querySelector(
 no('a held function that needs one more variable', [['window', 'let clicks = 0;', 'let clicks = 0; let since = Date.now();'], ['window', '`${clicks} clicks`', '`${clicks} clicks ${since}`']], 9);
 no('what was written on the page is read back', [['window', "note.dirty = true;", "if (status.textContent === 'Saving') return; note.dirty = true;"]], 4);
 no('code that is put together while it runs', [['window', 'show(text) {', 'show(text) { eval(text);']], 5);
+test('a library that nobody has described may keep anything, so nothing goes in', () => {
+  for (const [role, line] of [['window', "import { keep } from '/keep.js'; keep(1);\n"], ['window', 'jQuery(document);\n'], ['background', "import keep from 'keep'; keep(1);\n"]]) { const t = { ...A, [role]: line + A[role] }, b = { ...t, [role]: t[role].replace(...role === 'window' ? ['times', 'x'] : ['saved', 'stored']) }; assert.notEqual(t[role], b[role]); assert.ok(core.plan(map(t, 'A'), map(b, 'B')).reasons, line); }
+});

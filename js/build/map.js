@@ -1,7 +1,7 @@
 // Writes down what the flow analysis found, in the form that the core reads: every part of the application, what it can reach, and what fills each cell.
-import { createHash } from 'node:crypto';
+import { createHash } from 'node:crypto'; import { isBuiltin } from 'node:module';
 import { inside, names, read } from './scope.js';
-import { flow, key, AT_ONCE } from './flow.js'; import { view } from './view.js';
+import { flow, key, AT_ONCE } from './flow.js'; import { view } from './view.js'; import { PLATFORM } from './platform.js';
 
 const hash = (s) => createHash('sha256').update(s).digest('hex').slice(0, 32);
 const ROOT = 1, UNKNOWN = 2, HIDDEN = 4, UNCOUNTED = 8, LATE = 16;
@@ -24,7 +24,9 @@ const pure = (n) => !n || literal(n) || n.type === 'ArrowFunctionExpression' || 
 
 /** @param {{role: string, text: string, file?: string}[]} files one built file for each process @param {{app: string, build: string, libraries?: Map<string, Record<string, string>>}} about `libraries` says for some imported files what each of their names does. */
 export function describe(files, { app, build, libraries = new Map() }) {
-  const roles = files.map((f) => ({ role: f.role, prog: read(f.text, f.file ?? f.role + '.js') })), F = flow(roles), W = F.world, V = view(roles, F, libraries);
+  const roles = files.map((f) => ({ role: f.role, prog: read(f.text, f.file ?? f.role + '.js') })), F = flow(roles), W = F.world,
+    strange = roles.flatMap(({ role, prog }) => { const l = [...prog.globals].filter((g) => !PLATFORM.has(g) && !F.outside.has(g)).concat(prog.ast.body.filter((n) => n.source && !(libraries.has(n.source.value) || role !== 'window' && isBuiltin(n.source.value))).map((n) => n.source.value)); if (l.length) prog.dynamic = true; return l.map((x) => `${role}: ${x}`); }), // what nobody has described may keep anything
+    V = view(roles, F, libraries);
   const progOf = new Map(), nameOf = new Map(), varName = new Map(), inline = new Map(), stmtOf = new Map(), units = [];
   const stores = new Map(), count = (m, k, v) => { let l = m.get(k); if (!l) m.set(k, l = []); l.push(v); };
   for (const s of F.stores) if (s.v) count(stores, s.v, s);
@@ -207,7 +209,7 @@ export function describe(files, { app, build, libraries = new Map() }) {
   const effect = (x) => hash([...reach(x)].filter(mattersTo).map(stepsAs).sort().join());
 
   // ---- The parts ------------------------------------------------------------------------------------------------------------------------
-  const parts = new Map(), index = Object.fromEntries(roles.map((r, i) => [r.role, i])); const info = { stepsOf, units: [], vars: varName, inline, nameOf, isCell, lasting, late: [], roles, flow: F, siteName, libraries };
+  const parts = new Map(), index = Object.fromEntries(roles.map((r, i) => [r.role, i])); const info = { stepsOf, units: [], vars: varName, inline, nameOf, isCell, lasting, late: [], roles, flow: F, siteName, libraries, strange };
   const part = (name, role, kind, o) => { const p = { name, role: index[role], kind, digest: '', marks: 0, uses: new Set(), first: null, writes: [], holds: [], ...o }; parts.set(name, p); return p; };
   const cell = (name, role, firstValue = null) => parts.get(name) ?? part(name, role, 1, { digest: 'value', first: firstValue });
   const owners = [...units], starts = [];

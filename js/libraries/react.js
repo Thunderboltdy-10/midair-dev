@@ -2,12 +2,14 @@
 // the surroundings, like the page: its file never changes while the program runs, and its code is not looked at.
 //
 //   shows   makes a piece of view. What is only shown is not kept. Which pieces there are, in which order and with which keys decides what stays, so that counts.
+//   view    a kind of view that only groups what is in it.
+//   piece   a part that the library itself has. Everything it is given counts.
 //   part    makes something that can be shown out of a function.
 //   keeps   what it is given, or what a function gives back to it, stays for later.
 //   holds   a function is held, to be called later. What it gives back is not kept.
 //   uses    nothing stays.
 export const react = {
-  'react': { createElement: 'shows rest', Fragment: 'view', StrictMode: 'view', Suspense: 'view', memo: 'part', forwardRef: 'part',
+  'react': { createElement: 'shows rest', Fragment: 'view', StrictMode: 'view', Suspense: 'piece', memo: 'part', forwardRef: 'part',
     useState: 'keeps', useReducer: 'keeps', useMemo: 'keeps', useRef: 'keeps', useSyncExternalStore: 'keeps', useDeferredValue: 'keeps', useOptimistic: 'keeps', useActionState: 'keeps', createContext: 'keeps', useId: 'keeps', use: 'keeps',
     useCallback: 'holds', useEffect: 'holds', useLayoutEffect: 'holds', useInsertionEffect: 'holds', useContext: 'holds', useTransition: 'holds', useDebugValue: 'uses', startTransition: 'holds' },
   'react/jsx-runtime': { jsx: 'shows', jsxs: 'shows', Fragment: 'view' },

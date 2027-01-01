@@ -26,7 +26,7 @@ export function view(roles, F, libraries) {
     if (n.type === 'Identifier' && n.ref) { let l = refs.get(n.ref); if (!l) refs.set(n.ref, l = []); l.push(n); }
     if (n.type === 'ClassDeclaration' || n.type === 'ClassExpression') { if (n.superClass && named(n.superClass)) prog.dynamic = true; }
     // A name of the library can be called, or be the kind of something that is shown. With everything else nobody knows what becomes of it.
-    if ((n.type === 'Identifier' || n.type === 'MemberExpression') && n.parent.type !== 'ImportSpecifier' && kindOf(n)) { const p = n.parent, k = kindOf(n); if (k === 'strange' || !(p.type === 'CallExpression' && (p.callee === n ? k !== 'view' : p.arguments[0] === n && shows(p)))) prog.dynamic = true; }
+    if ((n.type === 'Identifier' || n.type === 'MemberExpression') && n.parent.type !== 'ImportSpecifier' && kindOf(n)) { const p = n.parent, k = kindOf(n); if (k === 'strange' || !(p.type === 'CallExpression' && (p.callee === n ? k !== 'view' && k !== 'piece' : p.arguments[0] === n && shows(p)))) prog.dynamic = true; }
     else if (n.type === 'Identifier' && named(n) && !(n.parent.type === 'MemberExpression' && n.parent.object === n) && !n.parent.type.startsWith('Import')) prog.dynamic = true;
     if (n.type === 'CallExpression') { const k = kind(n); if (k?.startsWith('shows')) { calls.push(n); if (n.arguments.some((a) => a.type === 'SpreadElement')) prog.dynamic = true; if (!host(n)) for (const u of insideOf(typeOf(n))) parts.add(u); } else if (k === 'part') for (const u of insideOf(n)) parts.add(u); }
     for (const x of inside(n)) all.push(x); } }
