@@ -5,7 +5,7 @@ fn main() {
     if var("CARGO_CFG_TARGET_OS").unwrap() != "linux" { return; } let so = out.join("lent.so"); let page = if processor == "aarch64" { 65536 } else { 4096 }; let known = matches!(&*processor, "x86_64" | "aarch64" | "riscv64");
     let r = Command::new(var("RUSTC").unwrap()).args(["--edition=2021", "--crate-type=cdylib", "--crate-name=lent", "-Cpanic=abort", "-Copt-level=3", "-Ccodegen-units=1", "-Clto=fat", "-Cstrip=debuginfo", "-Crelocation-model=pic", if processor == "aarch64" { "-Ctarget-feature=-outline-atomics" } else { "-Cdebuginfo=0" }, "-Clinker-flavor=ld.lld", "-Clinker=rust-lld", "-Clink-arg=-Bsymbolic", &format!("-Clink-arg=-zmax-page-size={page}"), "--target", &target, "lent/lent.rs", "-o"]).arg(&so).output().expect("rustc");
     let made = if known && r.status.success() { lay(&fs::read(&so).unwrap(), page) } else { Err(String::from_utf8_lossy(&r.stderr).into_owned()) };
-    let (code, text) = made.unwrap_or_else(|e| { println!("cargo:warning=Programs that ask the system by themselves will be slower: {}", e.replace('\n', " ")); (vec![], "None".into()) });
+    let (code, text) = made.unwrap_or_else(|e| { /* Where midair itself is tested, that is a mistake and not a pity. */ if var("CI").is_ok() { panic!("{e}"); } println!("cargo:warning=Programs that ask the system by themselves will be slower: {}", e.replace('\n', " ")); (vec![], "None".into()) });
     fs::write(out.join("lent.bin"), code).unwrap(); fs::write(out.join("lent.in"), text).unwrap();
 }
 /// Its pieces at their places, what has to be moved along with it, and where its functions are.

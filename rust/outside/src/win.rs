@@ -264,7 +264,7 @@ fn callers() -> String { let mut a = [0usize; 24]; let n = unsafe { RtlCaptureSt
 fn doubt() -> bool { static D: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *D.get_or_init(|| std::env::var_os("MIDAIR_HIDDEN").or_else(|| std::env::var_os("MIDAIR_TELL")).is_some()) }
 static WHO: AtomicU64 = AtomicU64::new(0);
 /// Which process of the program this is: what it was started as and which one of those.
-fn who() -> u64 { let w = WHO.load(SeqCst); if w != 0 { return w; } let h = unsafe { within(|| std::env::args_os().fold(7, |h, a| a.as_encoded_bytes().iter().fold(mix(h, 1), |h, b| mix(h, *b as u64)))) }; let w = ask(&format!("who {h}")).and_then(|s| s.parse().ok()).unwrap_or(h).max(1); WHO.store(w, SeqCst); w }
+fn who() -> u64 { let w = WHO.load(SeqCst); if w != 0 { return w; } let h = unsafe { within(|| { let like = std::env::var_os("MIDAIR_CHANCE").is_some(); std::env::args_os().fold(7, |h, a| a.as_encoded_bytes().iter().filter(|b| !like || !b.is_ascii_digit()).fold(mix(h, 1), |h, b| mix(h, *b as u64))) }) }; let w = ask(&format!("who {h}")).and_then(|s| s.parse().ok()).unwrap_or(h).max(1); WHO.store(w, SeqCst); w }
 
 // ---- Files
 

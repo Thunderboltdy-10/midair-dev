@@ -4,6 +4,7 @@ pub const SLOTS: usize = 1024; pub const PORTS: usize = 256;
     /** How far the program's clock is behind the real one, in nanoseconds. */ pub lag: AtomicI64,
     /** Whether it is living through something again. */ pub again: AtomicU32,
     /** Whether some files are not where they seem to be. */ pub kept: AtomicU32,
+    /** Whether everybody has to ask midair where a file is, since that is about to change. */ pub shut: AtomicU32,
     /** How many threads wait for midair, and not for the world. */ pub asking: AtomicU32, /** How many want to be told when files change. */ pub ears: AtomicU32,
     /** How many things that came in it has got, and what sets its own chance apart from everybody else's. */ pub turn: AtomicU64, pub salt: AtomicU64,
     /** What chance is made from. */ pub seed: Cell<[u8; 32]>,
@@ -89,7 +90,7 @@ impl Books {
     fn asked_from(&self, site: u32) -> bool { static SEEN: [AtomicU64; 64] = [const { AtomicU64::new(0) }; 64]; static TO: AtomicU64 = AtomicU64::new(0); if self.old.is_null() { return false; } let old = unsafe { &*self.old }; let end = old.count.load(SeqCst).min(PAGES as u64);
         for i in TO.load(SeqCst)..end { let s = unsafe { &*old.list[i as usize].get() }.ready.load(Acquire); if s == 0 { break; } SEEN[(s >> 7) as usize % 64].fetch_or(1 << (s >> 1 & 63), SeqCst); TO.fetch_max(i + 1, SeqCst); } SEEN[(site >> 6) as usize % 64].load(SeqCst) >> (site & 63) & 1 != 0 }
     /// Who got what chance, in both lives, to see for oneself.
-    #[allow(dead_code)] pub fn all(&self) -> String { [self.old, self.own].iter().filter(|b| !b.is_null()).map(|b| { let b = unsafe { &**b }; (0..(b.count.load(SeqCst) as usize).min(PAGES)).filter_map(|i| { let e = unsafe { &*b.list[i].get() }; (e.kind < STEADY).then(|| format!("{}:{}@{:x}/{:x}/{:x}={:x}.{}", e.turn, e.kind, e.ready.load(SeqCst) >> 1, e.who & 0xffff, e.me & 0xffff, e.a & 0xffff, e.b)) }).collect::<Vec<_>>().join(" ") }).collect::<Vec<_>>().join("\n  ") }
+    #[allow(dead_code)] pub fn all(&self, mut f: impl FnMut(usize, &Entry, u64)) { for (n, b) in [self.old, self.own].iter().enumerate() { if b.is_null() { continue; } let b = unsafe { &**b }; for i in 0..(b.count.load(SeqCst) as usize).min(PAGES) { let e = unsafe { &*b.list[i].get() }; if e.kind < STEADY { f(n, e, e.ready.load(SeqCst) as u64 >> 1); } } } }
     /// `site`: where in the program's code it is asked from, or 0. That is the same place for every thread and in every life, so nobody gets by mistake what was
     /// meant for something quite different, only because another thread was faster this time.
     pub fn chance(&self, w: &World, who: u64, me: u64, nth: u64, site: u32, b: &mut [u8]) {

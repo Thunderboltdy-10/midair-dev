@@ -27,6 +27,48 @@ export const projects = {
       await web('/api/connections'); await web('/api/conversations'); await web(`/api/connection/${id}/conversation/%23things/messages?limit=20`); /* It does not find what was said within this very second. */ await web(`/api/search?match=*${n - 3}*`); await web('/api/notifications'); await web('/api/settings'); await web('/api/settings', json({ organization_name: `Shop ${n}` })); await web('/api/user/ann@example.org', json({ highlight_keywords: ['thing', 'n' + n] })); await web('/api/users'); await web('/api/files'); await web('/login'); await web('/nothing'); await web('/api/i18n/en'); if (n % 4 === 1) await web(`/api/connection/${id}/conversation/%23things/read`, json({}));
     },
   },
+  'snipe-it': {
+    // Keeps track of who has which computer, on Laravel. $MARIA is where a MariaDB or MySQL listens, with a root who needs no password: "127.0.0.1 -P 3306".
+    from: 'snipe/snipe-it', outside: true, only: ['app', 'bootstrap', 'config', 'database', 'public', 'resources', 'routes', 'packages', 'artisan', 'composer.json', 'composer.lock'], needs: ['composer.lock'], ready: 'COMPOSER_ALLOW_SUPERUSER=1 composer install --no-dev -q --no-interaction --no-progress --no-scripts', parts: ['vendor'],
+    drawn: /(?<=(_token" (type="hidden" )?value|csrf-token" content|nonce|value)=")[A-Za-z0-9+\/=]{24,}(?=")|(?<=nonce-)[A-Za-z0-9+\/=]{24,}|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|(?<=csrfToken: ')\w+|(?<=(wire:id|data-livewire-component)=")\w+|eyJ[\w+\/=]{20,}|(?<=wire:key="lw-)\d+|(?<=&quot;(id|checksum)&quot;:&quot;)\w{20,}|(?<=[?&](v|id|t)=)\w{8,}/g,
+    files: { 'start.sh': `N=$(basename $PWD); cat > .env <<END
+APP_ENV=production
+APP_DEBUG=false
+APP_KEY=base64:MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+APP_URL=http://127.0.0.1:$1
+APP_TIMEZONE=UTC
+APP_LOCALE=en-US
+DB_CONNECTION=mysql
+DB_HOST=\${MARIA%% *}
+DB_PORT=\${MARIA##* }
+DB_DATABASE=$N
+DB_USERNAME=root
+DB_PASSWORD=
+MAIL_MAILER=log
+MAIL_FROM_ADDR=a@example.org
+MAIL_FROM_NAME=Shop
+MAIL_REPLYTO_ADDR=a@example.org
+MAIL_REPLYTO_NAME=Shop
+IMAGE_LIB=gd
+SESSION_DRIVER=file
+SESSION_LIFETIME=12000
+CACHE_DRIVER=file
+QUEUE_DRIVER=sync
+LOGIN_MAX_ATTEMPTS=1000
+API_THROTTLE_PER_MINUTE=100000
+END
+rm -f bootstrap/cache/packages.php bootstrap/cache/services.php; php artisan migrate --force > /dev/null || exit 1; [ -f storage/oauth-private.key ] || php artisan passport:keys > /dev/null
+[ -f ready ] || { php artisan snipeit:create-admin --first_name=Ann --last_name=Smith --email=ann@example.org --username=ann --password=secret-pass-12 > /dev/null && mariadb -h $MARIA -u root $N -e "insert into settings (created_at, updated_at, site_name, per_page, default_currency, pwd_secure_min, locale, brand, alerts_enabled, email_domain, email_format, username_format) values (now(), now(), 'Shop', 20, 'EUR', 8, 'en-US', 1, 0, 'example.org', 'firstname.lastname', 'firstname.lastname')" && touch ready; } || exit 1
+exec php artisan serve --host=127.0.0.1 --port=$1\n` },
+    before: () => 'mkdir -p storage/framework/{cache/data,sessions,views} storage/logs storage/private_uploads && mariadb -h $MARIA -u root -e "create database \\`$(basename $PWD)\\` character set utf8mb4 collate utf8mb4_unicode_ci"', start: (port) => ['sh', 'start.sh', port],
+    async use(web, n, me) {
+      const token = (r) => /name="csrf-token" content="([^"]*)"/.exec(r.text)?.[1] ?? /name="_token"[^>]*value="([^"]*)"/.exec(r.text)?.[1]; const form = (o) => ({ method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(o).toString() });
+      if (!me.in) { await web('/login', form({ _token: token(await web('/login')), username: 'ann', password: 'secret-pass-12' })); me.in = true; } const as = { accept: 'application/json', 'x-csrf-token': token(await web('/')), 'x-requested-with': 'XMLHttpRequest' }, get = (at) => web(at, { headers: as }), put = async (at, o, how = 'POST') => (await web(at, json(o, how, as))).json?.payload?.id;
+      const c = await put('/api/v1/categories', { name: `Laptops ${n}`, category_type: 'asset' }), m = await put('/api/v1/models', { name: `Model ${n}`, category_id: c, model_number: `M${n}` }), s = me.ready ??= await put('/api/v1/statuslabels', { name: 'Ready', type: 'deployable' }); const u = await put('/api/v1/users', { first_name: 'Bob', last_name: `Jones${n}`, username: `bob${n}`, password: 'secret-pass-34', password_confirmation: 'secret-pass-34' });
+      const h = await put('/api/v1/hardware', { asset_tag: `T${n}`, model_id: m, status_id: s, name: `Thing ${n}`, purchase_cost: `${n * 5}.50` }); await put(`/api/v1/hardware/${h}/checkout`, { checkout_to_type: 'user', assigned_user: u }); if (n % 2) await put(`/api/v1/hardware/${h}/checkin`, { note: `back ${n}` }); await put(`/api/v1/hardware/${h}`, { name: `Other ${n}` }, 'PATCH');
+      await get('/api/v1/hardware?limit=3&sort=id'); await get(`/api/v1/hardware/bytag/T${n}`); await get('/api/v1/users?limit=3&sort=id'); await get('/api/v1/reports/activity?limit=4&sort=id&order=desc'); if (n % 3 === 2) await web(`/api/v1/hardware/${h}`, { method: 'DELETE', headers: as }); /* The pages with a history sort it by the second, and leave open which of two things in the same one comes first. */ await web(`/hardware/${h}/edit`); await web('/hardware'); await web(`/users/${u}/edit`); await web('/reports/activity'); await web(`/models/${m}/edit`); await web('/nothing');
+    },
+  },
   bagetter: {
     // Keeps packages for others, on ASP.NET with Entity Framework. It needs the .NET that its global.json asks for.
     from: 'bagetter/BaGetter', only: ['src', 'Directory.Packages.props'], build: 'dotnet publish src/BaGetter -c Release -v q -o out', made: ['out'], start: (port) => ['sh', '-c', `cd out && HOME=$PWD ASPNETCORE_URLS=http://127.0.0.1:${port} exec ./BaGetter`],
