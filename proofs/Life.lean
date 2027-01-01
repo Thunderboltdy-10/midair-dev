@@ -1,3 +1,4 @@
+import Std.Data.HashMap
 /-!
 # An update, and what is proven about it
 
@@ -20,8 +21,8 @@ only the one in front asks, and nothing is asked twice.
 `Ends`, `Prints` and `Names`, at the end, are about who hangs up when, what a program prints, and names: those that midair itself changes in what
 goes out and comes back after an update, and those of computers that were looked up.
 
-What is taken as given: that midair writes down what it does, and that a running program is one that only knows what it gets. What is not in here
-yet: the files that a program writes, and the time and the chance that a new version is told while it catches up.
+What is taken as given: that midair writes down what it does, and that a running program is one that only knows what it gets. `Files` is about what lies where.
+What is not in here yet: the time and the chance that a new version is told while it catches up.
 -/
 namespace Midair.Life
 
@@ -1306,6 +1307,689 @@ theorem names_of_its_own {t₀ d t₁ s l how a b} (h : check (t₀ ++ d :: t₁
 #print axioms names_of_its_own
 end Calls
 
+/-- What holds at first and after every step holds at the end of what the check says yes to. -/
+theorem always {σ δ : Type} {step : σ → δ → Option σ} (P : List δ → σ → Prop) (next : ∀ t s d s', P t s → step s d = some s' → P (t ++ [d]) s') :
+    ∀ (b a : List δ) (s₀ s : σ), P a s₀ → b.foldlM step s₀ = some s → P (a ++ b) s := by
+  intro b; induction b with
+  | nil => intro a s₀ s h e; cases e; rw [List.append_nil]; exact h
+  | cons x b ih =>
+    intro a s₀ s h e; simp only [List.foldlM_cons] at e; obtain ⟨s₁, e₁, e⟩ := bind_some e
+    have := ih (a ++ [x]) s₁ s (next a s₀ x s₁ h e₁) e; simpa using this
+/-- The check had said yes to what came before. -/
+theorem before {σ δ : Type} {step : σ → δ → Option σ} {t₀ t₁ : List δ} {d : δ} {z s : σ} (h : (t₀ ++ d :: t₁).foldlM step z = some s) :
+    ∃ s₀ s₁, t₀.foldlM step z = some s₀ ∧ step s₀ d = some s₁ ∧ t₁.foldlM step s₁ = some s := by
+  rw [List.foldlM_append] at h; obtain ⟨s₀, e₀, h⟩ := bind_some h; rw [List.foldlM_cons] at h; obtain ⟨s₁, e₁, h⟩ := bind_some h; exact ⟨s₀, s₁, e₀, e₁, h⟩
+
+namespace Files
+
+/-! # Files
+
+Lives that are out of sight write their files where nobody else looks, and see what the program wrote as it was before. This follows every place
+through what midair does with it. What a yes means:
+
+* `as_before`: whatever a life that is out of sight is sent to is its own, or as it was before the program. So it never sees what another version did.
+* `unasked`: the same holds for everything that it can look at without asking midair, all the time.
+* `out_of_sight`: nobody but the one in front writes to where files really are.
+* `as_if_alone`: when a version takes over, every file is as if only this version had ever been there, and what it wrote last is what lies there.
+* `nobodys`: what goes back into a directory that the new version made anew is nothing that any version wrote.
+
+Not in here: what a directory lists, its own dates and rights, and one file with two names. -/
+
+/-- A place: the names of the directories on the way there, and its own. -/
+abbrev Path := List Bytes
+/-- What lies somewhere, by who it is from. -/
+inductive Thing where
+  /-- What was at `p` before the program did anything there. `n` is more than 0 if that was said anew at the `n`th act. -/
+  | was (n : Nat) (p : Path)
+  /-- What a life of the program wrote, which was let do so at the `n`th act. -/
+  | of (l n : Nat)
+  | nothing
+deriving DecidableEq, Inhabited
+/-- What lies further down in it. -/
+def Thing.on : Thing → Path → Thing | .was n p, r => .was n (p ++ r) | t, _ => t
+
+/-- What midair writes down about files. All of them are about a place and everything beneath it, except for `sees`. -/
+inductive Act where
+  /-- midair keeps this place for itself and for lives that are out of sight. -/
+  | apart (d : Path)
+  /-- midair copies or moves something itself, or takes it away. -/
+  | copies (a b : Path)
+  | moves (a b : Path)
+  | clears (a : Path)
+  /-- What nobody of the program did goes back to where it was, though a directory above it is another one now. -/
+  | back (a b : Path)
+  /-- Something is about to be made here, and nothing was there. -/
+  | empty (p : Path)
+  /-- What is there now was made by processes that had ended before anybody came, and is as good as if it had always been there. But for the places in `but`. -/
+  | always (p : Path) (but : List Path)
+  /-- From now on a life asks midair about this place and what is beneath it. -/
+  | marks (l : Nat) (p : Path)
+  /-- A life out of sight starts. -/
+  | starts (l : Nat)
+  /-- A life is let write what it calls `p`, and that is at `q`. -/
+  | writes (l : Nat) (p q : Path)
+  /-- A life asks for `p`, and is told that it is at `q`. `all`: it will not ask for what is beneath. -/
+  | sees (l : Nat) (p q : Path) (all : Bool)
+  /-- From now on this life is the program. -/
+  | turn (l : Nat)
+deriving Inhabited
+
+/-- Two names that are one and the same in memory need not be compared. -/
+@[inline] def sameName (a b : Bytes) : Decidable (a = b) := withPtrEqDecEq a b fun _ => inferInstance
+/-- What is left of a place behind another one that it is in. -/
+def strip : Path → Path → Option Path
+  | [], q => some q
+  | _ :: _, [] => none
+  | a :: p, b :: q => haveI := sameName a b; if a = b then strip p q else none
+def within (p q : Path) : Bool := (strip p q).isSome
+
+/-! ## What is where, as it follows from what was written down -/
+
+/-- Where everything lies, and what counts as having been there before the program. -/
+structure World where
+  at' : Path → Thing := .was 0
+  before : Path → Thing := .was 0
+  /-- What is known to have been nothing at all. -/
+  void : Thing → Prop := fun _ => False
+
+def World.next (w : World) (n : Nat) : Act → World
+  | .copies a b => { w with at' := fun q => match strip b q with | some r => w.at' (a ++ r) | none => w.at' q }
+  | .moves a b => { w with at' := fun q => match strip b q with | some r => w.at' (a ++ r) | none => if within a q then .nothing else w.at' q }
+  | .back a b => { w with at' := fun q => match strip b q with | some r => w.at' (a ++ r) | none => if within a q then .nothing else w.at' q }
+  | .clears a => { w with at' := fun q => if within a q then .nothing else w.at' q }
+  | .empty p => { w with void := fun t => w.void t ∨ ∃ r, t = (w.before p).on r }
+  | .always p but => let new (f : Path → Thing) q := if but.any (within · q) then f q else if within p q then .was (n + 1) q else f q; { w with at' := new w.at', before := new w.before }
+  | .writes l _ q' => { w with at' := fun q => if within q' q then .of l n else w.at' q }
+  | _ => w
+def world (t : List Act) : World := (t.foldl (fun (w, n) a => (w.next n a, n + 1)) (({}, 0) : World × Nat)).1
+
+def World.gone (w : World) (t : Thing) : Prop := t = .nothing ∨ w.void t
+/-- Life `l` may have what lies at `q` for what it calls `p`: it wrote it itself, or it is what was at `p` before the program. In short: nothing that
+another life did. -/
+def World.Right (w : World) (l : Nat) (p q : Path) : Prop := (∃ n, w.at' q = .of l n) ∨ w.at' q = w.before p ∨ w.gone (w.at' q) ∧ w.gone (w.before p)
+
+def front (t : List Act) : Nat := t.foldl (fun f a => match a with | .turn l => l | _ => f) 0
+def Own (t : List Act) (q : Path) : Prop := ∃ d, .apart d ∈ t ∧ within d q
+def Marked (t : List Act) (l : Nat) (q : Path) : Prop := ∃ d, .marks l d ∈ t ∧ within d q
+/-- What a life last wrote for what it calls `p`, or above it, before it took over, unless something was there that nobody of the program did. -/
+def wrote (l : Nat) (t : List Act) : Path → Thing := (t.foldl (fun (f, n) a => (match a with | .writes l' p _ => if l' = l then fun q => if within p q then .of l n else f q else f | .back _ b => fun q => if within b q then .was 0 q else f q | _ => f, n + 1)) ((.was 0, 0) : (Path → Thing) × Nat)).1
+
+/-! ## The check -/
+
+/-- What lies where, directory by directory: a name, what is said about it if anything is, what is beneath it, and the names next to it. What is said
+about a place counts for everything beneath it that nothing else is said about. -/
+inductive Tree where
+  | leaf
+  | node (name : Bytes) (here : Option Thing) (kids next : Tree)
+deriving Inhabited
+/-- `d` is what counts here if nothing else is said. -/
+def Tree.look : Tree → Path → Thing → Thing
+  | .leaf, q, d => d.on q
+  | .node .., [], d => d
+  | .node n h k x, a :: q, d => haveI := sameName a n; if a = n then k.look q (h.getD (d.on [a])) else x.look (a :: q) d
+/-- Everything at one place. -/
+abbrev Cover := Thing × Tree
+def look (c : Cover) (q : Path) : Thing := c.2.look q c.1
+def Tree.cut : Tree → Path → Thing → Cover
+  | .leaf, q, d => (d.on q, .leaf)
+  | t@(.node ..), [], d => (d, t)
+  | .node n h k x, a :: q, d => haveI := sameName a n; if a = n then k.cut q (h.getD (d.on [a])) else x.cut (a :: q) d
+def cut (c : Cover) (a : Path) : Cover := c.2.cut a c.1
+/-- The way to a new place. -/
+def way (a : Bytes) (c : Cover) : Path → Tree
+  | [] => .node a (some c.1) c.2 .leaf
+  | b :: q => .node a none (way b c q) .leaf
+def Tree.put (c : Cover) : Tree → Bytes → Path → Tree
+  | .leaf, a, q => way a c q
+  | .node n h k x, a, q => haveI := sameName a n; if a = n then match q with | [] => .node n (some c.1) c.2 x | b :: q => .node n h (k.put c b q) x else .node n h k (x.put c a q)
+/-- Something else comes to `b`. -/
+def put (b : Path) (new c : Cover) : Cover := match b with | [] => new | a :: q => (c.1, c.2.put new a q)
+/-- All places that something is said about, and those on the way there. -/
+def Tree.places : Tree → List Path
+  | .leaf => []
+  | .node n _ k x => [n] :: (k.places.map (n :: ·) ++ x.places)
+/-- The places beneath `a` where something may change, and `a` itself. -/
+def near (a : Path) (c : Cover) : List Path := [] :: (cut c a).2.places
+def none' : Cover := (.nothing, .leaf)
+def first : Cover := (.was 0 [], .leaf)
+
+structure St where
+  n : Nat := 0
+  files : Cover := first
+  before : Cover := first
+  void : List Thing := []
+  own : List Path := []
+  /-- What each life asks about. -/
+  marks : List (Nat × Cover) := []
+  /-- Lives out of sight, and whether all that they can see without asking is right. -/
+  lives : List (Nat × Bool) := []
+  /-- What each life wrote where and when, or what came back there, which is nobody's. -/
+  mine : List (Option Nat × Path × Nat) := []
+  front : Nat := 0
+deriving Inhabited
+
+def known (void : List Thing) (t : Thing) : Bool := void.any fun x => match x, t with | .was n p, .was m q => n == m && within p q | x, t => x == t
+def St.gone (s : St) (t : Thing) : Bool := t == .nothing || known s.void t
+def St.right (s : St) (l : Nat) (f b : Thing) : Bool := (match f with | .of l' _ => l' == l | _ => false) || f == b || s.gone f && s.gone b
+def St.marksOf (s : St) (l : Nat) : Cover := (s.marks.lookup l).getD none'
+def St.marked (s : St) (l : Nat) (q : Path) : Bool := look (s.marksOf l) q != .nothing
+def St.isOwn (s : St) (q : Path) : Bool := s.own.any (within · q)
+/-- Whether life `l` may have all that lies at `q` and beneath for `p`. -/
+def St.all (s : St) (l : Nat) (p q : Path) : Bool := let (f, b) := (cut s.files q, cut s.before p); (near [] f ++ near [] b).all fun r => s.right l (look f r) (look b r)
+/-- Whether a life that looks at `b` or beneath without asking finds what it should. -/
+def St.calm (s : St) (l : Nat) (b : Path) : Bool :=
+  let (f, g) := (cut s.files b, cut s.before b); (near [] f ++ near [] g).all fun r => s.isOwn (b ++ r) || s.marked l (b ++ r) || s.right l (look f r) (look g r)
+def St.seen (s : St) (b : Path) : St := { s with lives := s.lives.map fun (l, ok) => (l, ok && s.calm l b) }
+def St.mines (s : St) (l : Nat) : Cover := s.mine.foldr (fun (l', p, n) c => match l' with | none => put p (.was 0 p, .leaf) c | some l' => if l' = l then put p (.of l n, .leaf) c else c) first
+/-- Whether everything lies where life `l` expects it, and what it wrote is there. -/
+def St.ready (s : St) (l : Nat) : Bool :=
+  let m := s.mines l; (near [] s.files ++ near [] s.before).all (fun r => s.isOwn r || s.right l (look s.files r) (look s.before r)) &&
+  (near [] s.files ++ near [] m).all fun r => s.isOwn r || match look m r with | .of l' n => look s.files r == .of l' n | _ => true
+
+/-- Whether some life wrote something there. -/
+def St.someones (s : St) (a : Path) : Bool := let f := cut s.files a; (near [] f).any fun r => match look f r with | .of .. => true | _ => false
+def change (s : St) : Act → Option St
+  | .apart d => some { s with own := d :: s.own }
+  | .copies a b => some (St.seen { s with files := put b (cut s.files a) s.files } b)
+  | .moves a b => some (St.seen (St.seen { s with files := put b (cut s.files a) (put a none' s.files) } a) b)
+  | .back a b => if s.someones a then none
+    else some (St.seen (St.seen { s with files := put b (cut s.files a) (put a none' s.files), mine := (none, b, 0) :: s.mine } a) b)
+  | .clears a => some (St.seen { s with files := put a none' s.files } a)
+  | .empty p => some { s with void := look s.before p :: s.void }
+  | .always p but => let new (c : Cover) := but.foldr (fun x t => put x (cut c x) t) (put p (.was (s.n + 1) p, .leaf) c); some (St.seen { s with files := new s.files, before := new s.before } p)
+  | .marks l p => some { s with marks := (l, put p (.of l 0, .leaf) (s.marksOf l)) :: s.marks.filter (·.1 != l) }
+  | .starts l => some { s with lives := (l, s.calm l []) :: s.lives }
+  | .writes l p q =>
+    if l = s.front then if p = q then some (St.seen { s with files := put q (.of l s.n, .leaf) s.files } q) else none
+    else if s.isOwn q then some (St.seen { s with files := put q (.of l s.n, .leaf) s.files, mine := (some l, p, s.n) :: s.mine } q) else none
+  | .sees l p q all => if l = s.front then some s else if all then if s.all l p q then some s else none else if s.right l (look s.files q) (look s.before p) then some s else none
+  | .turn l => if s.front < l && s.lives.contains (l, true) && !s.lives.contains (l, false) && s.ready l then some { s with front := l, lives := s.lives.filter (·.1 != l), mine := s.mine.filter fun m => m.1.all (l < ·) } else none
+def step (s : St) (a : Act) : Option St := (change s a).map fun s' => { s' with n := s.n + 1 }
+def check (t : List Act) : Option St := t.foldlM step {}
+
+/-! ## Why it holds -/
+
+theorem strip_some {p q r : Path} : strip p q = some r ↔ q = p ++ r := by
+  induction p generalizing q with
+  | nil => simp [strip, eq_comm]
+  | cons a p ih => cases q with
+    | nil => simp [strip]
+    | cons b q => simp only [strip, List.cons_append, List.cons.injEq]; split
+                  · rename_i e; subst e; simp [ih]
+                  · rename_i e; simp [Ne.symm e]
+theorem within_is {p q : Path} : within p q = true ↔ ∃ r, q = p ++ r := by simp [within, Option.isSome_iff_exists, strip_some]
+theorem strip_none {p q : Path} : strip p q = none ↔ within p q = false := by simp [within]
+theorem strip_self (p r : Path) : strip p (p ++ r) = some r := strip_some.2 rfl
+theorem within_more {p q : Path} (r) (h : within p q = true) : within p (q ++ r) = true := by obtain ⟨x, e⟩ := within_is.1 h; exact within_is.2 ⟨x ++ r, by simp [e]⟩
+theorem on_on (t : Thing) (u v) : (t.on u).on v = t.on (u ++ v) := by cases t <;> simp [Thing.on]
+theorem on_nil (t : Thing) : t.on [] = t := by cases t <;> simp [Thing.on]
+/-- Of two places on the way to a third one, one is on the way to the other. -/
+theorem both {a b r k : Path} (h : a ++ r = b ++ k) : (∃ m, a = b ++ m ∧ k = m ++ r) ∨ ∃ m, b = a ++ m ∧ r = m ++ k := by
+  rcases List.append_eq_append_iff.1 h with ⟨m, x, y⟩ | ⟨m, x, y⟩; exact .inr ⟨m, x, y⟩; exact .inl ⟨m, x, y⟩
+
+theorem look_start (q) : look first q = .was 0 q := rfl
+theorem look_nil (t : Tree) (d) : t.look [] d = d := by cases t <;> simp [Tree.look, on_nil]
+theorem look_cut_ (t : Tree) (a r d) : (t.cut a d).2.look r (t.cut a d).1 = t.look (a ++ r) d := by
+  induction t generalizing a d with
+  | leaf => simp only [Tree.cut, Tree.look, on_on]
+  | node n h k x ik ix => cases a with
+    | nil => rfl
+    | cons a q => simp only [Tree.cut, List.cons_append, Tree.look]; split; exact ik ..; exact ix ..
+theorem look_cut (c a r) : look (cut c a) r = look c (a ++ r) := look_cut_ ..
+theorem strip_cons (a b : Bytes) (p q : Path) : strip (a :: p) (b :: q) = if a = b then strip p q else none := by by_cases h : a = b <;> simp [strip, h]
+theorem look_way (c : Cover) (a b q d) : (way a c b).look q d = match strip (a :: b) q with | some r => look c r | none => d.on q := by
+  induction b generalizing a q d with
+  | nil => cases q with
+    | nil => simp [way, Tree.look, strip, on_nil]
+    | cons e q => simp only [way, Tree.look, strip_cons, eq_comm (a := e)]; split; simp [strip, look]; rfl
+  | cons b p ih => cases q with
+    | nil => simp [way, Tree.look, strip, on_nil]
+    | cons e q => simp only [way, Tree.look]; rw [strip_cons]; simp only [eq_comm (a := e)]; split
+                  · rw [ih]; rename_i k; subst k; cases strip (b :: p) q <;> simp [on_on]
+                  · rfl
+theorem look_put_ (c : Cover) (t : Tree) (a b q d) : (t.put c a b).look q d = match strip (a :: b) q with | some r => look c r | none => t.look q d := by
+  induction t generalizing a b q d with
+  | leaf => exact look_way ..
+  | node n h k x ik ix => cases q with
+    | nil => rw [look_nil, look_nil]; rfl
+    | cons e q =>
+      simp only [Tree.put]; split
+      · rename_i g; subst g; cases b with
+        | nil => simp only [Tree.look, strip_cons, eq_comm (a := e)]; split; simp [strip, look]; rfl
+        | cons b p => simp only [Tree.look]; rw [strip_cons]; simp only [eq_comm (a := e)]; split; rw [ik]; rfl
+      · rename_i g; simp only [Tree.look]; split
+        · rename_i f; subst f; rw [strip_cons, if_neg g]
+        · rw [ix]
+theorem look_put (b : Path) (c c' : Cover) (q) : look (put b c c') q = match strip b q with | some r => look c r | none => look c' q := by
+  cases b with | nil => rfl | cons a b => exact look_put_ ..
+theorem look_copied (a b : Path) (c c' : Cover) (q) : look (put b (cut c a) c') q = match strip b q with | some r => look c (a ++ r) | none => look c' q := by
+  rw [look_put]; split; rw [look_cut]; rfl
+theorem look_kept (but : List Path) (c c' : Cover) (q) : look (but.foldr (fun x t => put x (cut c x) t) c') q = if but.any (within · q) then look c q else look c' q := by
+  induction but with
+  | nil => simp
+  | cons x l ih =>
+    simp only [List.foldr_cons, look_copied, ih, List.any_cons]; split
+    · rename_i r e; rw [strip_some] at e; subst e; simp [within, strip_self]
+    · rename_i e; rw [strip_none] at e; simp [e]
+
+/-- Whatever is looked at, what counts there is said at one of the places that are checked, or further up. -/
+theorem far_ (t : Tree) (r : Path) (d : Thing) : ∃ u v, r = u ++ v ∧ u ∈ [] :: t.places ∧ ∀ w y, v = w ++ y → t.look r d = (t.look (u ++ w) d).on y := by
+  induction t generalizing r d with
+  | leaf => exact ⟨[], r, rfl, by simp, fun w x e => by simp [Tree.look, on_on, e]⟩
+  | node n h k x ik ix => cases r with
+    | nil => exact ⟨[], [], rfl, by simp, fun w x e => by obtain ⟨rfl, rfl⟩ := List.append_eq_nil_iff.1 e.symm; simp [on_nil]⟩
+    | cons a r =>
+      by_cases g : a = n
+      · subst g; obtain ⟨u, v, e, m, f⟩ := ik r (h.getD (d.on [a])); refine ⟨a :: u, v, by rw [e]; rfl, ?_, fun w x k => ?_⟩
+        · rcases List.mem_cons.1 m with m | m
+          · subst m; simp [Tree.places]
+          · simp only [Tree.places, List.mem_cons, List.mem_append, List.mem_map]; exact .inr (.inr (.inl ⟨u, m, rfl⟩))
+        · simp only [Tree.look, List.cons_append, if_true]; exact f w x k
+      · obtain ⟨u, v, e, m, f⟩ := ix (a :: r) d; refine ⟨u, v, e, ?_, fun w y e₂ => ?_⟩
+        · rcases List.mem_cons.1 m with m | m
+          · subst m; simp
+          · simp only [Tree.places, List.mem_cons, List.mem_append]; exact .inr (.inr (.inr m))
+        · have z : ∀ q, (∀ b q', q = b :: q' → b = a) → (Tree.node n h k x).look q d = x.look q d := fun q z => by
+            cases q with
+            | nil => rw [look_nil, look_nil]
+            | cons b q => have := z b q rfl; subst this; simp only [Tree.look, if_neg g]
+          rw [z (a :: r) (fun b q' e => (List.cons.inj e).1.symm), z (u ++ w) (fun b q' e' => by rw [e₂, ← List.append_assoc, e'] at e; exact (List.cons.inj e).1.symm)]; exact f w y e₂
+theorem far_one (F : Cover) (r : Path) : ∃ u v, r = u ++ v ∧ u ∈ near [] F ∧ ∀ w x, v = w ++ x → look F r = (look F (u ++ w)).on x := by
+  obtain ⟨u, v, e, m, h⟩ := far_ F.2 r F.1; refine ⟨u, v, e, ?_, h⟩; have : (cut F []).2 = F.2 := by obtain ⟨d, t⟩ := F; cases t <;> rfl
+  rw [near, this]; exact m
+theorem far (F G : Cover) (r : Path) : ∃ u v, r = u ++ v ∧ u ∈ near [] F ++ near [] G ∧ look F r = (look F u).on v ∧ look G r = (look G u).on v := by
+  obtain ⟨u, v, e, m, h⟩ := far_one F r; obtain ⟨u', v', e', m', h'⟩ := far_one G r
+  rcases both (e ▸ e' : u ++ v = u' ++ v') with ⟨w, a₁, a₂⟩ | ⟨w, a₁, a₂⟩
+  · exact ⟨u, v, e, List.mem_append_left _ m, by simpa using h [] v rfl, by rw [h' w v a₂, a₁]⟩
+  · exact ⟨u', v', e', List.mem_append_right _ m', by rw [h w v' a₂, a₁], by simpa using h' [] v' rfl⟩
+
+/-! ### The check knows where everything is -/
+
+structure Inv (t : List Act) (s : St) : Prop where
+  n : s.n = t.length
+  files : ∀ q, (world t).at' q = look s.files q
+  before : ∀ q, (world t).before q = look s.before q
+  void : ∀ x, (world t).void x ↔ known s.void x = true
+  own : ∀ q, Own t q ↔ s.isOwn q = true
+  marks : ∀ l q, Marked t l q ↔ s.marked l q = true
+  front : s.front = front t
+  mine : ∀ l, s.front < l → ∀ q, wrote l t q = look (s.mines l) q
+  lives : ∀ l, (l, true) ∈ s.lives → ∀ q, s.isOwn q = true ∨ s.marked l q = true ∨ s.right l (look s.files q) (look s.before q) = true
+
+theorem world_n (t : List Act) (w : World) (n : Nat) : (t.foldl (fun (w, n) a => (w.next n a, n + 1)) ((w, n) : World × Nat)).2 = n + t.length := by
+  induction t generalizing w n with | nil => rfl | cons a t ih => simp only [List.foldl_cons, ih, List.length_cons]; omega
+theorem world_snoc (t a) : world (t ++ [a]) = (world t).next t.length a := by
+  simp only [world, List.foldl_append, List.foldl_cons, List.foldl_nil]; rw [show (t.foldl (fun (w, n) a => (w.next n a, n + 1)) (({}, 0) : World × Nat)).2 = t.length by rw [world_n]; omega]
+theorem wrote_n (l) (t : List Act) (f : Path → Thing) (n : Nat) : (t.foldl (fun (f, n) a => (match a with | .writes l' p _ => if l' = l then fun q => if within p q then .of l n else f q else f | .back _ b => fun q => if within b q then .was 0 q else f q | _ => f, n + 1)) ((f, n) : (Path → Thing) × Nat)).2 = n + t.length := by
+  induction t generalizing f n with | nil => rfl | cons a t ih => simp only [List.foldl_cons, ih, List.length_cons]; omega
+theorem wrote_snoc (l t a) : wrote l (t ++ [a]) = match a with | .writes l' p _ => if l' = l then fun q => if within p q then .of l t.length else wrote l t q else wrote l t | .back _ b => fun q => if within b q then .was 0 q else wrote l t q | _ => wrote l t := by
+  simp only [wrote, List.foldl_append, List.foldl_cons, List.foldl_nil]
+  have := wrote_n l t (.was 0) 0; simp only [Nat.zero_add] at this; cases a <;> simp only [this]
+theorem front_snoc (t a) : front (t ++ [a]) = match a with | .turn l => l | _ => front t := by simp only [front, List.foldl_append, List.foldl_cons, List.foldl_nil]
+theorem own_snoc (t a q) : Own (t ++ [a]) q ↔ Own t q ∨ ∃ d, a = .apart d ∧ within d q = true := by
+  constructor
+  · rintro ⟨d, m, w⟩; rcases List.mem_append.1 m with m | m; exact .inl ⟨d, m, w⟩; exact .inr ⟨d, (List.mem_singleton.1 m).symm, w⟩
+  · rintro (⟨d, m, w⟩ | ⟨d, e, w⟩); exact ⟨d, List.mem_append_left _ m, w⟩; exact ⟨d, by simp [e], w⟩
+theorem marked_snoc (t a l q) : Marked (t ++ [a]) l q ↔ Marked t l q ∨ ∃ d, a = .marks l d ∧ within d q = true := by
+  constructor
+  · rintro ⟨d, m, w⟩; rcases List.mem_append.1 m with m | m; exact .inl ⟨d, m, w⟩; exact .inr ⟨d, (List.mem_singleton.1 m).symm, w⟩
+  · rintro (⟨d, m, w⟩ | ⟨d, e, w⟩); exact ⟨d, List.mem_append_left _ m, w⟩; exact ⟨d, by simp [e], w⟩
+
+theorem known_on {v : List Thing} {t} (r) (h : known v t = true) : known v (t.on r) = true := by
+  simp only [known, List.any_eq_true] at h ⊢; obtain ⟨x, m, h⟩ := h; refine ⟨x, m, ?_⟩
+  cases x <;> cases t <;> simp only [Thing.on, Bool.and_eq_true] at h ⊢ <;> first | exact ⟨h.1, within_more r h.2⟩ | exact h
+theorem gone_on {s : St} {t} (r) (h : s.gone t = true) : s.gone (t.on r) = true := by
+  simp only [St.gone, Bool.or_eq_true, beq_iff_eq] at h ⊢; rcases h with h | h; subst h; exact .inl rfl; exact .inr (known_on r h)
+theorem right_on {s : St} {l f b} (r) (h : s.right l f b = true) : s.right l (f.on r) (b.on r) = true := by
+  simp only [St.right, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at h ⊢; rcases h with (h | h) | h
+  · cases f <;> simp_all [Thing.on]
+  · subst h; exact .inl (.inr rfl)
+  · exact .inr ⟨gone_on r h.1, gone_on r h.2⟩
+/-- Nothing is forgotten about what was nothing. -/
+theorem right_more {s s' : St} {l f b} (v : ∀ x, known s.void x = true → known s'.void x = true) (h : s.right l f b = true) : s'.right l f b = true := by
+  simp only [St.right, St.gone, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at h ⊢; rcases h with h | h; exact .inl h
+  exact .inr ⟨h.1.imp id (v _), h.2.imp id (v _)⟩
+theorem own_more {s : St} {q} (r) (h : s.isOwn q = true) : s.isOwn (q ++ r) = true := by
+  simp only [St.isOwn, List.any_eq_true] at h ⊢; obtain ⟨d, m, h⟩ := h; exact ⟨d, m, within_more r h⟩
+
+theorem calm_all {s : St} {l b} (h : s.calm l b = true) (pl : ∀ q r, s.marked l q = true → s.marked l (q ++ r) = true) (r) : s.isOwn (b ++ r) = true ∨ s.marked l (b ++ r) = true ∨ s.right l (look s.files (b ++ r)) (look s.before (b ++ r)) = true := by
+  obtain ⟨u, v, e, m, f, g⟩ := far (cut s.files b) (cut s.before b) r; have := List.all_eq_true.1 h u m; simp only [Bool.or_eq_true, or_assoc] at this
+  rw [look_cut, look_cut] at f g this; rcases this with k | k | k
+  · exact .inl (by rw [e, ← List.append_assoc]; exact own_more v k)
+  · exact .inr (.inl (by rw [e, ← List.append_assoc]; exact pl _ v k))
+  · exact .inr (.inr (by rw [f, g]; exact right_on v k))
+theorem all_all {s : St} {l p q} (h : s.all l p q = true) (r) : s.right l (look s.files (q ++ r)) (look s.before (p ++ r)) = true := by
+  obtain ⟨u, v, _, m, f, g⟩ := far (cut s.files q) (cut s.before p) r; rw [← look_cut, ← look_cut, f, g]; exact right_on v (List.all_eq_true.1 h u m)
+theorem ready_all {s : St} {l} (h : s.ready l = true) (q) (o : s.isOwn q ≠ true) :
+    s.right l (look s.files q) (look s.before q) = true ∧ ∀ n, look (s.mines l) q = .of l n → look s.files q = .of l n := by
+  simp only [St.ready, Bool.and_eq_true] at h; constructor
+  · obtain ⟨u, v, e, m, f, g⟩ := far s.files s.before q; have := List.all_eq_true.1 h.1 u m; rw [f, g]
+    rcases Bool.or_eq_true _ _ ▸ this with k | k; exact absurd (e ▸ own_more v k) o; exact right_on v k
+  · intro n w; obtain ⟨u, v, e, m, f, g⟩ := far s.files (s.mines l) q; have := List.all_eq_true.1 h.2 u m; rw [g] at w
+    rcases Bool.or_eq_true _ _ ▸ this with k | k; exact absurd (e ▸ own_more v k) o
+    rw [f]; revert w k; cases look (s.mines l) u <;> simp only [Thing.on, reduceCtorEq, false_implies, beq_iff_eq]; intro w k; rw [k, ← w]
+theorem right_is {t s} (h : Inv t s) {l p q} : s.right l (look s.files q) (look s.before p) = true → (world t).Right l p q := by
+  simp only [St.right, St.gone, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, World.Right, World.gone, h.files, h.before, h.void]
+  rintro ((k | k) | k)
+  · revert k; split
+    · rename_i l' n e; simp only [beq_iff_eq]; intro k; exact .inl ⟨n, k ▸ e⟩
+    · simp
+  · exact .inr (.inl k)
+  · exact .inr (.inr k)
+
+theorem Inv.more {t s} (h : Inv t s) (l q r) (k : s.marked l q = true) : s.marked l (q ++ r) = true := by
+  rw [← h.marks] at k ⊢; obtain ⟨d, m, w⟩ := k; exact ⟨d, m, within_more r w⟩
+/-- The state says the same about what was there, whoever may look at what. -/
+theorem seen_same (s : St) (b) : (s.seen b).files = s.files ∧ (s.seen b).before = s.before ∧ (s.seen b).void = s.void ∧ (s.seen b).own = s.own ∧ (s.seen b).marks = s.marks ∧ (s.seen b).front = s.front ∧ (s.seen b).mine = s.mine ∧ (s.seen b).n = s.n :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+theorem seen_lives {s : St} {b l} (h : (l, true) ∈ (s.seen b).lives) : (l, true) ∈ s.lives ∧ s.calm l b = true := by
+  simp only [St.seen, List.mem_map, Prod.exists, Prod.mk.injEq, Bool.and_eq_true] at h; obtain ⟨_, o, m, rfl, rfl, k⟩ := h; exact ⟨m, k⟩
+
+/-- A life that looks by itself finds what it should, also where something changed: that was looked at. -/
+theorem lives_after {s s' : St} {b : Path} (old : ∀ l, (l, true) ∈ s.lives → ∀ q, s.isOwn q = true ∨ s.marked l q = true ∨ s.right l (look s.files q) (look s.before q) = true)
+    (o : s'.own = s.own) (m : s'.marks = s.marks) (v : s'.void = s.void) (here : ∀ l, (l, true) ∈ s'.lives → (l, true) ∈ s.lives ∧ ∀ q, within b q = true ∨ (look s'.files q = look s.files q ∧ look s'.before q = look s.before q) ∨ s'.isOwn q = true ∨ s'.marked l q = true ∨ s'.right l (look s'.files q) (look s'.before q) = true)
+    (c : ∀ l, (l, true) ∈ s'.lives → s'.calm l b = true) (pl : ∀ l q r, s.marked l q = true → s.marked l (q ++ r) = true) : ∀ l, (l, true) ∈ s'.lives → ∀ q, s'.isOwn q = true ∨ s'.marked l q = true ∨ s'.right l (look s'.files q) (look s'.before q) = true := by
+  intro l h q; rcases (here l h).2 q with w | ⟨f, g⟩ | w
+  · obtain ⟨r, e⟩ := within_is.1 w; subst e; exact calm_all (c l h) (fun q r => by simp only [St.marked, St.marksOf, m]; exact pl l q r) r
+  · have := old l (here l h).1 q; simp only [St.isOwn, St.marked, St.marksOf, o, m, f, g] at this ⊢; rcases this with k | k | k; exact .inl k; exact .inr (.inl k); exact .inr (.inr (right_more (fun x h => v ▸ h) k))
+  · exact w
+
+theorem Inv.start : Inv [] {} := ⟨rfl, fun _ => rfl, fun _ => rfl, fun _ => by simp [world, known], fun q => by simp [Own, St.isOwn], fun l q => by simp [Marked, St.marked, St.marksOf, none', look, Tree.look, Thing.on], rfl, fun _ _ _ => rfl, fun _ h => nomatch h⟩
+
+theorem look_mines (s : St) (l l' p n q) : look (St.mines { s with mine := (some l', p, n) :: s.mine } l) q = if l' = l then if within p q then .of l n else look (s.mines l) q else look (s.mines l) q := by
+  simp only [St.mines, List.foldr_cons]; split
+  · rw [look_put]; cases h : strip p q <;> simp [within, h, Thing.on, look, Tree.look]
+  · rfl
+theorem look_back (s : St) (l p n q) : look (St.mines { s with mine := (none, p, n) :: s.mine } l) q = if within p q then .was 0 q else look (s.mines l) q := by
+  simp only [St.mines, List.foldr_cons, look_put]; cases h : strip p q with
+  | none => simp [within, h]
+  | some r => rw [strip_some] at h; subst h; simp [within, strip_self, Thing.on, look, Tree.look]
+theorem look_marks (s : St) (l l' p q) : St.marked { s with marks := (l, put p (.of l 0, .leaf) (s.marksOf l)) :: s.marks.filter (·.1 != l) } l' q = true ↔ s.marked l' q = true ∨ l = l' ∧ within p q = true := by
+  by_cases e : l' = l
+  · subst e; simp only [St.marked, St.marksOf, List.lookup_cons, beq_self_eq_true, Option.getD_some, look_put]; cases h : strip p q <;> simp [within, h, look, Tree.look, Thing.on]
+  · have e' : (l' == l) = false := by simpa using e
+    have : (s.marks.filter (·.1 != l)).lookup l' = s.marks.lookup l' := by
+      induction s.marks with
+      | nil => rfl
+      | cons m c ih => obtain ⟨a, b⟩ := m; simp only [List.filter_cons]; split
+                       · simp only [List.lookup_cons, ih]
+                       · rename_i k; simp only [bne_iff_ne, ne_eq, Decidable.not_not] at k; subst k; rw [ih, List.lookup_cons, e']
+    simp only [St.marked, St.marksOf, List.lookup_cons, e', this]; simp [Ne.symm e]
+
+theorem kept_mine {l l' : Nat} (c : List (Option Nat × Path × Nat)) (m : l < l') : St.mines { mine := c.filter fun m => m.1.all (l < ·) } l' = St.mines { mine := c } l' := by
+  simp only [St.mines]; induction c with
+  | nil => rfl
+  | cons x c ih =>
+    obtain ⟨a, b, n⟩ := x; simp only [List.filter_cons]; split
+    · rw [List.foldr_cons, List.foldr_cons, ih]
+    · rename_i h; rw [List.foldr_cons, ih]; cases a with
+      | none => simp at h
+      | some k => simp only [Option.all_some, decide_eq_true_eq] at h; simp only; rw [if_neg (by omega)]
+/-- Most acts change only where things are. -/
+theorem Inv.files' {t s a} {s' : St} {b : Path} (h : Inv t s) (f : ∀ q, ((world t).next t.length a).at' q = look s'.files q) (g : ∀ q, ((world t).next t.length a).before q = look s'.before q)
+    (v : ((world t).next t.length a).void = (world t).void) (v' : s'.void = s.void) (o : s'.own = s.own) (m : s'.marks = s.marks) (r : s'.front = s.front) (i : ∀ l, s.front < l → ∀ q, wrote l (t ++ [a]) q = look (s'.mines l) q) (n : s'.n = s.n + 1)
+    (no : ∀ d, a ≠ .apart d) (no' : ∀ l d, a ≠ .marks l d) (no'' : ∀ l, a ≠ .turn l)
+    (here : ∀ l, (l, true) ∈ s'.lives → (l, true) ∈ s.lives ∧ ∀ q, within b q = true ∨ (look s'.files q = look s.files q ∧ look s'.before q = look s.before q) ∨ s'.isOwn q = true ∨ s'.marked l q = true ∨ s'.right l (look s'.files q) (look s'.before q) = true)
+    (c : ∀ l, (l, true) ∈ s'.lives → s'.calm l b = true) : Inv (t ++ [a]) s' where
+  n := by rw [n, h.n]; simp
+  files q := by rw [world_snoc]; exact f q
+  before q := by rw [world_snoc]; exact g q
+  void x := by rw [world_snoc, v, v']; exact h.void x
+  own q := by rw [own_snoc]; simp only [St.isOwn, o]; rw [← St.isOwn, ← h.own]; exact ⟨fun k => k.elim id fun ⟨d, e, _⟩ => absurd e (no d), .inl⟩
+  marks l q := by rw [marked_snoc]; simp only [St.marked, St.marksOf, m]; rw [← St.marksOf, ← St.marked, ← h.marks]; exact ⟨fun k => k.elim id fun ⟨d, e, _⟩ => absurd e (no' l d), .inl⟩
+  front := by rw [r, h.front, front_snoc]; split; exact absurd rfl (no'' _); rfl
+  mine l k := i l (r ▸ k)
+  lives := lives_after h.lives o m v' here c h.more
+
+theorem look_twice (a b : Path) (c : Cover) (q) : look (put b (cut c a) (put a none' c)) q = match strip b q with | some r => look c (a ++ r) | none => if within a q then .nothing else look c q := by
+  rw [look_copied]; split; rfl; rw [look_put]; cases h : strip a q <;> simp [within, h, Thing.on, none', look, Tree.look]
+theorem look_always (but : List Path) (p) (n : Nat) (c : Cover) (q) : look (but.foldr (fun x t => put x (cut c x) t) (put p (.was n p, .leaf) c)) q = if but.any (within · q) then look c q else if within p q then .was n q else look c q := by
+  rw [look_kept]; split; rfl; rw [look_put]; cases h : strip p q with
+  | none => simp [within, h]
+  | some r => rw [strip_some] at h; subst h; simp [within, strip_self, Thing.on, look, Tree.look]
+theorem look_gone (a : Path) (c : Cover) (q) : look (put a none' c) q = if within a q then .nothing else look c q := by
+  rw [look_put]; cases h : strip a q <;> simp [within, h, none', look, Tree.look, Thing.on]
+theorem look_wrote (b : Path) (t : Thing) (ht : ∀ r, t.on r = t) (c : Cover) (q) : look (put b (t, .leaf) c) q = if within b q then t else look c q := by
+  rw [look_put]; cases h : strip b q <;> simp [within, h, ht, look, Tree.look]
+
+theorem known_cons (x : Thing) (v t) : known (x :: v) t = true ↔ (∃ r, t = x.on r) ∨ known v t = true := by
+  have : known (x :: v) t = (known [x] t || known v t) := by simp only [known, List.any_cons, List.any_nil, Bool.or_false]
+  rw [this, Bool.or_eq_true]; refine or_congr ?_ Iff.rfl; simp only [known, List.any_cons, List.any_nil, Bool.or_false]
+  cases x with
+  | was n p => cases t with
+    | was m q => simp only [Bool.and_eq_true, beq_iff_eq, within_is, Thing.on, Thing.was.injEq]
+                 exact ⟨fun ⟨e, r, k⟩ => ⟨r, e.symm, k⟩, fun ⟨r, e, k⟩ => ⟨e.symm, r, k⟩⟩
+    | of m k => exact ⟨fun h => by simp at h, fun ⟨_, h⟩ => nomatch h⟩
+    | nothing => exact ⟨fun h => by simp at h, fun ⟨_, h⟩ => nomatch h⟩
+  | of n k => simp only [beq_iff_eq, Thing.on, exists_const]; exact eq_comm
+  | nothing => simp only [beq_iff_eq, Thing.on, exists_const]; exact eq_comm
+theorem Inv.step (t s a s') (h : Inv t s) (k : Files.step s a = some s') : Inv (t ++ [a]) s' := by
+  simp only [Files.step, Option.map_eq_some_iff] at k; obtain ⟨z, k, rfl⟩ := k
+  have i (no : ∀ l p q, a ≠ .writes l p q) (no' : ∀ b c, a ≠ .back b c) : ∀ l, s.front < l → ∀ q, wrote l (t ++ [a]) q = look (s.mines l) q := fun l m q => by
+    rw [wrote_snoc]; split; exact absurd rfl (no _ _ _); exact absurd rfl (no' _ _); exact h.mine l m q
+  cases a with
+  | apart d =>
+    cases k; refine ⟨by simp [h.n], fun q => ?_, fun q => ?_, fun x => ?_, fun q => ?_, fun l q => ?_, ?_, i (by simp) (by simp), fun l m q => ?_⟩
+    · rw [world_snoc]; exact h.files q
+    · rw [world_snoc]; exact h.before q
+    · rw [world_snoc]; exact h.void x
+    · rw [own_snoc, h.own]; simp [St.isOwn, or_comm]
+    · rw [marked_snoc, h.marks]; simp [St.marked, St.marksOf]
+    · rw [front_snoc]; exact h.front
+    · rcases h.lives l m q with k | k | k
+      · exact .inl (by simp only [St.isOwn, List.any_cons, Bool.or_eq_true] at k ⊢; exact .inr k)
+      · exact .inr (.inl k)
+      · exact .inr (.inr k)
+  | copies a b =>
+    cases k; refine h.files' (b := b) (fun q => ?_) h.before rfl rfl rfl rfl rfl (i (by simp) (by simp)) rfl (by simp) (by simp) (by simp) (fun l m => ⟨(seen_lives m).1, fun q => ?_⟩) (fun l m => (seen_lives m).2)
+    · simp only [World.next, St.seen, look_copied]; cases strip b q <;> exact h.files _
+    · cases e : strip b q with
+      | some r => exact .inl (by simp [within, e])
+      | none => exact .inr (.inl ⟨by simp only [St.seen, look_copied, e], rfl⟩)
+  | moves a b =>
+    cases k; refine h.files' (b := b) (fun q => ?_) h.before rfl rfl rfl rfl rfl (i (by simp) (by simp)) rfl (by simp) (by simp) (by simp) (fun l m => ⟨(seen_lives (seen_lives m).1).1, fun q => ?_⟩) (fun l m => (seen_lives m).2)
+    · simp only [World.next, St.seen, look_twice]; split; exact h.files _; split; rfl; exact h.files _
+    · cases e : strip b q with
+      | some r => exact .inl (by simp [within, e])
+      | none => cases e' : within a q with
+        | false => exact .inr (.inl ⟨by simp only [St.seen, look_twice, e, e', Bool.false_eq_true, if_false], rfl⟩)
+        | true => obtain ⟨r, rfl⟩ := within_is.1 e'; have k := (seen_lives (seen_lives m).1).2; exact .inr (.inr (calm_all k (h.more l) r))
+  | back a b =>
+    simp only [change] at k; split at k; cases k
+    cases k; refine h.files' (b := b) (fun q => ?_) h.before rfl rfl rfl rfl rfl (fun l m q => by rw [wrote_snoc]; refine Eq.trans ?_ (look_back s l b 0 q).symm; simp only; split; rfl; exact h.mine l m q) rfl (by simp) (by simp) (by simp) (fun l m => ⟨(seen_lives (seen_lives m).1).1, fun q => ?_⟩) (fun l m => (seen_lives m).2)
+    · simp only [World.next, St.seen, look_twice]; split; exact h.files _; split; rfl; exact h.files _
+    · cases e : strip b q with
+      | some r => exact .inl (by simp [within, e])
+      | none => cases e' : within a q with
+        | false => exact .inr (.inl ⟨by simp only [St.seen, look_twice, e, e', Bool.false_eq_true, if_false], rfl⟩)
+        | true => obtain ⟨r, rfl⟩ := within_is.1 e'; have k := (seen_lives (seen_lives m).1).2; exact .inr (.inr (calm_all k (h.more l) r))
+  | clears a =>
+    cases k; refine h.files' (b := a) (fun q => ?_) h.before rfl rfl rfl rfl rfl (i (by simp) (by simp)) rfl (by simp) (by simp) (by simp) (fun l m => ⟨(seen_lives m).1, fun q => ?_⟩) (fun l m => (seen_lives m).2)
+    · simp only [World.next, St.seen, look_gone]; split; rfl; exact h.files _
+    · cases e : within a q with
+      | true => exact .inl rfl
+      | false => exact .inr (.inl ⟨by simp only [St.seen, look_gone, e, Bool.false_eq_true, if_false], rfl⟩)
+  | empty p =>
+    cases k; refine ⟨by simp [h.n], fun q => ?_, fun q => ?_, fun x => ?_, fun q => ?_, fun l q => ?_, ?_, i (by simp) (by simp), fun l m q => ?_⟩
+    · rw [world_snoc]; exact h.files q
+    · rw [world_snoc]; exact h.before q
+    · rw [world_snoc]; simp only [World.next, h.void, h.before, known_cons]; exact or_comm
+    · rw [own_snoc, h.own]; simp [St.isOwn]
+    · rw [marked_snoc, h.marks]; simp [St.marked, St.marksOf]
+    · rw [front_snoc]; exact h.front
+    · rcases h.lives l m q with k | k | k; exact .inl k; exact .inr (.inl k); exact .inr (.inr (right_more (fun x y => (known_cons _ _ _).2 (.inr y)) k))
+  | always p but =>
+    cases k; refine h.files' (b := p) (fun q => ?_) (fun q => ?_) rfl rfl rfl rfl rfl (i (by simp) (by simp)) rfl (by simp) (by simp) (by simp) (fun l m => ⟨(seen_lives m).1, fun q => ?_⟩) (fun l m => (seen_lives m).2)
+    · simp only [World.next, St.seen, look_always, h.files, h.n]
+    · simp only [World.next, St.seen, look_always, h.before, h.n]
+    · cases e : within p q with
+      | true => exact .inl rfl
+      | false => exact .inr (.inl ⟨by simp only [St.seen, look_always, e, Bool.false_eq_true, if_false, ite_self], by simp only [St.seen, look_always, e, Bool.false_eq_true, if_false, ite_self]⟩)
+  | marks l p =>
+    cases k; refine ⟨by simp [h.n], fun q => ?_, fun q => ?_, fun x => ?_, fun q => ?_, fun l q => ?_, ?_, i (by simp) (by simp), fun l m q => ?_⟩
+    · rw [world_snoc]; exact h.files q
+    · rw [world_snoc]; exact h.before q
+    · rw [world_snoc]; exact h.void x
+    · rw [own_snoc, h.own]; simp [St.isOwn]
+    · rw [marked_snoc, h.marks]; refine Iff.trans (or_congr Iff.rfl ?_) (look_marks s _ _ _ _).symm; simp only [Act.marks.injEq]
+      exact ⟨fun ⟨_, ⟨e, f⟩, w⟩ => ⟨e, f ▸ w⟩, fun ⟨e, w⟩ => ⟨_, ⟨e, rfl⟩, w⟩⟩
+    · rw [front_snoc]; exact h.front
+    · rcases h.lives l m q with k | k | k
+      · exact .inl k
+      · exact .inr (.inl ((look_marks s _ _ _ _).2 (.inl k)))
+      · exact .inr (.inr k)
+  | starts l =>
+    cases k; refine ⟨by simp [h.n], fun q => ?_, fun q => ?_, fun x => ?_, fun q => ?_, fun l q => ?_, ?_, i (by simp) (by simp), fun l m q => ?_⟩
+    · rw [world_snoc]; exact h.files q
+    · rw [world_snoc]; exact h.before q
+    · rw [world_snoc]; exact h.void x
+    · rw [own_snoc, h.own]; simp [St.isOwn]
+    · rw [marked_snoc, h.marks]; simp [St.marked, St.marksOf]
+    · rw [front_snoc]; exact h.front
+    · rcases List.mem_cons.1 m with m | m
+      · simp only [Prod.mk.injEq] at m; obtain ⟨rfl, c⟩ := m; exact calm_all (b := []) c.symm (h.more _) q
+      · exact h.lives l m q
+  | writes l p q' =>
+    have go (s₁ : St) (e : s₁.files = put q' (.of l s.n, .leaf) s.files) (e₁ : s₁.before = s.before) (e₂ : s₁.void = s.void) (e₃ : s₁.own = s.own) (e₄ : s₁.marks = s.marks) (e₅ : s₁.front = s.front) (e₆ : s₁.n = s.n) (e₇ : s₁.lives = s.lives)
+        (e₈ : ∀ l', s.front < l' → ∀ q, wrote l' (t ++ [.writes l p q']) q = look (s₁.mines l') q) : Inv (t ++ [.writes l p q']) { s₁.seen q' with n := s.n + 1 } := by
+      refine h.files' (b := q') (fun q => ?_) (fun q => ?_) rfl e₂ e₃ e₄ e₅ e₈ rfl (by simp) (by simp) (by simp) (fun l' m => ⟨e₇ ▸ (seen_lives m).1, fun q => ?_⟩) (fun l m => (seen_lives m).2)
+      · simp only [World.next, St.seen, e, h.files, h.n]; rw [look_wrote q' (.of l t.length) (fun _ => rfl)]
+      · simp only [World.next, St.seen, e₁, h.before]
+      · cases w : within q' q with
+        | true => exact .inl rfl
+        | false => exact .inr (.inl ⟨by simp only [St.seen, e, look_wrote q' (.of l s.n) (fun _ => rfl), w, Bool.false_eq_true, if_false], by simp only [St.seen, e₁]⟩)
+    simp only [change] at k; split at k
+    · rename_i f; split at k
+      · cases k; refine go { s with files := put q' (.of l s.n, .leaf) s.files } rfl rfl rfl rfl rfl rfl rfl rfl (fun l' m q => ?_)
+        rw [wrote_snoc]; simp only [show ¬ l = l' by omega, if_false]; exact h.mine l' m q
+      · cases k
+    · split at k
+      · cases k; refine go { s with files := put q' (.of l s.n, .leaf) s.files, mine := (some l, p, s.n) :: s.mine } rfl rfl rfl rfl rfl rfl rfl rfl (fun l' m q => ?_)
+        rw [wrote_snoc]; refine Eq.trans ?_ (look_mines s l' l p s.n q).symm; simp only; split
+        · rw [← h.mine l' m q, h.n]
+        · exact h.mine l' m q
+      · cases k
+  | sees l p q all =>
+    have : z = s := by
+      simp only [change] at k; split at k; cases k; rfl; split at k <;> split at k <;> cases k <;> rfl
+    subst this; refine ⟨by simp [h.n], fun q => ?_, fun q => ?_, fun x => ?_, fun q => ?_, fun l q => ?_, ?_, i (by simp) (by simp), h.lives⟩
+    · rw [world_snoc]; exact h.files q
+    · rw [world_snoc]; exact h.before q
+    · rw [world_snoc]; exact h.void x
+    · rw [own_snoc, h.own]; simp [St.isOwn]
+    · rw [marked_snoc, h.marks]; simp [St.marked, St.marksOf]
+    · rw [front_snoc]; exact h.front
+  | turn l =>
+    simp only [change] at k; split at k
+    · rename_i c; simp only [Bool.and_eq_true, decide_eq_true_eq] at c; cases k; refine ⟨by simp [h.n], fun q => ?_, fun q => ?_, fun x => ?_, fun q => ?_, fun l q => ?_, ?_, fun l' m q => ?_, fun l m q => ?_⟩
+      · rw [world_snoc]; exact h.files q
+      · rw [world_snoc]; exact h.before q
+      · rw [world_snoc]; exact h.void x
+      · rw [own_snoc, h.own]; simp [St.isOwn]
+      · rw [marked_snoc, h.marks]; simp [St.marked, St.marksOf]
+      · rw [front_snoc]
+      · have m : l < l' := m; rw [i (by simp) (by simp) l' (by omega) q]; congr 1; exact (kept_mine s.mine m).symm
+      · exact h.lives l (List.mem_filter.1 m).1 q
+    · cases k
+theorem holds {t s} (h : check t = some s) : Inv t s := by simpa using always Inv Inv.step t [] {} s Inv.start h
+
+theorem at_it {t₀ a t₁ s} (h : check (t₀ ++ a :: t₁) = some s) : ∃ s₀ s₁, Inv t₀ s₀ ∧ change s₀ a = some s₁ ∧ t₁.foldlM step { s₁ with n := s₀.n + 1 } = some s := by
+  obtain ⟨s₀, s₁, e₀, e₁, e⟩ := before h; simp only [Files.step, Option.map_eq_some_iff] at e₁; obtain ⟨z, e₁, rfl⟩ := e₁; exact ⟨s₀, z, holds e₀, e₁, e⟩
+
+/-- Whatever a life that is out of sight is sent to is its own, or as it was before the program. So it never sees what another version did. -/
+theorem as_before {t₀ t₁ s l p q all} (h : check (t₀ ++ .sees l p q all :: t₁) = some s) (o : l ≠ front t₀) :
+    (world t₀).Right l p q ∧ (all = true → ∀ r, (world t₀).Right l (p ++ r) (q ++ r)) := by
+  obtain ⟨s₀, _, i, e, _⟩ := at_it h; simp only [change, i.front, o, if_false] at e; split at e
+  · rename_i a; split at e
+    · rename_i k; have k := fun r => right_is i (all_all k r); exact ⟨by simpa using k [], fun _ => k⟩
+    · cases e
+  · rename_i a; split at e
+    · rename_i k; exact ⟨right_is i k, fun k => absurd k a⟩
+    · cases e
+/-- Nobody but the one in front writes to where files really are: all others write to a place that midair keeps for that. -/
+theorem out_of_sight {t₀ t₁ s l p q} (h : check (t₀ ++ .writes l p q :: t₁) = some s) : (l = front t₀ ∧ p = q) ∨ Own t₀ q := by
+  obtain ⟨s₀, _, i, e, _⟩ := at_it h; simp only [change, i.front] at e; split at e
+  · split at e; exact .inl ⟨‹_›, ‹_›⟩; cases e
+  · split at e; exact .inr ((i.own q).2 ‹_›); cases e
+/-- When a version takes over, every file is as it would be if only this version had ever been there: it is what it wrote, or what was there before
+the program. And what it wrote last for a place is what lies there now. -/
+theorem as_if_alone {t₀ t₁ s l} (h : check (t₀ ++ .turn l :: t₁) = some s) (q) (o : ¬ Own t₀ q) :
+    (world t₀).Right l q q ∧ ∀ n, wrote l t₀ q = .of l n → (world t₀).at' q = .of l n := by
+  obtain ⟨s₀, _, i, e, _⟩ := at_it h; simp only [change] at e; split at e
+  · rename_i c; simp only [Bool.and_eq_true, decide_eq_true_eq] at c; have := ready_all c.2 q (fun k => o ((i.own q).2 k))
+    exact ⟨right_is i this.1, fun n w => by rw [i.files]; exact this.2 n (by rw [← i.mine l c.1.1.1]; exact w)⟩
+  · cases e
+
+/-- What is put back into a directory that the new version made anew is nothing that any version wrote. -/
+theorem nobodys {t₀ t₁ s a b} (h : check (t₀ ++ .back a b :: t₁) = some s) (r) : ∀ l n, (world t₀).at' (a ++ r) ≠ .of l n := by
+  obtain ⟨s₀, _, i, e, _⟩ := at_it h; simp only [change] at e; split at e; cases e
+  rename_i k; intro l n o; obtain ⟨u, v, _, m, f⟩ := far_one (cut s₀.files a) r; have f := f [] v rfl; rw [List.append_nil, look_cut] at f
+  refine k (List.any_eq_true.2 ⟨u, m, ?_⟩); rw [i.files, f] at o; revert o; cases look (cut s₀.files a) u <;> simp [Thing.on]
+
+/-- A life that is over, or one that may have seen something that it should not. -/
+def Bad (l : Nat) (s : St) : Prop := (l, false) ∈ s.lives ∨ l ≤ s.front
+def There (l : Nat) (s : St) : Prop := (∃ b, (l, b) ∈ s.lives) ∨ l ≤ s.front
+theorem goes_on {l : Nat} {s s' : St} {a} (e : Files.step s a = some s') : (Bad l s → Bad l s') ∧ (There l s → There l s') := by
+  have seen (s₁ : St) (b) (e : s₁.lives = s.lives) (f : s₁.front = s.front) : (Bad l s → Bad l (s₁.seen b)) ∧ (There l s → There l (s₁.seen b)) := by
+    constructor
+    · rintro (k | k)
+      · exact .inl (List.mem_map.2 ⟨_, e ▸ k, by simp⟩)
+      · exact .inr (f ▸ k)
+    · rintro (⟨b, k⟩ | k)
+      · exact .inl ⟨_, List.mem_map.2 ⟨_, e ▸ k, rfl⟩⟩
+      · exact .inr (f ▸ k)
+  simp only [Files.step, Option.map_eq_some_iff] at e; obtain ⟨z, e, rfl⟩ := e
+  suffices h : (Bad l s → Bad l z) ∧ (There l s → There l z) from h
+  cases a <;> simp only [change] at e
+  case apart => cases e; exact ⟨id, id⟩
+  case copies => cases e; exact seen _ _ rfl rfl
+  case moves a b =>
+    cases e; have x := seen { s with files := put b (cut s.files a) (put a none' s.files) } a rfl rfl; constructor
+    · intro k; rcases x.1 k with k | k; exact .inl (List.mem_map.2 ⟨_, k, by simp⟩); exact .inr k
+    · intro k; rcases x.2 k with ⟨_, k⟩ | k; exact .inl ⟨_, List.mem_map.2 ⟨_, k, rfl⟩⟩; exact .inr k
+  case back a b =>
+    split at e; cases e
+    cases e; have x := seen { s with files := put b (cut s.files a) (put a none' s.files), mine := (none, b, 0) :: s.mine } a rfl rfl; constructor
+    · intro k; rcases x.1 k with k | k; exact .inl (List.mem_map.2 ⟨_, k, by simp⟩); exact .inr k
+    · intro k; rcases x.2 k with ⟨_, k⟩ | k; exact .inl ⟨_, List.mem_map.2 ⟨_, k, rfl⟩⟩; exact .inr k
+  case clears => cases e; exact seen _ _ rfl rfl
+  case empty => cases e; exact ⟨id, id⟩
+  case always => cases e; exact seen _ _ rfl rfl
+  case marks => cases e; exact ⟨id, id⟩
+  case starts => cases e; exact ⟨fun k => k.imp (List.mem_cons_of_mem _) id, fun k => k.imp (fun ⟨b, k⟩ => ⟨b, List.mem_cons_of_mem _ k⟩) id⟩
+  case writes => split at e <;> split at e <;> cases e <;> exact seen _ _ rfl rfl
+  case sees => split at e; cases e; exact ⟨id, id⟩; split at e <;> split at e <;> cases e <;> exact ⟨id, id⟩
+  case turn l' =>
+    split at e
+    · rename_i c; simp only [Bool.and_eq_true, decide_eq_true_eq] at c; cases e; by_cases k : l = l'
+      · subst k; exact ⟨fun _ => .inr (Nat.le_refl _), fun _ => .inr (Nat.le_refl _)⟩
+      · exact ⟨fun h => h.imp (fun m => List.mem_filter.2 ⟨m, by simpa using k⟩) (fun m => Nat.le_trans m (Nat.le_of_lt c.1.1.1)), fun h => h.imp (fun ⟨b, m⟩ => ⟨b, List.mem_filter.2 ⟨m, by simpa using k⟩⟩) (fun m => Nat.le_trans m (Nat.le_of_lt c.1.1.1))⟩
+    · cases e
+theorem go_on {l : Nat} {t : List Act} {s s' : St} (e : t.foldlM Files.step s = some s') : (Bad l s → Bad l s') ∧ (There l s → There l s') := by
+  induction t generalizing s with
+  | nil => cases e; exact ⟨id, id⟩
+  | cons a t ih => rw [List.foldlM_cons] at e; obtain ⟨s₁, e₁, e⟩ := bind_some e; exact ⟨fun h => (ih e).1 ((goes_on e₁).1 h), fun h => (ih e).2 ((goes_on e₁).2 h)⟩
+/-- What a version that took over could see without asking midair was as it was before the program, or its own, all the time since it started. -/
+theorem unasked {t₀ t₁ t₂ t₃ s l} (h : check (t₀ ++ .starts l :: (t₁ ++ t₂) ++ .turn l :: t₃) = some s) (q) (o : ¬ Own (t₀ ++ .starts l :: t₁) q) (m : ¬ Marked (t₀ ++ .starts l :: t₁) l q) :
+    (world (t₀ ++ .starts l :: t₁)).Right l q q := by
+  have h : check ((t₀ ++ .starts l :: t₁) ++ (t₂ ++ .turn l :: t₃)) = some s := by simpa using h
+  simp only [check, List.foldlM_append] at h; obtain ⟨sᵤ, h₀, h⟩ := bind_some h; obtain ⟨sₜ, h₂, h⟩ := bind_some h; rw [List.foldlM_cons] at h; obtain ⟨_, e, _⟩ := bind_some h
+  have i : Inv _ sᵤ := holds (t := t₀ ++ .starts l :: t₁) (by simp only [check, List.foldlM_append]; exact h₀)
+  have good : ¬ Bad l sₜ := by
+    simp only [Files.step, change, Option.map_eq_some_iff] at e; obtain ⟨_, e, _⟩ := e; split at e
+    · rename_i c; simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true', List.contains_eq_mem, decide_eq_false_iff_not] at c; rintro (k | k); exact c.1.2 k; omega
+    · cases e
+  have here : There l sᵤ := by
+    obtain ⟨_, _, h₀⟩ := bind_some h₀; rw [List.foldlM_cons] at h₀; obtain ⟨_, e, h₀⟩ := bind_some h₀; refine (go_on h₀).2 ?_
+    simp only [Files.step, change, Option.map_some, Option.some.injEq] at e; subst e; exact .inl ⟨_, List.mem_cons_self ..⟩
+  have good : ¬ Bad l sᵤ := fun k => good ((go_on h₂).1 k)
+  have : (l, true) ∈ sᵤ.lives := by
+    rcases here with ⟨b, k⟩ | k
+    · cases b; exact absurd (.inl k) good; exact k
+    · exact absurd (.inr k) good
+  rcases i.lives l this q with k | k | k; exact absurd ((i.own q).2 k) o; exact absurd ((i.marks l q).2 k) m; exact right_is i k
+end Files
+
 /-! # Who hangs up, what is printed, and what things are called outside
 
 Three more things pass midair's doors, and each has a check of its own, made of the same acts. What a yes means:
@@ -1337,6 +2021,8 @@ inductive Deed where
   | stands (q a : Bytes)
   /-- A life is told that. -/
   | learns (l : Nat) (q a : Bytes)
+  /-- Something about files. Who is the program is said for everything at once. -/
+  | file (a : Files.Act)
 deriving Inhabited
 
 def Deed.call? : Deed → Option Calls.Deed
@@ -1346,21 +2032,10 @@ def Deed.call? : Deed → Option Calls.Deed
   | .back k b how => match change (.data b) how with | some (.data b) => some (.back k b) | _ => none
   | _ => none
 def Deed.act? (d : Deed) : Option Act := match d.call? with | some (.act a) => some a | _ => none
+def Deed.file? : Deed → Option Files.Act | .file a => some a | .call (.act (.turn l)) => some (.turn l) | _ => none
+def files (t : List Deed) : List Files.Act := t.filterMap Deed.file?
 def calls (t : List Deed) : List Calls.Deed := t.filterMap Deed.call?
 def plain (t : List Deed) : List Act := t.filterMap Deed.act?
-
-/-- What holds at first and after every step holds at the end of what the check says yes to. -/
-theorem always {σ δ : Type} {step : σ → δ → Option σ} (P : List δ → σ → Prop) (next : ∀ t s d s', P t s → step s d = some s' → P (t ++ [d]) s') :
-    ∀ (b a : List δ) (s₀ s : σ), P a s₀ → b.foldlM step s₀ = some s → P (a ++ b) s := by
-  intro b; induction b with
-  | nil => intro a s₀ s h e; cases e; rw [List.append_nil]; exact h
-  | cons x b ih =>
-    intro a s₀ s h e; simp only [List.foldlM_cons] at e; obtain ⟨s₁, e₁, e⟩ := bind_some e
-    have := ih (a ++ [x]) s₁ s (next a s₀ x s₁ h e₁) e; simpa using this
-/-- The check had said yes to what came before. -/
-theorem before {σ δ : Type} {step : σ → δ → Option σ} {t₀ t₁ : List δ} {d : δ} {z s : σ} (h : (t₀ ++ d :: t₁).foldlM step z = some s) :
-    ∃ s₀ s₁, t₀.foldlM step z = some s₀ ∧ step s₀ d = some s₁ ∧ t₁.foldlM step s₁ = some s := by
-  rw [List.foldlM_append] at h; obtain ⟨s₀, e₀, h⟩ := bind_some h; rw [List.foldlM_cons] at h; obtain ⟨s₁, e₁, h⟩ := bind_some h; exact ⟨s₀, s₁, e₀, e₁, h⟩
 
 namespace Ends
 
@@ -1633,6 +2308,11 @@ end Names
 #print axioms Names.one_meaning
 #print axioms Names.same_length
 #print axioms Names.looked_up
+#print axioms Files.as_before
+#print axioms Files.unasked
+#print axioms Files.out_of_sight
+#print axioms Files.as_if_alone
+#print axioms Files.nobodys
 
 /-! ## Reading what midair wrote down
 
@@ -1649,6 +2329,14 @@ def pieces : Read (List Piece) := do
 def message : Read (Msg × List Piece) := do
   let m ← match ← byte with | 0 => Msg.opened <$> num | 1 => Msg.data <$> text | 2 => pure .hung | _ => failure
   return (m, ← pieces)
+def path : Read Files.Path := do
+  let n ← num; let mut p := #[]
+  for _ in [0:n] do p := p.push (← text)
+  return p.toList
+def paths : Read (List Files.Path) := do
+  let n ← num; let mut l := #[]
+  for _ in [0:n] do l := l.push (← path)
+  return l.toList
 def act : Read Deed := do match ← byte with
   | 0 => let c ← num; let (m, how) ← message; return .call (.act (.came c m how))
   | 1 => return .call (.act .begin)
@@ -1667,13 +2355,31 @@ def act : Read Deed := do match ← byte with
   | 14 => return .shown (← num) (← text)
   | 15 => return .stands (← text) (← text)
   | 16 => return .learns (← num) (← text) (← text)
+  | 17 => return .file (.apart (← path))
+  | 18 => return .file (.copies (← path) (← path))
+  | 19 => return .file (.moves (← path) (← path))
+  | 20 => return .file (.back (← path) (← path))
+  | 21 => return .file (.clears (← path))
+  | 22 => return .file (.empty (← path))
+  | 23 => return .file (.always (← path) (← paths))
+  | 24 => return .file (.marks (← num) (← path))
+  | 25 => return .file (.starts (← num))
+  | 26 => return .file (.writes (← num) (← path) (← path))
+  | 27 => return .file (.sees (← num) (← path) (← path) ((← num) != 0))
   | _ => failure
+/-- The same with each name only once in memory, so that comparing them is quick. -/
+def Files.Act.share (a : Files.Act) : StateM (Std.HashMap ByteArray Bytes) Files.Act := do
+  let path (p : Files.Path) : StateM (Std.HashMap ByteArray Bytes) Files.Path := p.mapM fun b => modifyGet fun m => let (x, m) := m.getThenInsertIfNew? ⟨b⟩ b; (x.getD b, m)
+  match a with
+  | .apart d => return .apart (← path d) | .copies a b => return .copies (← path a) (← path b) | .moves a b => return .moves (← path a) (← path b) | .back a b => return .back (← path a) (← path b)
+  | .clears a => return .clears (← path a) | .empty p => return .empty (← path p) | .always p l => return .always (← path p) (← l.mapM path) | .marks l p => return .marks l (← path p)
+  | .writes l p q => return .writes l (← path p) (← path q) | .sees l p q all => return .sees l (← path p) (← path q) all | a => return a
 /-- All acts, in order. Nothing may be left over. -/
 def acts (b : ByteArray) : Option (List Deed) := Id.run do
-  let mut i := 0; let mut all := #[]
+  let mut i := 0; let mut all := #[]; let mut names := {}
   for _ in [0:b.size] do
     if i ≥ b.size then break
-    match (act.run i).run b with | some (a, j) => all := all.push a; i := j | none => return none
+    match (act.run i).run b with | some (.file a, j) => let (a, m) := a.share.run names; names := m; all := all.push (.file a); i := j | some (a, j) => all := all.push a; i := j | none => return none
   return some all.toList
 
 def Act.say : Act → String
@@ -1682,17 +2388,28 @@ def Act.say : Act → String
 def Calls.Deed.say : Calls.Deed → String
   | .act a => a.say | .reach l k => s!"life {l} got through in call {k}" | .asks l k b => s!"life {l} said {b.size} bytes in call {k}" | .sent l k b => s!"{b.size} bytes of life {l} went out in call {k}"
   | .back k b => s!"{b.size} bytes came back in call {k}" | .hears l k n _ => s!"life {l} was told answer {n} in call {k}"
+def Files.Path.say (p : Files.Path) : String := "".intercalate (p.map fun b => "/" ++ (String.fromUTF8? ⟨b⟩).getD "?")
+def Files.Act.say : Files.Act → String
+  | .apart d => s!"{d.say} is for lives out of sight" | .copies a b => s!"{a.say} was copied to {b.say}" | .moves a b => s!"{a.say} was moved to {b.say}" | .back a b => s!"{a.say} went back to {b.say}"
+  | .clears a => s!"{a.say} was taken away" | .empty p => s!"nothing was at {p.say}" | .always p _ => s!"{p.say} is as good as always there" | .marks l p => s!"life {l} asks about {p.say} from now on"
+  | .starts l => s!"life {l} started" | .writes l p q => s!"life {l} was let write {p.say} at {q.say}" | .sees l p q _ => s!"life {l} asked for {p.say} and was sent to {q.say}" | .turn l => s!"life {l} took over"
+/-- What is not as it should be for a life that wants to take over. -/
+def Files.St.off (s : Files.St) (l : Nat) : List Files.Path :=
+  ((near [] s.files ++ near [] s.before ++ near [] (s.mines l)).filter fun r => !(s.isOwn r || s.right l (look s.files r) (look s.before r) && match look (s.mines l) r with | .of l' n => look s.files r == .of l' n | _ => true)).eraseDups
 def Deed.say : Deed → String
   | .call d => d.say | .told c b _ => s!"connection {c} was told {b.size} bytes" | .sent l k b _ => s!"{b.size} bytes of life {l} went out in call {k}" | .back k b _ => s!"{b.size} bytes came back in call {k}"
   | .ends l c => s!"life {l} hung up on connection {c}" | .shut c => s!"connection {c} was closed" | .prints l _ b => s!"life {l} printed {b.size} bytes" | .shown _ b => s!"{b.size} bytes were shown"
-  | .stands .. => "a name was looked up" | .learns l .. => s!"life {l} was told what a name stands for"
+  | .stands .. => "a name was looked up" | .learns l .. => s!"life {l} was told what a name stands for" | .file a => a.say
 /-- Which deed was the first that may not be. -/
 def wrong (t : List Deed) : String := Id.run do
-  let mut e : Ends.St := {}; let mut c : Calls.St := {}; let mut p : Prints.St := {}; let mut n : Names.St := {}; let mut k := 0; for d in t do
+  let mut e : Ends.St := {}; let mut c : Calls.St := {}; let mut p : Prints.St := {}; let mut n : Names.St := {}; let mut f : Files.St := {}; let mut k := 0; for d in t do
     if let some x := d.call? then match Calls.step c x with | some c' => c := c' | none => return s!"no, at act {k}: {d.say}, and that may not be{match x with | .act _ | .hears .. => ", unless a name in it is one that nobody had given" | _ => ""}"
     match Ends.step e d with | some e' => e := e' | none => return s!"no, at act {k}: {d.say}, and it was not the time for that"
     match Prints.step p d with | some p' => p := p' | none => return s!"no, at act {k}: {d.say}, and what is printed is not what was shown"
     match Names.step n d with | some n' => n := n' | none => return s!"no, at act {k}: {d.say}, and a name in it is not what it should be"
+    if let some x := d.file? then match Files.step f x with
+      | some f' => f := f'
+      | none => return s!"no, at act {k}: {d.say}, and {match x with | .turn l => s!"its files are not all where they belong: {(f.off l).map Files.Path.say}{if f.lives.contains (l, false) then ", or it could see something that it should not" else ""}" | .sees .. => "that is from another version" | _ => "that may not be"}"
     k := k + 1
   return "no"
 
@@ -1701,10 +2418,10 @@ open Midair.Life in
 def main (args : List String) : IO UInt32 := do
   let mut bad : UInt32 := 0; for a in args do
     let t ← match acts (← IO.FS.readBinFile a) with | some t => pure t | none => IO.println s!"{a}: no, it cannot be read"; bad := 1; continue
-    match Ends.check t, Calls.check (calls t), Prints.check t, Names.check t with
-    | some e, some c, some p, some _ =>
+    match Ends.check t, Calls.check (calls t), Prints.check t, Names.check t, Files.check (files t) with
+    | some e, some c, some p, some _, some f =>
       let s := e.life; let n := (plain t).countP fun | .turn _ => true | _ => false; let m := s.mixed.eraseDups; let own := (c.own.toList.filterMap id).length; let told := t.countP fun | .call (.hears ..) => true | _ => false
       let names := t.foldl (fun n d => n + (match d with | .call _ => 0 | d => (Names.changes d).length)) 0; let cut := e.cut.eraseDups; let waiting := e.waiting; let left := p.owed.foldl (· + ·.size) 0
-      IO.println s!"{a}: yes. {(arrived (plain t)).length} things came in on {s.outs.size} connections, {n} updates, {if m.isEmpty then "every answer from one version" else s!"answers from more than one version on {m}"}; {c.backs.size} answers came from outside, {told} times a version was told one, {c.other.length} of them after another question, and {own} calls were made before their time; {t.countP fun | .shut _ => true | _ => false} hang-ups{if cut.isEmpty then "" else s!", on {cut} only the old version"}{if waiting.isEmpty then "" else s!", still to come on {waiting}"}; {(t.map fun | .shown _ b => b.size | _ => 0).sum} bytes printed{if left == 0 then "" else s!", {left} still to come"}; {names} names changed on the way, {t.countP fun | .learns .. => true | _ => false} looked up again"
-    | _, _, _, _ => IO.println s!"{a}: {wrong t}"; bad := 1
+      IO.println s!"{a}: yes. {(arrived (plain t)).length} things came in on {s.outs.size} connections, {n} updates, {if m.isEmpty then "every answer from one version" else s!"answers from more than one version on {m}"}; {c.backs.size} answers came from outside, {told} times a version was told one, {c.other.length} of them after another question, and {own} calls were made before their time; {t.countP fun | .shut _ => true | _ => false} hang-ups{if cut.isEmpty then "" else s!", on {cut} only the old version"}{if waiting.isEmpty then "" else s!", still to come on {waiting}"}; {(t.map fun | .shown _ b => b.size | _ => 0).sum} bytes printed{if left == 0 then "" else s!", {left} still to come"}; {names} names changed on the way, {t.countP fun | .learns .. => true | _ => false} looked up again; files were written {(files t).countP fun | .writes .. => true | _ => false} times and looked for {(files t).countP fun | .sees .. => true | _ => false} times, in {f.files.2.places.length} places"
+    | _, _, _, _, _ => IO.println s!"{a}: {wrong t}"; bad := 1
   return bad

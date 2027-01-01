@@ -36,6 +36,7 @@ jobs:
       # The machine has these languages, but not all that a program in them needs.
       - run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends libghc-network-dev gobjc
       - run: node test/again/many.js
+      - run: node test/again/chance.js && node test/again/files/aside.js
       - run: mkdir /tmp/acts && for i in 1 2 3; do node test/again/run.js && node test/again/calls/run.js && node test/again/calls/idle.js && node test/again/calls/twice.js && node test/again/files/always.js && node test/again/files/run.js && node test/again/number/run.js && node test/again/itself/run.js && node test/again/through/run.js && node test/again/late.js && node test/again/doors.js && node test/again/small.js && node test/again/store/run.js && node test/again/slow.js && node test/again/early.js && node test/again/gap.js && node test/again/secrets.js && node test/again/part/run.js && node test/again/processor.js && MIDAIR_OPEN=1 node test/again/processor.js && node test/again/names.js || exit 1; done
         env: { MIDAIR_JOURNAL: /tmp/acts }
       # Only whoever may do anything can lock itself in and give up its rights.

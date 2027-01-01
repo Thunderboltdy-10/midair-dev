@@ -34,6 +34,10 @@ jobs:
       - if: always()
         run: node test/again/many.js
       - if: always()
+        run: node test/again/chance.js
+      - if: always()
+        run: node test/again/files/aside.js
+      - if: always()
         run: node test/again/early.js && node test/again/gap.js && node test/again/secrets.js && node test/again/calls/idle.js && MIDAIR_LOUD=1 node test/again/calls/twice.js && node test/again/files/always.js && node test/again/shared.js
       - if: always()
         run: node test/again/number/run.js python node

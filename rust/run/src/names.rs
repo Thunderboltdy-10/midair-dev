@@ -7,7 +7,7 @@ use std::sync::Arc;
 #[derive(Clone)] struct Place { name: Box<[u8]>, before: Box<[u8]>, after: Box<[u8]> }
 #[derive(Default)] struct Answer { /** All names in it, old ones too, as one number. */ all: u64, new: Vec<Place>, /** What may be one long name although it does not look like one word. */ long: Vec<Place>, /** How much of it was read. */ read: usize }
 /// All names that one life made up.
-#[derive(Default)] pub struct Names { known: HashSet<Box<[u8]>>, answers: HashMap<(u64, u32), Answer> }
+#[derive(Default)] pub struct Names { /** After how many things each of them was first said. */ known: HashMap<Box<[u8]>, usize>, answers: HashMap<(u64, u32), Answer> }
 pub type Turn = HashMap<Box<[u8]>, Box<[u8]>>;
 
 /// Goes through the words of a text; what is written as %3D is not part of one.
@@ -32,16 +32,18 @@ fn text(c: Option<&u8>) -> bool { c.is_none_or(|c| (b' '..=b'~').contains(c) || 
 
 impl Names {
     /// Reads on in an answer. What came in from outside before is not made up.
-    pub fn read(&mut self, conn: u64, nth: u32, b: &[u8], given: &HashSet<Box<[u8]>>, mut seen: impl FnMut(&[u8])) {
+    pub fn read(&mut self, conn: u64, nth: u32, b: &[u8], given: &HashSet<Box<[u8]>>, at: usize, mut seen: impl FnMut(&[u8])) {
         let a = self.answers.entry((conn, nth)).or_default(); let mut from = a.read.min(b.len()); a.read = b.len(); if from > 0 && from < b.len() { while from > 0 && part(b[from]) && part(b[from - 1]) { from -= 1; } }
-        words(b, from, |i, j| { let w = &b[i..j]; if !may(w) || !text(i.checked_sub(1).map(|i| &b[i])) || !text(b.get(j)) { return; } for c in w { a.all = (a.all ^ *c as u64).wrapping_mul(0x100000001b3); } a.all = a.all.rotate_left(7) ^ 1; seen(w); if self.known.contains(w) || given.contains(w) { return; } self.known.insert(w.into()); a.new.push(Place { name: w.into(), before: b[i.saturating_sub(48)..i].into(), after: b[j..(j + 16).min(b.len())].into() }); });
+        words(b, from, |i, j| { let w = &b[i..j]; if !may(w) || !text(i.checked_sub(1).map(|i| &b[i])) || !text(b.get(j)) { return; } for c in w { a.all = (a.all ^ *c as u64).wrapping_mul(0x100000001b3); } a.all = a.all.rotate_left(7) ^ 1; seen(w); if self.known.contains_key(w) || given.contains(w) { return; } self.known.insert(w.into(), at); a.new.push(Place { name: w.into(), before: b[i.saturating_sub(48)..i].into(), after: b[j..(j + 16).min(b.len())].into() }); });
         while from > 0 && (one(b, from - 1).is_some() || matches!(b[from - 1], b'%' | b'\\')) { from -= 1; }
-        blobs(b, from, |i, j, w| { if !text(i.checked_sub(1).map(|i| &b[i])) || !text(b.get(j)) { return; } seen(&w); if self.known.contains(&w[..]) || given.contains(&w[..]) { return; } self.known.insert(w[..].into()); a.long.push(Place { name: w.into(), before: b[i.saturating_sub(48)..i].into(), after: b[j..(j + 16).min(b.len())].into() }); });
+        blobs(b, from, |i, j, w| { if !text(i.checked_sub(1).map(|i| &b[i])) || !text(b.get(j)) { return; } seen(&w); if self.known.contains_key(&w[..]) || given.contains(&w[..]) { return; } self.known.insert(w[..].into(), at); a.long.push(Place { name: w.into(), before: b[i.saturating_sub(48)..i].into(), after: b[j..(j + 16).min(b.len())].into() }); });
     }
+    /// After how many things a name was first said.
+    pub fn since(&self, w: &[u8]) -> Option<usize> { self.known.get(w).copied() }
     /// How long an answer was.
     pub fn long(&self, conn: u64, nth: u32) -> usize { self.answers.get(&(conn, nth)).map_or(0, |a| a.read) }
     /// What came in, as far as it is not made up by the program itself.
-    pub fn came(&self, b: &[u8], given: &mut HashSet<Box<[u8]>>) { words(b, 0, |i, j| { let w = &b[i..j]; if may(w) && !self.known.contains(w) && !given.contains(w) { given.insert(w.into()); } }); blobs(b, 0, |_, _, w| { if !self.known.contains(&w[..]) { given.insert(w.into()); } }); }
+    pub fn came(&self, b: &[u8], given: &mut HashSet<Box<[u8]>>) { words(b, 0, |i, j| { let w = &b[i..j]; if may(w) && !self.known.contains_key(w) && !given.contains(w) { given.insert(w.into()); } }); blobs(b, 0, |_, _, w| { if !self.known.contains_key(&w[..]) { given.insert(w.into()); } }); }
     /// How the names of an old answer are called in the new one.
     pub fn turn(&self, new: &Names, conn: u64, nth: u32, to: &mut Turn, from: (&Origin, &Origin)) {
         // What looks made by chance was also made up by whoever said it first, unless they were told it.
@@ -65,7 +67,7 @@ fn pairs(a: &[Place], b: &[Place]) -> Vec<(usize, usize)> { let mut l = vec![]; 
 /// outside, and is translated on its way out and back in.
 #[derive(Default)] pub struct Taken { /** What older versions gave away and the one in front does not know of. */ names: HashSet<Box<[u8]>>, out: Turn, back: Turn, /** The same for numbers of 16 bytes that are not written out. */ raw: HashMap<[u8; 16], Box<[u8]>>, raw_out: HashMap<[u8; 16], [u8; 16]>, raw_back: HashMap<[u8; 16], [u8; 16]> }
 /// Whether something looks as if chance had made it. What is only written down somewhere does not, nor what proves what a file has in it, since others check that.
-fn drawn(w: &[u8]) -> bool {
+pub fn drawn(w: &[u8]) -> bool {
     if !(16..=512).contains(&w.len()) || w.starts_with(b"sha256-") || w.starts_with(b"sha384-") || w.starts_with(b"sha512-") { return false; } let digits = w.iter().filter(|c| c.is_ascii_digit()).count(); if digits < w.len() / 12 || digits == 0 || !w.iter().any(|c| c.is_ascii_alphabetic()) { return false; }
     let turns = w.windows(2).filter(|p| p[0].is_ascii_alphanumeric() && p[1].is_ascii_alphanumeric() && p[0].is_ascii_digit() != p[1].is_ascii_digit()).count(); w.iter().all(|c| c.is_ascii_hexdigit() || *c == b'-') && turns >= 2 || turns >= 5 || w.iter().any(|c| c.is_ascii_uppercase()) && w.iter().any(|c| c.is_ascii_lowercase()) && turns >= 3
 }
@@ -103,10 +105,14 @@ impl Taken {
     /// The version in front calls one thing what another one is called outside, for example when all its names have moved on by one. `t`: what it calls what is outside.
     /// `cast`: what both versions got from chance. Whatever was made of that keeps the name it has outside for good: it means nothing by itself, unlike what is
     /// worked out from what a file has in it, which is rightly something else now.
-    pub fn mixed(&mut self, t: &Turn, cast: impl FnOnce(&HashSet<u64>) -> [HashSet<u64>; 2]) {
-        let free: Vec<(u64, u64, &[u8])> = t.iter().filter(|(y, x)| x != y && x.len() == y.len() && drawn(x) && drawn(y) && !self.out.contains_key(*x)).filter_map(|(y, x)| Some((stuff(y)?, stuff(x)?, &y[..]))).collect();
+    /// `moved`: which of these pairs can be shown to be the same thing, where nobody can tell from the name what it was made of. What is called after what a file has in it is not.
+    pub fn mixed(&mut self, t: &Turn, cast: impl FnOnce(&HashSet<u64>) -> [HashSet<u64>; 2], moved: impl FnOnce(&[(&[u8], &[u8])]) -> HashSet<Box<[u8]>>) {
+        let free: Vec<(u64, u64, &[u8])> = t.iter().filter(|(y, x)| x != y && x.len() == y.len() && !self.out.contains_key(*x)).filter_map(|(y, x)| Some((stuff(y)?, stuff(x)?, &y[..]))).collect();
         let [a, b] = if free.is_empty() { Default::default() } else { cast(&free.iter().flat_map(|f| [f.0, f.1]).collect()) }; let same: HashSet<&[u8]> = free.iter().filter(|f| a.contains(&f.0) && b.contains(&f.1)).map(|f| f.2).collect();
-        for (y, x) in t { if x != y && x.len() == y.len() && drawn(x) && (t.contains_key(x) || same.contains(&y[..])) && !self.out.contains_key(x) { self.out.insert(x.clone(), y.clone()); self.back.insert(y.clone(), x.clone()); } } self.numbers(); }
+        let l: Vec<(&[u8], &[u8])> = t.iter().filter(|(y, x)| x != y && x.len() == y.len() && x.len() >= 8 && !number(x) && t.contains_key(*x) && !same.contains(&y[..]) && !self.out.contains_key(*x)).map(|(y, x)| (&y[..], &x[..])).collect(); let more = if l.is_empty() { HashSet::new() } else { moved(&l) };
+        for (y, x) in t { if x != y && x.len() == y.len() && (more.contains(y) || same.contains(&y[..])) && !self.out.contains_key(x) { self.out.insert(x.clone(), y.clone()); self.back.insert(y.clone(), x.clone()); } } self.numbers(); }
+    /// Whether a long answer stops in the middle of a name that is called something else outside, since the rest of it has yet to come.
+    pub fn cut(&self, b: &[u8]) -> bool { if b.len() < 4096 || self.out.is_empty() { return false; } let t = &b[b.iter().rposition(|c| !part(*c)).map_or(0, |i| i + 1)..]; !t.is_empty() && self.out.keys().any(|k| k.len() > t.len() && k.starts_with(t)) }
     /// Whether this is called something else outside.
     pub fn other(&self, w: &[u8]) -> bool { self.out.contains_key(w) }
     fn numbers(&mut self) { self.raw_out = self.out.iter().filter_map(|(a, b)| Some((number_of(a)?, number_of(b)?))).collect(); self.raw_back = self.raw_out.iter().map(|(a, b)| (*b, *a)).collect(); }
@@ -144,16 +150,16 @@ pub fn turned(b: &[u8], to: &Turn, more: &dyn Fn(usize) -> Vec<u8>, live: bool) 
 #[cfg(test)] mod tests { use super::*;
     fn t(s: &str) -> Vec<u8> { s.as_bytes().to_vec() }
     #[test] fn a_name_becomes_what_the_new_version_calls_it() {
-        let given = HashSet::new(); let (mut a, mut b) = (Names::default(), Names::default()); a.read(1, 1, &t("HTTP/1.1 201 Created\r\nContent-Length: 27\r\n\r\n{\"title\":\"x\",\"id\":\"a3f1\"}"), &given, |_| {}); b.read(1, 1, &t("HTTP/1.1 201 Created\r\nContent-Length: 34\r\n\r\n{\"title\":\"x\",\"id\":\"N6n8vvDY9FQ\"}"), &given, |_| {}); let mut to = Turn::new(); a.turn(&b, 1, 1, &mut to, (&says(b""), &says(b""))); assert_eq!(to.len(), 1);
+        let given = HashSet::new(); let (mut a, mut b) = (Names::default(), Names::default()); a.read(1, 1, &t("HTTP/1.1 201 Created\r\nContent-Length: 27\r\n\r\n{\"title\":\"x\",\"id\":\"a3f1\"}"), &given, 0, |_| {}); b.read(1, 1, &t("HTTP/1.1 201 Created\r\nContent-Length: 34\r\n\r\n{\"title\":\"x\",\"id\":\"N6n8vvDY9FQ\"}"), &given, 0, |_| {}); let mut to = Turn::new(); a.turn(&b, 1, 1, &mut to, (&says(b""), &says(b""))); assert_eq!(to.len(), 1);
         let r = turned(&t("PATCH /posts/a3f1 HTTP/1.1\r\nContent-Length: 13\r\nIf-Match: a3f1\r\n\r\n{\"id\":\"a3f1\"}"), &to, &|_| vec![], true).unwrap().0; assert_eq!(&*r, &t("PATCH /posts/N6n8vvDY9FQ HTTP/1.1\r\nContent-Length: 20\r\nIf-Match: a3f1\r\n\r\n{\"id\":\"N6n8vvDY9FQ\"}")[..]);
         let r = turned(&t("PATCH /posts/a3f1 HTTP/1.1\r\nContent-Length: 13\r\n\r\n"), &to, &|_| t("{\"id\":\"a3f1\"}"), true).unwrap().0; assert!(r.windows(18).any(|w| w == b"Content-Length: 20"));
     }
-    #[test] fn what_somebody_else_named_stays() { let mut given = HashSet::new(); let (mut a, mut b) = (Names::default(), Names::default()); a.came(b"id=77aa88bb", &mut given); a.read(1, 1, b"you said 77aa88bb", &given, |_| {}); b.read(1, 1, b"you said 99cc00dd", &given, |_| {}); let mut to = Turn::new(); a.turn(&b, 1, 1, &mut to, (&says(b""), &says(b""))); assert!(to.is_empty()); }
-    #[test] fn names_that_moved_on_by_one_are_not_mixed_up() { let given = HashSet::new(); let (mut a, mut b) = (Names::default(), Names::default()); for (n, (x, y)) in [("aa11", "bb22"), ("bb22", "cc33")].iter().enumerate() { a.read(n as u64, 1, format!("{{\"id\":\"{x}\"}}").as_bytes(), &given, |_| {}); b.read(n as u64, 1, format!("{{\"id\":\"{y}\"}}").as_bytes(), &given, |_| {}); } let mut to = Turn::new(); for n in 0..2 { a.turn(&b, n, 1, &mut to, (&says(b""), &says(b""))); } assert_eq!(&*turned(b"aa11 bb22", &to, &|_| vec![], true).unwrap().0, b"bb22 cc33"); }
+    #[test] fn what_somebody_else_named_stays() { let mut given = HashSet::new(); let (mut a, mut b) = (Names::default(), Names::default()); a.came(b"id=77aa88bb", &mut given); a.read(1, 1, b"you said 77aa88bb", &given, 0, |_| {}); b.read(1, 1, b"you said 99cc00dd", &given, 0, |_| {}); let mut to = Turn::new(); a.turn(&b, 1, 1, &mut to, (&says(b""), &says(b""))); assert!(to.is_empty()); }
+    #[test] fn names_that_moved_on_by_one_are_not_mixed_up() { let given = HashSet::new(); let (mut a, mut b) = (Names::default(), Names::default()); for (n, (x, y)) in [("aa11", "bb22"), ("bb22", "cc33")].iter().enumerate() { a.read(n as u64, 1, format!("{{\"id\":\"{x}\"}}").as_bytes(), &given, 0, |_| {}); b.read(n as u64, 1, format!("{{\"id\":\"{y}\"}}").as_bytes(), &given, 0, |_| {}); } let mut to = Turn::new(); for n in 0..2 { a.turn(&b, n, 1, &mut to, (&says(b""), &says(b""))); } assert_eq!(&*turned(b"aa11 bb22", &to, &|_| vec![], true).unwrap().0, b"bb22 cc33"); }
     #[test] fn what_chance_made_keeps_its_name_outside() { let (y, x, z, v): (&[u8], &[u8], &[u8], &[u8]) = (b"7605c84f-2f1e-49bf-b0bb-670d5e0903a9", b"e1f3202c-e6a8-4bb3-9d27-74553e1fa42f", b"2ba7c95e7d33ba7c95e7d33aa7c95e1f", b"9fd1a5b0c44e9fd1a5b0c44e77d1a5b0"); let t: Turn = [(y.into(), x.into()), (z.into(), v.into())].into();
-        let of = |b: [u8; 8]| HashSet::from([bare(b)]); let mut k = Taken::default(); k.mixed(&t, |_| [of([0x76, 5, 0xc8, 0x4f, 0x2f, 0x1e, 0xa9, 0xbf]), of([0xe1, 0xf3, 0x20, 0x2c, 0xe6, 0xa8, 0x0b, 0xb3])]); let mut b = [x, b" ", v].concat(); k.outward(&mut b, &mut vec![]); assert_eq!(b, [y, b" ", v].concat()); assert_eq!(stuff(b"AAECAwQFBgcICQ"), Some(bare([0, 1, 2, 3, 4, 5, 6, 7]))); }
+        let of = |b: [u8; 8]| HashSet::from([bare(b)]); let mut k = Taken::default(); k.mixed(&t, |_| [of([0x76, 5, 0xc8, 0x4f, 0x2f, 0x1e, 0xa9, 0xbf]), of([0xe1, 0xf3, 0x20, 0x2c, 0xe6, 0xa8, 0x0b, 0xb3])], |_| HashSet::new()); let mut b = [x, b" ", v].concat(); k.outward(&mut b, &mut vec![]); assert_eq!(b, [y, b" ", v].concat()); assert_eq!(stuff(b"AAECAwQFBgcICQ"), Some(bare([0, 1, 2, 3, 4, 5, 6, 7]))); }
     #[test] fn a_key_with_other_signs_in_it_is_one_name() {
-        let given = HashSet::new(); let (mut a, mut b) = (Names::default(), Names::default()); a.read(1, 1, br#"{"token":"Pl7lho/jLdR+UPpXnE5f/gx5rI0==","at":"/p/pad-a1b2/Files1"}"#, &given, |_| {}); b.read(1, 1, br#"{"token":"Gvf/wLTErrTGm8Buzcried8D+rw06==","at":"/p/pad-c3d4/Files1"}"#, &given, |_| {}); let mut to = Turn::new(); a.turn(&b, 1, 1, &mut to, (&says(b""), &says(b"")));
+        let given = HashSet::new(); let (mut a, mut b) = (Names::default(), Names::default()); a.read(1, 1, br#"{"token":"Pl7lho/jLdR+UPpXnE5f/gx5rI0==","at":"/p/pad-a1b2/Files1"}"#, &given, 0, |_| {}); b.read(1, 1, br#"{"token":"Gvf/wLTErrTGm8Buzcried8D+rw06==","at":"/p/pad-c3d4/Files1"}"#, &given, 0, |_| {}); let mut to = Turn::new(); a.turn(&b, 1, 1, &mut to, (&says(b""), &says(b"")));
         assert_eq!(&*turned(b"Bearer Pl7lho/jLdR+UPpXnE5f/gx5rI0==\r\ntoken=Pl7lho%2FjLdR%2BUPpXnE5f%2Fgx5rI0%3D%3D; /p/pad-a1b2/x", &to, &|_| vec![], true).unwrap().0, &b"Bearer Gvf/wLTErrTGm8Buzcried8D+rw06==\r\ntoken=Gvf%2FwLTErrTGm8Buzcried8D%2Brw06%3D%3D; /p/pad-c3d4/x"[..]);
     }
     fn says(b: &[u8]) -> Origin { let mut o = Origin::default(); o.said(b, 1); o }

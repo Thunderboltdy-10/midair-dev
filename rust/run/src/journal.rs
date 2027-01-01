@@ -4,6 +4,7 @@ use crate::names::Piece;
 use crate::What;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
+use std::path::Path;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 struct Journal { to: std::fs::File, conns: HashMap<u64, u32>, /** The program's own calls, and how many answers came back in them. */ calls: HashMap<u64, u32>, answers: u32, lives: HashMap<u32, u32>, /** Which lives have what the program is typed, and which get its signals. */ typed: Vec<(u32, u64)>, /** Who hung up where, and on whom midair did. */ over: HashSet<(u32, u32)>, shut: HashSet<u32> }
@@ -62,3 +63,27 @@ pub fn prints(life: u32, err: bool, b: &[u8], seen: bool) { let Some(mut j) = j(
 pub fn stands(name: &str, what: &str) { let Some(mut j) = j() else { return }; let mut o = vec![15]; text(&mut o, name.as_bytes()); text(&mut o, what.as_bytes()); j.write(&o); }
 /// A life is told what it stood for back then.
 pub fn learns(life: u32, name: &str, what: &str) { let Some(mut j) = j() else { return }; let Some(&l) = j.lives.get(&life) else { return }; let mut o = vec![16]; num(&mut o, l); text(&mut o, name.as_bytes()); text(&mut o, what.as_bytes()); j.write(&o); }
+
+// What becomes of files: where midair puts something, where a life may write, and where it is sent when it asks for something.
+fn place(o: &mut Vec<u8>, p: &Path) { let b = crate::path_bytes(p); let l: Vec<&[u8]> = b.split(|c| *c == b'/' || cfg!(windows) && *c == b'\\').filter(|x| !x.is_empty()).collect(); num(o, l.len() as u32); for x in l { text(o, x); } }
+fn file(kind: u8, life: Option<u32>, places: &[&Path]) { let Some(mut j) = j() else { return }; let mut o = vec![kind]; if let Some(l) = life { let Some(&l) = j.lives.get(&l) else { return }; num(&mut o, l); } for p in places { place(&mut o, p); } j.write(&o); }
+/// Whether anybody reads this.
+pub fn on() -> bool { j().is_some() }
+/// midair keeps this place for itself and for lives that are out of sight.
+pub fn apart(d: &Path) { file(17, None, &[d]); }
+pub fn copies(a: &Path, b: &Path) { file(18, None, &[a, b]); }
+pub fn moves(a: &Path, b: &Path) { file(19, None, &[a, b]); }
+/// What nobody of the program did goes back to where it was, though a directory above it is another one now.
+pub fn back_to(a: &Path, b: &Path) { file(20, None, &[a, b]); }
+pub fn clears(a: &Path) { file(21, None, &[a]); }
+/// Something is about to be made here, and nothing was there.
+pub fn empty(p: &Path) { file(22, None, &[p]); }
+/// What is here now is as good as if it had always been there, but for the places in `but`.
+pub fn always(p: &Path, but: &[&Path]) { let Some(mut j) = j() else { return }; let mut o = vec![23]; place(&mut o, p); num(&mut o, but.len() as u32); for p in but { place(&mut o, p); } j.write(&o); }
+/// From now on a life asks about this place and what is beneath it.
+pub fn marks(life: u32, p: &Path) { file(24, Some(life), &[p]); }
+pub fn starts(life: u32) { file(25, Some(life), &[]); }
+/// A life is let write what it calls `p`, and that is at `q`.
+pub fn writes(life: u32, p: &Path, q: &Path) { file(26, Some(life), &[p, q]); }
+/// A life asks for `p`, and it is at `q`. `all`: it will not ask for what is beneath.
+pub fn sees(life: u32, p: &Path, q: &Path, all: bool) { let Some(mut j) = j() else { return }; let Some(&l) = j.lives.get(&life) else { return }; let mut o = vec![27]; num(&mut o, l); place(&mut o, p); place(&mut o, q); num(&mut o, all as u32); j.write(&o); }
