@@ -11,7 +11,7 @@ static int ended(pid_t p) { int s; return waitpid(p, &s, 0) == p && WIFEXITED(s)
 int main(int n, char **a) {
   if (n > 1 && !strcmp(a[1], "names")) { char t[3][32]; for (int i = 0; i < 3; i++) { strcpy(t[i], "/tmp/through-XXXXXX"); int f = mkstemp(t[i]); if (f < 0) return 4; close(f); } sleep(1); for (int i = 0; i < 3; i++) unlink(t[i]); return 0; }
   if (n < 2) { execl("/proc/self/exe", a[0], "again", NULL); return 5; }
-  pid_t p[3]; for (int i = 0; i < 3; i++) if (!(p[i] = fork())) { execl("./names", "./names", "names", NULL); _exit(6); }
+  pid_t p[3]; for (int i = 0; i < 3; i++) if (!(p[i] = fork())) { execl("./names", "./names", "names", NULL); perror("./names"); _exit(6); }
   for (int i = 0; i < 3; i++) { int e = ended(p[i]); if (e) { fprintf(stderr, "no name for a file: %d\n", e); return e; } }
   char d[] = "/tmp/through-XXXXXX", c[200]; if (!mkdtemp(d)) return 7; snprintf(c, sizeof c, "cp app %s/app", d); if (system(c)) return 8; snprintf(c, sizeof c, "%s/app", d);
   // As soon as it runs, nobody finds it there any more.
