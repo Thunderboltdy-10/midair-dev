@@ -368,7 +368,7 @@ unsafe fn lost(e: i32) -> i32 { WSASetLastError(e); -1 }
 fn hex(p: &Peer) -> String { p.addr.iter().map(|b| format!("{b:02x}")).collect() }
 fn home(family: u16, port: u16) -> Peer { let mut p = Peer { family, port, addr: [0; 16] }; if family == 4 { p.addr[0] = 127; p.addr[3] = 1; } else { p.addr[15] = 1; } p }
 /// Whoever is at the other end is not midair, but whoever is behind it.
-unsafe fn behind(a: *mut u8) { books().serve(); if let (Some(w), Some(p)) = (world(), read_addr(a)) { let q = w.peers[p.port as usize].get(); if q.family != 0 && (p.addr[..4] == [127, 0, 0, 1] || p.addr[15] == 1) { write_addr(a, &q); } } }
+unsafe fn behind(a: *mut u8) { books().serve(); if let (Some(w), Some(p)) = (world(), read_addr(a)) { let q = w.peers[p.port as usize].get(); if q.family != 0 && (p.family == 4 && p.addr[0] == 127 || p.addr[15] == 1) { write_addr(a, &q); } } }
 /// Where a call really goes. What a program sends to itself does not go through midair: living through it again, it will send it again. Everybody else is
 /// called by midair, which writes down what is said.
 unsafe fn way(s: usize, a: *const u8, n: i32, wait: bool) -> Result<Option<[u64; 16]>, i32> {

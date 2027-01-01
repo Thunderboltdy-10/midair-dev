@@ -49,8 +49,11 @@ pub fn world(dir: &Path, old: Option<&Path>) -> io::Result<Shared> { if let Some
 /// Which file a program's name stands for.
 pub fn find(name: &std::ffi::OsStr) -> Option<std::path::PathBuf> { if std::os::unix::ffi::OsStrExt::as_bytes(name).contains(&b'/') { return Some(name.into()); } std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(name)).find(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file() && std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0)) }
 /// Every life of it finds its memory at the same places, because some programs draw their luck from there.
+/// midair has a few files open for each connection, and is to manage as many of them as the program alone. What the program itself may open stays as it was.
+static FILES: std::sync::OnceLock<rlimit> = std::sync::OnceLock::new();
+pub fn many_files() { unsafe { let mut l: rlimit = std::mem::zeroed(); if getrlimit(RLIMIT_NOFILE, &mut l) != 0 { return; } let _ = FILES.set(l); let (was, most) = (l.rlim_cur, l.rlim_max); for n in [most, 1 << 20, 1 << 16, 10240] { if n > was && n <= most { l.rlim_cur = n; if setrlimit(RLIMIT_NOFILE, &l) == 0 { return; } } } } }
 /// Has a program start with `outside` between it and the system, in a group of its own.
-pub fn begin(c: &mut Command, outside: &Path, _: &Path) -> io::Result<Child> { #[cfg(target_os = "linux")] if let Some(p) = find(c.get_program()).filter(|p| crate::raw::alone(p)) { let mut d = Command::new(std::env::current_exe()?); d.arg("--raw").arg(p).arg(c.get_program()).args(c.get_args()); for (k, v) in c.get_envs() { if let Some(v) = v { d.env(k, v); } } d.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()); *c = d; } let mut l = outside.as_os_str().to_owned(); if let Some(x) = std::env::var_os(LET_IN).filter(|x| !x.is_empty()) { l.push(":"); l.push(x); } #[cfg(target_os = "macos")] let file = through(c); c.env(LET_IN, l).process_group(0); #[cfg(target_os = "macos")] steady(c, file); #[cfg(target_os = "linux")] unsafe { c.pre_exec(|| { let p = personality(0xffff_ffff); if p >= 0 { personality(p as c_ulong | ADDR_NO_RANDOMIZE as c_ulong); } Ok(()) }); } c.spawn() }
+pub fn begin(c: &mut Command, outside: &Path, _: &Path) -> io::Result<Child> { #[cfg(target_os = "linux")] if let Some(p) = find(c.get_program()).filter(|p| crate::raw::alone(p)) { let mut d = Command::new(std::env::current_exe()?); d.arg("--raw").arg(p).arg(c.get_program()).args(c.get_args()); for (k, v) in c.get_envs() { if let Some(v) = v { d.env(k, v); } } d.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()); *c = d; } let mut l = outside.as_os_str().to_owned(); if let Some(x) = std::env::var_os(LET_IN).filter(|x| !x.is_empty()) { l.push(":"); l.push(x); } #[cfg(target_os = "macos")] let file = through(c); c.env(LET_IN, l).process_group(0); let few = FILES.get().copied(); unsafe { c.pre_exec(move || { if let Some(l) = &few { setrlimit(RLIMIT_NOFILE, l); } Ok(()) }); } #[cfg(target_os = "macos")] steady(c, file); #[cfg(target_os = "linux")] unsafe { c.pre_exec(|| { let p = personality(0xffff_ffff); if p >= 0 { personality(p as c_ulong | ADDR_NO_RANDOMIZE as c_ulong); } Ok(()) }); } c.spawn() }
 pub fn code(s: ExitStatus) -> i32 { s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0)) }
 
 include!("address.rs");
@@ -66,6 +69,20 @@ pub fn hold(a: &SocketAddr, only: bool) -> io::Result<TcpListener> { let s = ope
 pub fn pause(d: std::time::Duration) { std::thread::sleep(d); }
 pub fn naps() { #[cfg(target_os = "linux")] unsafe { prctl(PR_SET_TIMERSLACK, 1 as c_ulong, 0, 0, 0); } }
 pub fn free(a: &SocketAddr) -> bool { /* Connections that are over may still be on record there for a while. */ let Ok(s) = open(a) else { return false }; set(s, SOL_SOCKET, SO_REUSEADDR, 1); let (b, n) = raw(a); let r = unsafe { bind(s, &b as *const _ as _, n) } == 0; unsafe { close(s); } r }
+/// Tells on which of many connections there is something to read.
+pub struct Lines(std::os::fd::OwnedFd);
+#[cfg(target_os = "linux")] impl Lines {
+    pub fn new() -> Option<Lines> { let f = unsafe { epoll_create1(EPOLL_CLOEXEC) }; (f >= 0).then(|| Lines(unsafe { std::os::fd::OwnedFd::from_raw_fd(f) })) }
+    pub fn add(&self, s: &TcpStream, id: u64) { let mut e = epoll_event { events: (EPOLLIN | EPOLLRDHUP) as u32, u64: id }; unsafe { epoll_ctl(self.0.as_raw_fd(), EPOLL_CTL_ADD, s.as_raw_fd(), &mut e); } }
+    pub fn gone(&self, s: &TcpStream) { unsafe { epoll_ctl(self.0.as_raw_fd(), EPOLL_CTL_DEL, s.as_raw_fd(), std::ptr::null_mut()); } }
+    pub fn ready(&self) -> Vec<u64> { let mut o = vec![]; let mut n = 64; loop { let mut l = vec![epoll_event { events: 0, u64: 0 }; n]; let k = unsafe { epoll_wait(self.0.as_raw_fd(), l.as_mut_ptr(), n as c_int, 0) }.max(0) as usize; if k == n { n *= 8; continue; } o.extend(l[..k].iter().map(|e| e.u64)); return o; } }
+}
+#[cfg(target_os = "macos")] impl Lines {
+    pub fn new() -> Option<Lines> { let f = unsafe { kqueue() }; (f >= 0).then(|| unsafe { fcntl(f, F_SETFD, FD_CLOEXEC); Lines(std::os::fd::OwnedFd::from_raw_fd(f)) }) }
+    fn tell(&self, s: &TcpStream, flags: u16, id: u64) { let e = kevent { ident: s.as_raw_fd() as _, filter: EVFILT_READ, flags, fflags: 0, data: 0, udata: id as _ }; unsafe { kevent(self.0.as_raw_fd(), &e, 1, std::ptr::null_mut(), 0, std::ptr::null()); } }
+    pub fn add(&self, s: &TcpStream, id: u64) { self.tell(s, EV_ADD, id); } pub fn gone(&self, s: &TcpStream) { self.tell(s, EV_DELETE, 0); }
+    pub fn ready(&self) -> Vec<u64> { let none = timespec { tv_sec: 0, tv_nsec: 0 }; let mut n = 64; loop { let mut l: Vec<kevent> = vec![unsafe { std::mem::zeroed() }; n]; let k = unsafe { kevent(self.0.as_raw_fd(), std::ptr::null(), 0, l.as_mut_ptr(), n as c_int, &none) }.max(0) as usize; if k == n { n *= 8; continue; } return l[..k].iter().map(|e| e.udata as u64).collect(); } }
+}
 /// The end of no connection at all.
 pub fn nobody() -> TcpStream { let s = unsafe { socket(AF_UNIX, SOCK_STREAM, 0) }; unsafe { fcntl(s, F_SETFD, FD_CLOEXEC); TcpStream::from_raw_fd(s) } }
 /// Keeps a port from being given to anybody by chance, as long as this is there.

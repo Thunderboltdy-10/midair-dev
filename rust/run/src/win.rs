@@ -122,9 +122,18 @@ pub fn into(a: &[String]) -> i32 { let (Some(Ok(p)), Some(Ok(secret))) = (a.firs
 /// Waits a moment. The system here wakes nobody sooner than after half a millisecond, so anything shorter is not left to it.
 pub fn pause(d: std::time::Duration) { if d.as_micros() >= 600 { return std::thread::sleep(d); } let t = std::time::Instant::now(); while t.elapsed() < d { std::thread::yield_now(); } }
 pub fn naps() { let mut o = 0; unsafe { NtSetTimerResolution(5000, 1, &mut o); } }
-/// Connects to a program. `from` is told the port this comes from before the program can see it.
+/// Nobody tells this here yet, so each connection is listened to by itself.
+pub struct Lines; impl Lines { pub fn new() -> Option<Lines> { None } pub fn add(&self, _: &TcpStream, _: u64) {} pub fn gone(&self, _: &TcpStream) {} pub fn ready(&self) -> Vec<u64> { vec![] } }
+pub fn many_files() {}
 pub fn nobody() -> TcpStream { unsafe { TcpStream::from_raw_socket(WSASocketW(2, 1, 6, std::ptr::null_mut(), 0, 0x81) as _) } }
-pub fn dial(to: &SocketAddr, from: impl Fn(u16)) -> io::Result<std::sync::Arc<TcpStream>> { let l = open(to)?; let s = l.as_raw_socket() as usize; let near = if to.is_ipv4() { SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 0) } else { SocketAddr::new(Ipv6Addr::LOCALHOST.into(), 0) }; let (b, n) = raw(&near); if unsafe { bind(s, b.as_ptr(), n) } != 0 { return Err(io::Error::last_os_error()); } from(l.local_addr()?.port()); let (b, n) = raw(to); if unsafe { connect(s, b.as_ptr(), n) } != 0 { return Err(io::Error::last_os_error()); } std::mem::forget(l); let t = unsafe { TcpStream::from_raw_socket(s as _) }; at_once(&t); Ok(std::sync::Arc::new(t)) }
+/// Connects to a program. `from` is told the port this comes from before the program can see it.
+pub fn dial(to: &SocketAddr, from: impl Fn(u16)) -> io::Result<std::sync::Arc<TcpStream>> {
+    use std::sync::{atomic::{AtomicU32, Ordering::SeqCst}, Arc, Mutex, Weak}; static HELD: Mutex<std::collections::BTreeMap<u16, Weak<TcpStream>>> = Mutex::new(std::collections::BTreeMap::new()); static NEXT: AtomicU32 = AtomicU32::new(0);
+    let one = |ip: std::net::IpAddr, port: u16| -> io::Result<Arc<TcpStream>> { let l = open(to)?; let s = l.as_raw_socket() as usize; let (b, n) = raw(&SocketAddr::new(ip, port)); if unsafe { bind(s, b.as_ptr(), n) } != 0 { return Err(io::Error::last_os_error()); } let port = l.local_addr()?.port(); from(port); let (b, n) = raw(to); if unsafe { connect(s, b.as_ptr(), n) } != 0 { return Err(io::Error::last_os_error()); } let t = Arc::new(unsafe { TcpStream::from_raw_socket(std::os::windows::io::IntoRawSocket::into_raw_socket(l)) }); at_once(&t); HELD.lock().unwrap().insert(port, Arc::downgrade(&t)); Ok(t) };
+    let taken = |e: &io::Error| matches!(e.raw_os_error(), Some(10013 | 10048 | 10049 | 10055)); match one(if to.is_ipv4() { Ipv4Addr::LOCALHOST.into() } else { Ipv6Addr::LOCALHOST.into() }, 0) { Err(e) if taken(&e) => {} r => return r }
+    // For minutes the system gives nobody a port on which a connection was. But this computer has many more addresses of its own, and each of them has all ports.
+    for _ in 0..20_000 { let n = NEXT.fetch_add(1, SeqCst); let p = 10240 + (n.wrapping_mul(7919) % 55296) as u16; if HELD.lock().unwrap().get(&p).is_some_and(|t| t.strong_count() > 0) { continue; } match one(if to.is_ipv4() { Ipv4Addr::new(127, 0, 1, (n / 16384 % 254 + 1) as u8).into() } else { Ipv6Addr::LOCALHOST.into() }, p) { Err(e) if taken(&e) => {} r => return r } } Err(io::Error::from_raw_os_error(10055))
+}
 fn ready(s: usize, t: Option<[i32; 2]>) -> bool { let mut r = [0u64; 65]; r[0] = 1; r[1] = s as u64; unsafe { select(0, r.as_mut_ptr() as _, std::ptr::null_mut(), std::ptr::null_mut(), t.as_ref().map_or(std::ptr::null(), |t| t)) != 0 } }
 pub fn wait_for(s: &TcpStream) { ready(s.as_raw_socket() as usize, None); }
 /// Reads what is there now. Nothing if there is nothing yet; none at all if the other side is done.
