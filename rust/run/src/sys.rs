@@ -72,10 +72,20 @@ pub fn dial(to: &SocketAddr, from: impl FnOnce(u16)) -> io::Result<TcpStream> { 
 /// Why something could not be done, as this system says it.
 pub const REFUSED: i32 = ECONNREFUSED; pub const DENIED: i32 = EACCES; pub const IN_USE: i32 = EADDRINUSE;
 /// Where the program's processes reach midair.
-pub type Voice = std::os::unix::net::UnixStream; pub struct Ear(std::os::unix::net::UnixListener);
-impl Ear { pub fn new(dir: &Path) -> io::Result<Ear> { std::os::unix::net::UnixListener::bind(dir.join("hub")).map(Ear) } pub fn each(self, f: fn(Voice)) { more(std::sync::Arc::new((self.0, std::sync::atomic::AtomicUsize::new(1))), f); } }
+pub type Voice = std::os::unix::net::UnixStream; pub struct Ear(std::os::unix::net::UnixListener, Option<std::os::unix::net::UnixListener>);
+impl Ear { pub fn new(dir: &Path) -> io::Result<Ear> { let at = dir.join("hub"); /* And once more without a path, for programs that lock themselves into a directory or give up their rights: they do not get to the path any more. */ #[cfg(target_os = "linux")] let far = { let n = at.as_os_str().as_encoded_bytes(); <std::os::unix::net::SocketAddr as std::os::linux::net::SocketAddrExt>::from_abstract_name(&n[..n.len().min(100)]).and_then(|a| std::os::unix::net::UnixListener::bind_addr(&a)).ok() }; #[cfg(not(target_os = "linux"))] let far = None; std::os::unix::net::UnixListener::bind(&at).map(|l| Ear(l, far)) } pub fn each(self, f: fn(Voice)) { if let Some(l) = self.1 { more(std::sync::Arc::new((l, std::sync::atomic::AtomicUsize::new(1))), f); } more(std::sync::Arc::new((self.0, std::sync::atomic::AtomicUsize::new(1))), f); } }
 /// Some always listen: there are more of them when many ask at the same time, or when an answer takes long.
-fn more(e: std::sync::Arc<(std::os::unix::net::UnixListener, std::sync::atomic::AtomicUsize)>, f: fn(Voice)) { std::thread::spawn(move || { loop { let Ok((s, _)) = e.0.accept() else { std::thread::sleep(std::time::Duration::from_millis(1)); continue }; if e.1.fetch_sub(1, SeqCst) == 1 { e.1.fetch_add(1, SeqCst); more(e.clone(), f); } f(s); if e.1.fetch_add(1, SeqCst) >= 16 { e.1.fetch_sub(1, SeqCst); return; } } }); }
+fn more(e: std::sync::Arc<(std::os::unix::net::UnixListener, std::sync::atomic::AtomicUsize)>, f: fn(Voice)) { std::thread::spawn(move || { loop { let Ok((s, _)) = e.0.accept() else { std::thread::sleep(std::time::Duration::from_millis(1)); continue }; if e.1.fetch_sub(1, SeqCst) == 1 { e.1.fetch_add(1, SeqCst); more(e.clone(), f); } if known(&s) { f(s); } if e.1.fetch_add(1, SeqCst) >= 16 { e.1.fetch_sub(1, SeqCst); return; } } }); }
+/// Who asks: which process, and on whose behalf.
+#[cfg(target_os = "linux")] fn asker(s: &Voice) -> Option<(u32, u32)> { let mut c = ucred { pid: 0, uid: 0, gid: 0 }; let mut n = std::mem::size_of::<ucred>() as socklen_t; (unsafe { getsockopt(s.as_raw_fd(), SOL_SOCKET, SO_PEERCRED, &mut c as *mut _ as _, &mut n) } == 0).then_some((c.pid as u32, c.uid)) }
+/// On whose behalf, if that is somebody else than whoever runs midair.
+#[cfg(target_os = "linux")] pub fn stranger(s: &Voice) -> Option<u32> { asker(s).map(|a| a.1).filter(|u| *u != unsafe { geteuid() }) } #[cfg(not(target_os = "linux"))] pub fn stranger(_: &Voice) -> Option<u32> { None }
+/// Only whoever runs midair and what it has started itself may ask it anything: an address without a path can be reached by everybody on this computer.
+#[cfg(target_os = "linux")] fn known(s: &Voice) -> bool { if stranger(s).is_none() { return asker(s).is_some(); } let (me, mut p) = (std::process::id(), asker(s).map_or(0, |a| a.0)); for _ in 0..200 { if p == me { return true; } if p < 2 { return false; } let Some(q) = parent(p) else { return false }; p = q; } false } #[cfg(not(target_os = "linux"))] fn known(_: &Voice) -> bool { true }
+/// Makes something belong to whoever has to work with it, as far as midair may.
+pub fn give_to(p: &Path, who: u32) { if unsafe { geteuid() } == 0 { let _ = std::os::unix::fs::lchown(p, Some(who), None); } }
+/// What takes the place of something belongs to the same people.
+pub fn same_owner(a: &std::fs::Metadata, b: &Path) { use std::os::unix::fs::MetadataExt; if unsafe { geteuid() } == 0 && (a.uid(), a.gid()) != (0, 0) { let _ = std::os::unix::fs::lchown(b, Some(a.uid()), Some(a.gid())); } }
 /// The one way in which a path is written.
 pub fn path(p: std::path::PathBuf) -> std::path::PathBuf { p }
 /// A path as the program's processes name it.
