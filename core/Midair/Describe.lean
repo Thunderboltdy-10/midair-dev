@@ -130,7 +130,7 @@ def describe (given : Program) (show_ : Bool) : Option Answer := do
       let open_ := (s.open_[f]?).getD true
       let holds := ((s.sites[f]?).getD []).flatMap fun o => ((s.fields[o]?).getD []).filterMap fun (k, at_) => if k ≥ p.texts.size + 2 then some at_ else none
       parts := parts.push { name := role fn.role (p.text fn.name ++ str "()"), role := fn.role, kind := if fn.start then .start else .code, digest := Hash.short (whole l names f),
-                            marks := (if open_ && !fn.start then 1 else 0) + (if fn.endless then 8 else 0) + (if (reached[f]?).getD true && effs.any (·.lost) then 6 else 0),
+                            marks := (if open_ && !fn.start then 1 else 0) + (if fn.endless then 8 else 0) + (if !fn.typed && (reached[f]?).getD true && effs.any (·.lost) then 6 else 0),
                             uses := sorted (effs.flatMap (·.gos) ++ made ++ (sorted touched).flatMap fun t => (whereCell[t]?).getD []),
                             holds := sorted (holds.flatMap fun t => (whereCell[t]?).getD []) }
     for c in cs do parts := parts.push { name := c.name, role := c.role, kind := .cell, digest := Hash.short c.form, marks := 0 }
@@ -190,7 +190,7 @@ def describe (given : Program) (show_ : Bool) : Option Answer := do
       for f in [0:n] do
         for i in [0:(p.fn f).code.size] do
           let e := l.eff f i
-          if !(p.fn f).quiet && (e.lost || e.strange) then
+          if !(p.fn f).quiet && (e.lost && !(p.fn f).typed || e.strange) then
             let all : State := { need := Array.replicate l.places true, on := #[], busy := #[], more := false }
             shown := ((names.fns[f]?).getD [], str (if e.lost then "cannot be followed" else "nothing is known of"), digits i ++ [32] ++ (l.write names all f i []).1 ++ [10]) :: shown
     return { parts, texts, shown := shown.reverse }

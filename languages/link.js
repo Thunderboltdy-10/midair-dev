@@ -25,6 +25,8 @@ export const kinds = {
   join: (n, t) => [['work', n, t, ...range(n).slice(1)], ...range(n).slice(1).flatMap((i) => [['take', n + 1, i, n], ['fill', 0, n, n + 1]]), ['ret', n]],
   /** Calls what it is given last with everything that is in it, and puts what comes back into something new. */
   each: (n, t) => [['make', n, t], ['read', n + 1, t], ['put', n, '^', n + 1], ['work', n + 2, t], ['branch', n + 2, 9], ['take', n + 3, 0, n + 2], ['apply', n + 4, n - 1, n + 3], ['fill', n, n + 2, n + 4], ['fill', n, n + 2, n + 3], ['ret', n]],
+  /** Puts what is in it in an order, which the function that it is given last says. */
+  order: (n, t) => [['work', n, t], ['take', n + 1, 0, n], ['apply', n + 2, n - 1, n + 1, n + 1], ['fill', 0, n + 2, n + 1], ['ret', n]],
   /** Gives back what is there, or puts in what the function that it is given makes. */
 make: (n, t) => [['work', n, t, 1], ['take', n + 1, 0, n], ['branch', n + 1, 6], ['apply', n + 2, n - 1, 1, n + 1], ['fill', 0, n, n + 2], ['ret', n + 2], ['ret', n + 1]],
   /** Gives back something that is in it, or else what it is given last. */
@@ -51,12 +53,13 @@ export function link(p, { app, build }) {
   const texts = [], at = new Map(), text = (t) => { t = String(t); let i = at.get(t); if (i === undefined) { i = texts.length; texts.push(t); at.set(t, i); } return i; }; text('');
   const roles = p.roles ?? ['server'], fns = [...p.fns], vars = [...p.vars ?? []], fnAt = new Map(fns.map((f, i) => [f.name, i])), varAt = new Map(vars.map((v, i) => [v.name, i]));
   const lib = (kind, name, n) => { const id = `${name}/${kind}/${n}`; if (!fnAt.has(id)) { if (!kinds[kind]) throw new Error('midair: no kind ' + kind); fnAt.set(id, fns.length); fns.push({ name: id, quiet: true, params: n, code: kinds[kind](n, kind === 'new' || kind === 'copy' || kind === 'each' ? name.split('.')[0] : name) }); } return id; };
+  const said = new Set(fns.flatMap((x) => x.code.filter((s) => s[0] === 'send').map((s) => s[3])));
   // Classes of the library: what can be called on something that it made. Each is an object that is there from the beginning.
-  for (const [name, methods] of Object.entries(p.classes ?? {})) { vars.push({ name }); varAt.set(name, vars.length - 1); const code = [['make', 0, 'class']]; for (const [m, what] of Object.entries(methods)) { const [kind, n = 1] = what.split('/'); code.push(['func', 1, lib(kind, `${name}.${m}`, +n)], ['put', 0, m, 1]); } code.push(['write', name, 0], ['ret', 0]); fnAt.set(name + '/start', fns.length); fns.push({ name: name + '/start', params: 0, start: true, code }); }
+  for (const [name, methods] of Object.entries(p.classes ?? {})) { vars.push({ name }); varAt.set(name, vars.length - 1); const code = [['make', 0, 'class']]; for (const [m, what] of Object.entries(methods)) { if (!said.has(m)) continue; const [kind, n = 1] = what.split('/'); code.push(['func', 1, lib(kind, `${name}.${m}`, +n)], ['put', 0, m, 1]); } code.push(['write', name, 0], ['ret', 0]); fnAt.set(name + '/start', fns.length); fns.push({ name: name + '/start', params: 0, start: true, code }); }
   for (let i = 0; i < fns.length; i++) fns[i] = { ...fns[i], code: fns[i].code.map((s) => s[0] === 'lib' ? ['call', s[1], lib(s[2], s[3], s.length - 4), ...s.slice(4)] : s) };
   const missing = (what, n) => { throw new Error(`midair: no ${what} ${n}`); }, v = (n) => varAt.get(n) ?? missing('variable', n), f = (n) => fnAt.get(n) ?? missing('function', n);
   const step = (s) => { const form = OPS[s[0]]; if (form === undefined) missing('step', s[0]); const out = [NUM[s[0]]]; let k = 1; for (const c of form) { if (c === '*') while (k < s.length) out.push(s[k++]); else if (c === '+') while (k < s.length) { const a = s[k++]; out.push(Array.isArray(a) ? [text(a[0]), a[1]] : a); } else { const x = s[k++]; out.push(c === 't' ? text(x) : c === 'f' ? f(x) : c === 'v' ? v(x) : x); } } return out; };
-  const list = fns.map((x) => [text(x.name), roles.indexOf(x.role ?? roles[0]), x.params, (x.root ? 1 : 0) + (x.start ? 2 : 0) + (x.this ? 4 : 0) + (x.endless ? 8 : 0) + (x.quiet ? 16 : 0), (x.names ?? []).map(text), x.code.map(step), x.tries ?? []]);
+  const list = fns.map((x) => [text(x.name), roles.indexOf(x.role ?? roles[0]), x.params, (x.root ? 1 : 0) + (x.start ? 2 : 0) + (x.this ? 4 : 0) + (x.endless ? 8 : 0) + (x.quiet ? 16 : 0) + (x.typed ? 32 : 0), (x.names ?? []).map(text), x.code.map(step), x.tries ?? []]);
   const asks = Object.entries(p.asks ?? {}).map(([n, a]) => [text(n), (a.looks ? 1 : 0) + (a.calm ? 2 : 0) + (a.plain ? 4 : 0), (a.reads ?? []).map(text), (a.writes ?? []).map(text)]);
   const vs = vars.map((x) => [text(x.name), roles.indexOf(x.role ?? roles[0]), text(x.form ?? '')]);
   return [1, app, build, roles, texts, list, vs, asks];

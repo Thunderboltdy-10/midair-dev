@@ -72,6 +72,23 @@ def Fn.split (f : Fn) : Fn := Id.run do
   for i in [0:size] do
     let l := (uses[i]?).getD []
     code := code.push (((f.code[i]?).getD .wait).renamed (fun _ => name i) (fun r => match l.find? (·.1 == r) with | some (_, d) => name d | none => next))
+  -- A copy of something that is only filled in one place is the same as the thing itself, if it is only filled in one place too. Whoever looks at the
+  -- copy has come by the place where it was made, and the thing cannot have been filled again in between without the copy being made again.
+  let mut fills := Array.replicate (next + 1) 0
+  for r in [0:width] do
+    let n := name (size + r)
+    if r < f.params || (uses.any fun l => l.any fun (x, d) => x == r && top up all d == top up all (size + r)) then fills := fills.modify n (· + 1)
+  for k in [0:f.tries.length] do fills := fills.modify (name (size + width + k)) (· + 1)
+  for i in code do match i.gives with | some d => fills := fills.modify d (· + 1) | none => pure ()
+  let once := fun r => (fills[r]?).getD 2 == 1
+  let mut stands := Array.range (next + 1)
+  for i in code do match i with
+    | .move d a => if once d && once a && d != a && d ≥ f.params then stands := stands.set! d a
+    | _ => pure ()
+  let is := fun r => top stands (next + 1) r
+  code := code.mapIdx fun i x => match x with
+    | .move d _ => if is d != d then .jump (i + 1) else x.renamed id is
+    | _ => x.renamed id is
   return { f with code, tries := f.tries.zipIdx.map fun ((a, b, h, _), k) => (a, b, h, name (size + width + k)) }
 
 def Program.split (p : Program) : Program := { p with fns := p.fns.map Fn.split }

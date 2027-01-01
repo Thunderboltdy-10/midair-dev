@@ -1,0 +1,132 @@
+// A program for the Java virtual machine, in the form that every language is brought into (core/Midair/Program.lean). It starts from what every compiler
+// for that machine puts out, so it does not matter which language that was. A class of a library that comes with the program is part of the program.
+// What belongs to the machine itself is in library.json.
+import fs from 'node:fs'; import { readClass, classpath } from './classfile.js';
+const LIB = JSON.parse(fs.readFileSync(new URL('library.json', import.meta.url), 'utf8'));
+const rule = (table) => { const exact = new Map(), long = []; for (const [k, v] of Array.isArray(table) ? table.map((k) => [k, true]) : Object.entries(table)) if (k.endsWith('*')) long.push([k.slice(0, -1), v]); else exact.set(k, v); long.sort((a, b) => b[0].length - a[0].length); return (n) => exact.get(n) ?? long.find(([k]) => n.startsWith(k))?.[1]; };
+const isValue = rule(LIB.values), about = rule(LIB.asks), makes = rule(LIB.makes), STATIC = 8, ABSTRACT = 0x400, BRIDGE = 0x40;
+/** The parameters of a descriptor, and what comes back. */
+const types = (d) => { const out = []; let i = 1; const one = () => { const s = i; while (d[i] === '[') i++; if (d[i] === 'L') i = d.indexOf(';', i); i++; return d.slice(s, i); }; while (d[i] !== ')') out.push(one()); i++; return [out, one()]; };
+const wide = (t) => t === 'J' || t === 'D', nameOf = (t) => t[0] === 'L' ? t.slice(1, -1) : t, plainType = (t) => t.length === 1 || t[0] === 'L' && isValue(nameOf(t)) === true;
+const fails = (c) => /(Exception|Error|Throwable)$/.test(c);
+
+/** @param {{app: string[], with?: string[], main?: string}} o directories and archives with the program, and those that it was built with */
+export function program({ app, with: others = [], main }) {
+  const files = classpath([...app, ...others]), classes = new Map(), fns = [], vars = new Map(), asks = {}, made = new Set(), todo = [], own = new Set(app.flatMap((_, i) => files.names(i)).filter((n) => !/(^|\/)(module|package)-info$/.test(n)));
+  const cls = (n) => { if (!n || n[0] === '[') return null; let c = classes.get(n); if (c === undefined) { const b = files.get(n); c = b ? readClass(b) : null; classes.set(n, c); if (c) { c.mine = own.has(n); c.by = new Map(c.methods.map((m) => [m.name + m.desc, m])); todo.push(c); } } return c; };
+  const ups = (c) => [c.up, ...c.faces].filter(Boolean);
+  const lookup = (n, f) => { const c = cls(n); if (!c) return null; const r = f(c); if (r) return [c, r]; for (const u of ups(c)) { const r = lookup(u, f); if (r) return r; } return null; };
+  const method = (n, m, d) => lookup(n, (c) => c.by.get(m + d)), field = (n, f, d) => lookup(n, (c) => c.fields.find((x) => x.name === f && x.desc === d));
+  /** What it is, beyond this program. */
+  const strange = (c) => [...new Set(ups(c).flatMap((u) => { const x = cls(u); return x ? strange(x) : u === 'java/lang/Object' || u === 'java/lang/Record' || u === 'java/lang/Enum' ? [] : [u]; }))];
+  const family = (n) => LIB.families[n], dotted = (n) => n.replaceAll('/', '.'), fname = (c, m, d) => `${dotted(c.name)}.${m}${d}`, count = (d) => types(d)[0].length;
+  /** Something of the machine that is asked, with what is known about it. Two things with one name are known as little as the one that is known least. */
+  const know = (key, rule) => { const was = asks[key], a = rule && { looks: !rule.keeps, calm: !rule.fails, plain: !!rule.plain, reads: rule.reads ?? [], writes: rule.writes ?? [] }; if (was === undefined) asks[key] = a ?? null; else if (was && a) asks[key] = { looks: was.looks && a.looks, calm: was.calm && a.calm, plain: was.plain && a.plain, reads: [...new Set([...was.reads, ...a.reads])], writes: [...new Set([...was.writes, ...a.writes])] }; else asks[key] = null; return key; };
+  for (const k of ['toString/0', 'hashCode/0', 'equals/1', 'compareTo/1', 'getClass/0', 'length/0']) know(k, { plain: 1 });
+  const held = new Set(['toString()Ljava/lang/String;', 'hashCode()I', 'equals(Ljava/lang/Object;)Z']); let same = false;
+
+  /** One method, as registers and steps. What is on the stack has a register for each place there. */
+  const translate = (c, m, name, extra = {}) => {
+    const body = m.code(), out = [], [ps] = types(m.desc), isStatic = m.access & STATIC, count = ps.length + (isStatic ? 0 : 1), L = count, S = L + body.locals, tmp = { n: S + body.stack + 2 }, at = new Map(), state = new Map(), fix = [];
+    const fresh = () => tmp.n++, put = (...s) => { out.push(s); return out.length - 1; }, give = (op, ...a) => { const r = fresh(); put(op, r, ...a); return r; };
+    let slot = 0; for (let i = 0; i < count; i++) { put('move', L + slot, i); slot += i >= count - ps.length && wide(ps[i - count + ps.length]) ? 2 : 1; }
+    for (const f of extra.before ?? []) put(...f.map((x) => typeof x === 'function' ? x(fresh) : x));
+    /** What somebody reads who turns this into a text. */
+    const say = (r, t) => { if (!plainType(t)) put('send', fresh(), r, 'toString/0'); return r; };
+    const starts = new Set([0, ...body.ins.flatMap((i) => i.cases ? [i.other, ...i.cases.map((x) => x[1])] : i.op >= 153 && i.op <= 168 || i.op >= 198 && i.op <= 201 ? i.a : []), ...body.tries.map((t) => t.at)]);
+    const reach = (pc, st) => { if (!state.has(pc)) state.set(pc, st.slice()); }; let st = []; state.set(0, st); for (const t of body.tries) if (!state.has(t.at)) state.set(t.at, [{ w: 1 }]);
+    for (let k = 0; k < body.ins.length; k++) { const i = body.ins[k], a = i.a, op = i.op;
+      if (starts.has(i.pc) || st === null) { if (state.has(i.pc)) st = state.get(i.pc).slice(); else if (st === null) { at.set(i.pc, out.length); continue; } }
+      at.set(i.pc, out.length);
+      const top = (n = 0) => S + st.length - 1 - n, pop = () => { st.pop(); return S + st.length; }, push = (w = 1, u) => { st.push({ w, u }); return S + st.length - 1; }, res = (t) => t === 'V' ? fresh() : push(wide(t) ? 2 : 1), jump = (pc) => { reach(pc, st); fix.push([put('jump', 0), pc]); }, branch = (r, pc) => { reach(pc, st); fix.push([put('branch', r, 0), pc]); };
+      const constant = (x) => { if (x && typeof x === 'object') { if ('int' in x) return `${x.int}`; if ('long' in x) return `${x.long}L`; if ('float' in x) return `${x.float}f`; if ('double' in x) return `${x.double}d`; if ('string' in x) return JSON.stringify(x.string); if ('class' in x) return `class ${x.class}`; return JSON.stringify(x); } return String(x); };
+      const work = (n, text, w = 1) => { const args = []; for (let j = 0; j < n; j++) args.unshift(pop()); const r = fresh(); put('work', r, text, ...args); put('move', push(w), r); }, load = (r, w) => put('move', push(w), r), swap = (order) => { const t = order.map((n) => [give('move', top(n)), st[st.length - 1 - n]]); return t; };
+      if (op === 0) continue; else if (op === 1) put('const', push(), 'null'); else if (op <= 8) put('const', push(), `${op - 3}`); else if (op <= 10) put('const', push(2), `${op - 9}L`); else if (op <= 13) put('const', push(), `${op - 11}f`); else if (op <= 15) put('const', push(2), `${op - 14}d`); else if (op === 16 || op === 17) put('const', push(), `${a[0]}`); else if (op <= 20) { const x = a[0]; if (x?.handle !== undefined || x?.dynamic) put('const', push(), JSON.stringify(x)); else put('const', push(op === 20 ? 2 : 1), constant(x)); }
+      else if (op <= 25) { load(L + a[0], op === 22 || op === 24 ? 2 : 1); st.at(-1).u = st.vars?.[a[0]]; } else if (op <= 45) { const t = (op - 26) >> 2; load(L + (op - 26) % 4, t === 1 || t === 3 ? 2 : 1); }
+      else if (op <= 53) { const j = pop(), o = pop(), r = fresh(); put('take', r, o, j); put('move', push(op === 47 || op === 49 ? 2 : 1), r); }
+      else if (op <= 58) { put('move', L + a[0], pop()); } else if (op <= 78) put('move', L + (op - 59) % 4, pop());
+      else if (op <= 86) { const v = pop(), j = pop(), o = pop(); put('fill', o, j, v); }
+      else if (op === 87) pop(); else if (op === 88) { if (st.at(-1).w === 2) pop(); else { pop(); pop(); } }
+      else if (op >= 89 && op <= 95) { const w = (n) => st[st.length - 1 - n]?.w; let take, give_; // what is taken off, from below, and what is put back
+        if (op === 89) [take, give_] = [1, [0, 0]]; else if (op === 90) [take, give_] = [2, [1, 0, 1]]; else if (op === 91) [take, give_] = w(1) === 2 ? [2, [1, 0, 1]] : [3, [2, 0, 1, 2]]; else if (op === 92) [take, give_] = w(0) === 2 ? [1, [0, 0]] : [2, [0, 1, 0, 1]]; else if (op === 93) [take, give_] = w(0) === 2 ? [2, [1, 0, 1]] : [3, [1, 2, 0, 1, 2]];
+        else if (op === 94) [take, give_] = w(0) === 2 ? w(1) === 2 ? [2, [1, 0, 1]] : [3, [2, 0, 1, 2]] : w(2) === 2 ? [3, [1, 2, 0, 1, 2]] : [4, [2, 3, 0, 1, 2, 3]]; else [take, give_] = [2, [1, 0]];
+        if (op === 89) { const was = st.at(-1); put('move', push(was.w, was.u), top(1)); } else { const t = swap(Array.from({ length: take }, (_, j) => take - 1 - j)); for (let j = 0; j < take; j++) pop(); for (const j of give_) put('move', push(t[j][1].w, t[j][1].u), t[j][0]); } }
+      else if (op <= 115) { const t = 'ilfd'[(op - 96) % 4], n = ['+', '-', '*', '/', '%'][(op - 96) >> 2]; work(2, n + (t === 'i' ? '' : t), t === 'l' || t === 'd' ? 2 : 1); } else if (op <= 119) work(1, 'neg' + 'ilfd'[op - 116], op % 2 ? 2 : 1); else if (op <= 131) { const l = (op - 120) % 2; work(2, ['<<', '>>', '>>>', '&', '|', '^'][(op - 120) >> 1] + (l ? 'l' : ''), l ? 2 : 1); }
+      else if (op === 132) { const r = fresh(), one = give('const', `${a[1]}`); put('work', r, '+', L + a[0], one); put('move', L + a[0], r); } else if (op <= 147) { const n = ['i2l', 'i2f', 'i2d', 'l2i', 'l2f', 'l2d', 'f2i', 'f2l', 'f2d', 'd2i', 'd2l', 'd2f', 'i2b', 'i2c', 'i2s'][op - 133]; work(1, n, /2[ld]$/.test(n) ? 2 : 1); } else if (op <= 152) work(2, ['lcmp', 'fcmpl', 'fcmpg', 'dcmpl', 'dcmpg'][op - 148]);
+      else if (op <= 158) { const x = pop(); branch(give('work', ['== 0', '!= 0', '< 0', '>= 0', '> 0', '<= 0'][op - 153], x), a[0]); } else if (op <= 166) { const y = pop(), x = pop(); branch(give('work', ['==', '!=', '<', '>=', '>', '<=', 'is', 'is not'][op - 159], x, y), a[0]); } else if (op === 198 || op === 199) { const x = pop(); branch(give('work', op === 198 ? 'is null' : 'is not null', x), a[0]); }
+      else if (op === 167 || op === 200) { jump(a[0]); st = null; continue; } else if (i.cases) { const x = pop(); for (const [n, pc] of i.cases) branch(give('work', `== ${n}`, x), pc); jump(i.other); st = null; continue; }
+      else if (op >= 172 && op <= 177) { put('ret', op === 177 ? fresh() : pop()); st = null; continue; } else if (op === 191) { put('fail', pop()); st = null; continue; }
+      else if (op === 178 || op === 179) { const f = field(a[0].owner, a[0].name, a[0].desc); if (f) { const v = `${dotted(f[0].name)}.${a[0].name}`; if (op === 178) put('read', push(wide(a[0].desc) ? 2 : 1), v); else put('write', v, pop()); } else if (op === 178) put('ask', push(wide(a[0].desc) ? 2 : 1), know(`${a[0].owner}.${a[0].name}`, about(`${a[0].owner}.${a[0].name}`) ?? (isValue(a[0].owner) ? {} : undefined))); else put('ask', fresh(), know(`set ${a[0].owner}.${a[0].name}`), pop()); }
+      else if (op === 180) { const o = pop(), r = fresh(); put('get', r, o, `.${a[0].name}`); put('move', push(wide(a[0].desc) ? 2 : 1), r); } else if (op === 181) { const v = pop(), o = pop(); put('put', o, `.${a[0].name}`, v); }
+      else if (op === 187) { const n = a[0].class, x = cls(n), d = push(1, `${i.pc}`); if (x) { put('make', d, x.name.split('/').at(-1)); put('put', d, '^', give('read', dotted(n))); } else if (family(n)) { put('make', d, family(n)); put('put', d, '^', give('read', family(n))); } else put('const', d, 'something new'); }
+      else if (op === 188 || op === 189 || op === 197) { let n = op === 197 ? a[1] : 1; const w = []; while (n--) w.push(pop()); const r = fresh(); put('make', r, 'array'); put('put', r, '[length', w.at(-1)); put('move', push(), r); } else if (op === 190) { const o = pop(), r = fresh(); put('get', r, o, '[length'); put('move', push(), r); }
+      else if (op === 192) continue; else if (op === 193) work(1, `is a ${a[0].class}`); else if (op === 194 || op === 195) put('ask', fresh(), know('(lock)', {}), pop());
+      else if (op >= 182 && op <= 186) { const t = a[0], [args, back] = types(t.desc), r = []; for (let j = args.length; j--;) r.unshift(pop()); const w = () => push(wide(back) ? 2 : 1), d = fresh(); let done = true;
+        if (op === 186) { indy(c, c.boots[t.boot], t, r, args, d, give, put, fresh, name, say); }
+        else if (op === 184) { const f = method(t.owner, t.name, t.desc); if (f?.[1].code) { need(f[0], f[1]); put('call', d, fname(f[0], t.name, t.desc), ...r); } else if (f) put('ask', d, know('native ' + fname(f[0], t.name, t.desc)), ...r); else outside(t, args, null, r, d, give, put, fresh, say); }
+        else { const self = pop();
+          if (t.name === '<init>') { const f = method(t.owner, t.name, t.desc); if (f) { need(f[0], f[1]); put('call', d, fname(f[0], '<init>', t.desc), self, ...r); } else if (family(t.owner)) { if (r.length) put('lib', fresh(), family(t.owner) === 'list' || family(t.owner) === 'map' ? 'join' : 'change', `${family(t.owner)}.new`, self, ...r.map((x, j) => say(x, args[j]))); } else { const x = fresh(); if (t.owner === 'java/lang/Object' || t.owner === 'java/lang/Record' || t.owner === 'java/lang/Enum') continue; if (fails(t.owner)) put('work', x, `new ${t.owner}`, ...r); else put('ask', x, know(`${t.owner}.<init>`, about(`${t.owner}.<init>`) ?? (isValue(t.owner) ? {} : undefined)), ...r);
+              // It is only now what it is, in every place where it was put before.
+              for (let j = 0; j < st.length; j++) if (st[j].u !== undefined && st[j].u === lastNew(body, k, st)) put('move', S + j, x); } continue; }
+          const f = method(t.owner, t.name, t.desc);
+          if (op === 183) { if (f?.[1].code) { need(f[0], f[1]); put('call', d, fname(f[0], t.name, t.desc), self, ...r); } else put('ask', d, know(`${t.owner}.${t.name}`, about(`${t.owner}.${t.name}`)), self, ...r); }
+          else if (f) { calls.add(t.name + t.desc); put('send', d, self, `.${t.name}${t.desc}`, ...r); } else outside(t, args, self, r, d, give, put, fresh, say); }
+        if (back !== 'V') put('move', w(), d); }
+      else throw new Error(`midair: instruction ${op} in ${name}`);
+      const n = body.ins[k + 1]; if (n && starts.has(n.pc)) { if (state.has(n.pc)) { /* it has been seen with the same things on the stack */ } else state.set(n.pc, st.slice()); } }
+    const end = out.length; put('ret', fresh()); const place = (pc) => at.get(pc) ?? end; for (const [j, pc] of fix) out[j][out[j].length - 1] = place(pc);
+    // Each stretch of code with the handlers that it has, in their order. The first one that fits gets what was thrown.
+    const cuts = [...new Set(body.tries.flatMap((t) => [t.from, t.to]))].sort((x, y) => x - y), tries = [], rooms = new Map();
+    for (let j = 0; j + 1 < cuts.length; j++) { const l = body.tries.filter((t) => t.from <= cuts[j] && cuts[j + 1] <= t.to); if (!l.length || place(cuts[j]) === place(cuts[j + 1])) continue; const id = l.map((t) => `${t.at} ${t.type}`).join(); let room = rooms.get(id); if (!room) { room = [out.length, fresh()]; rooms.set(id, room); for (const t of l) { if (t.type) { const ok = give('work', `is a ${t.type}`, room[1]), b = put('branch', ok, 0), n = put('jump', 0); out[b][2] = out.length; put('move', S, room[1]); put('jump', place(t.at)); out[n][1] = out.length; } else { put('move', S, room[1]); put('jump', place(t.at)); break; } } put('fail', room[1]); } tries.push([place(cuts[j]), place(cuts[j + 1]), ...room]); }
+    fns.push({ name, params: count, typed: true, code: out, tries, ...extra.fn });
+  };
+  /** The object that a constructor fills is the one that was made last and is not filled yet. */
+  const lastNew = (body, k) => { let depth = 0; for (let j = k - 1; j >= 0; j--) { const i = body.ins[j]; if (i.op === 183 && i.a[0].name === '<init>') depth++; else if (i.op === 187) { if (!depth) return `${i.pc}`; depth--; } } };
+  const calls = new Set(), need = (c, m) => { const n = fname(c, m.name, m.desc); if (!made.has(n)) { made.add(n); todo.push([c, m, n]); } };
+
+  /** A method of the machine, or of something that only it knows. */
+  const outside = (t, args, self, r, d, give, put, fresh, say) => {
+    const id = `${t.owner}.${t.name}`, key = `${t.name}/${r.length}`, known = about(id), make = self === null && makes(id);
+    if (t.owner === 'java/lang/System' && t.name === 'arraycopy') { put('lib', d, 'join', 'array.copy', r[2], r[0]); return; }
+    if (t.owner === 'java/lang/String' && t.name === 'format' || t.name === 'printf') put('send', fresh(), give('take', r.at(-1), give('const', 'each')), 'toString/0');
+    if (make) { const [kind, what] = make.split(' '); put('lib', d, kind, kind === 'new' || kind === 'copy' ? what : `${what}.${t.name}`, ...r); return; }
+    args.forEach((a, j) => { if (/^(append|println|print|valueOf|toString|join|write|insert)$/.test(t.name)) say(r[j], a); });
+    if (known === undefined && isValue(t.owner)) { if (self !== null && t.name === 'forEach') return put('lib', d, 'each', id, self, ...r); put('work', d, id, ...self === null ? r : [self, ...r]); return; }
+    if (self === null) { put('ask', d, know(id, known), ...r); return; }
+    const f = family(t.owner); if (f || t.owner === 'java/lang/Object' || t.owner === 'java/lang/Iterable' || t.owner === 'java/util/Iterator' || t.owner === 'java/util/Map$Entry' || faced.has(t.owner) || /^java\/util\/function\/|^java\/lang\/(Runnable|Comparable|Iterable)$|^java\/util\/concurrent\/Callable$|^kotlin\/jvm\/functions\//.test(t.owner)) {
+      know(key, f || t.owner.startsWith('java/util/') || t.owner === 'java/lang/Object' ? { plain: !!asks[key]?.plain } : known); put('send', d, self, key, ...r); if (same && r.length && f) { const h = give('send', r[0], 'hashCode/0'), e = give('send', r[0], 'equals/1', r[0]); put('fill', self, h, e); } return; }
+    put('ask', d, know(id, known), self, ...r);
+  };
+  const faced = new Set();
+
+  /** What is put together when it runs first: texts, functions, and what a record can do. */
+  const indy = (c, boot, t, r, args, d, give, put, fresh, name, say) => {
+    const how = `${boot.handle.owner}.${boot.handle.name}`;
+    if (how === 'java/lang/invoke/StringConcatFactory.makeConcatWithConstants') { r.forEach((x, j) => say(x, args[j])); put('work', d, `text ${boot.args[0].string}${boot.args.slice(1).map((x) => JSON.stringify(x)).join('')}`, ...r); return; }
+    if (how === 'java/lang/invoke/StringConcatFactory.makeConcat') { r.forEach((x, j) => say(x, args[j])); put('work', d, 'text', ...r); return; }
+    if (how.startsWith('java/lang/invoke/LambdaMetafactory.')) {
+      const h = boot.args[1], face = nameOf(types(t.desc)[1]), n = count(boot.args[0].type), base = `${name.replace(/\(.*$/, '')}.~${t.name}`, mine = `${base}${(numbers.set(base, (numbers.get(base) ?? 0) + 1), numbers.get(base)) > 1 ? '+' + numbers.get(base) : ''}`, f = method(h.owner, h.name, h.desc);
+      const all = [...r.map((_, i) => n + i), ...Array.from({ length: n }, (_, i) => i)], k = n + r.length, code = r.map((_, i) => ['held', n + i, i]), res = { at: k }, fr = () => ++res.at, p = (...s) => code.push(s), g = (o, ...a) => { const x = fr(); p(o, x, ...a); return x; };
+      if (h.handle === 8) { const x = cls(h.owner); if (x) { p('make', k, x.name.split('/').at(-1)); p('put', k, '^', g('read', dotted(h.owner))); need(f[0], f[1]); p('call', fr(), fname(f[0], '<init>', h.desc), k, ...all); } else if (family(h.owner)) { p('make', k, family(h.owner)); p('put', k, '^', g('read', family(h.owner))); if (all.length) p('lib', fr(), 'join', `${family(h.owner)}.new`, k, ...all); } else p('ask', k, know(`${h.owner}.<init>`, about(`${h.owner}.<init>`)), ...all); }
+      else if (h.handle === 6) { if (f?.[1].code) { need(f[0], f[1]); p('call', k, fname(f[0], h.name, h.desc), ...all); } else outside(h, types(h.desc)[0], null, all, k, g, p, fr, () => 0); }
+      else if (f) { if (h.handle === 7 && f[1].code) { need(f[0], f[1]); p('call', k, fname(f[0], h.name, h.desc), ...all); } else { calls.add(h.name + h.desc); p('send', k, all[0], `.${h.name}${h.desc}`, ...all.slice(1)); } } else outside(h, types(h.desc)[0], all[0], all.slice(1), k, g, p, fr, () => 0);
+      p('ret', k); fns.push({ name: mine, params: n, typed: true, code }); put('make', d, `a ${face.split('/').at(-1)}`); const x = give('func', mine, ...r); put('put', d, '()', x); const sam = method(face, t.name, boot.args[0].type); put('put', d, sam ? `.${t.name}${boot.args[0].type}` : `${t.name}/${n}`, x); if (!sam) faced.add(face); return; }
+    if (how === 'java/lang/runtime/ObjectMethods.bootstrap') { const names = boot.args.slice(1).filter((x) => x?.handle).map((x) => x.name); put('work', d, `${t.name} of ${names.join()}`, ...r.slice(1), ...names.map((n) => give('get', r[0], `.${n}`))); return; }
+    put('ask', d, know(how + ' ' + t.name), ...r);
+  };
+  const numbers = new Map();
+
+  for (const n of own) cls(n); same = [...classes.values()].some((c) => c?.mine && c.methods.some((m) => (m.name === 'hashCode' || m.name === 'equals' || m.name === 'compareTo') && m.code)); for (const c of classes.values()) if (c?.mine) for (const f of strange(c)) faced.add(f);
+  const objects = [], wanted = (c, m) => c.mine || calls.has(m.name + m.desc) || held.has(m.name + m.desc) || strange(c).length && !(m.access & 2);
+  for (;;) { const x = todo.pop(); if (!x) { let more = false; for (const o of objects) for (const m of o.c.methods) if (!o.has.has(m) && m.code && !(m.access & STATIC) && m.name[0] !== '<' && wanted(o.c, m)) { o.has.add(m); need(o.c, m); more = true; } if (!more && !todo.length) break; continue; }
+    if (Array.isArray(x)) { const [c, m, n] = x; if (m.code) translate(c, m, n, m.name === 'main' && m.desc === '([Ljava/lang/String;)V' && (!main || main === dotted(c.name)) && c.mine ? { fn: { start: true } } : {}); continue; }
+    const c = x; objects.push({ c, has: new Set() }); for (const f of c.fields) if (f.access & STATIC) vars.set(`${dotted(c.name)}.${f.name}`, { name: `${dotted(c.name)}.${f.name}`, form: f.desc });
+    const init = c.by.get('<clinit>()V'), zero = c.fields.filter((f) => f.access & STATIC).map((f) => { const v = f.constant; const k = v ? 'int' in v ? `${v.int}` : 'long' in v ? `${v.long}L` : 'float' in v ? `${v.float}f` : 'double' in v ? `${v.double}d` : JSON.stringify(v.string) : f.desc.length === 1 ? ({ J: '0L', F: '0f', D: '0d' })[f.desc] ?? '0' : 'null'; return [k, `${dotted(c.name)}.${f.name}`]; });
+    c.zero = zero; if (init) { made.add(fname(c, '<clinit>', '()V')); let r; translate(c, init, `${dotted(c.name)}.<clinit>`, { before: zero.flatMap(([k, v]) => [['const', (f) => r = f(), k], ['write', v, () => r]]), fn: { start: true } }); } else if (zero.length) fns.push({ name: `${dotted(c.name)}.<clinit>`, params: 0, start: true, typed: true, code: [...zero.flatMap(([k, v]) => [['const', 0, k], ['write', v, 0]]), ['ret', 0]] });
+    if (c.mine) for (const m of c.methods) if (m.code && m.name !== '<clinit>' && (m.access & STATIC || m.name === '<init>') && !(m.access & 0x1000 && m.name !== '<init>')) need(c, m); }
+  for (const { c, has } of objects) { const o = `${dotted(c.name)}`, out = strange(c).length; vars.set(o, { name: o }); const code = [['make', 0, `class ${c.name.split('/').at(-1)}`], ['write', o, 0]]; for (const u of ups(c)) if (classes.get(u)) code.push(['read', 1, dotted(u)], ['put', 0, '^', 1]);
+    for (const m of has) { const k = fname(c, m.name, m.desc), key = `${m.name}/${count(m.desc)}`; code.push(['func', 1, k], ['put', 0, `.${m.name}${m.desc}`, 1]); if (out || held.has(m.name + m.desc) || m.name === 'compareTo') { code.push(['put', 0, key, 1]); if (out && !(m.access & BRIDGE)) code.push(['put', 0, '(self)', 1]); } }
+    fns.push({ name: `${o}/class`, params: 0, start: true, typed: true, code: [...code, ['ret', 0]] }); }
+  return { roles: ['server'], fns, vars: [...vars.values()], asks: Object.fromEntries(Object.entries(asks).filter(([, v]) => v)), classes: LIB.classes };
+}
+if (process.argv[1] === new URL(import.meta.url).pathname) { const i = process.argv.indexOf('--with'), a = process.argv.slice(2); process.stdout.write(JSON.stringify(program({ app: i < 0 ? a : a.slice(0, i - 2), with: i < 0 ? [] : a.slice(i - 1) }))); }

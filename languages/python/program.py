@@ -83,7 +83,6 @@ class Function:
                 for x in ast.walk(f):
                     if isinstance(x, ast.Name) and x.id in self.own and x.id not in mine: self.boxed.add(x.id)
                     if isinstance(x, ast.Nonlocal): self.boxed |= set(x.names) & self.own
-        self.this = bool(cls) and not start
 
     # -- steps
     def reg(self): self.n += 1; return self.n - 1
@@ -176,7 +175,7 @@ class Function:
         else: self.block(self.node.body)
         self.finish()
     def finish(self):
-        self.p.fns.append({"name": self.id, "params": 0 if self.start else len(self.names), "start": self.start, "this": self.this, "names": ([] if self.start else self.names) + self.holds, "code": self.code + [["ret", self.reg()]], "tries": self.tries})
+        self.p.fns.append({"name": self.id, "params": 0 if self.start else len(self.names), "start": self.start, "names": ([] if self.start else self.names) + self.holds, "code": self.code + [["ret", self.reg()]], "tries": self.tries})
 
     # -- statements
     def block(self, l):

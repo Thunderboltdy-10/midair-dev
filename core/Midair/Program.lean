@@ -61,6 +61,8 @@ structure Fn where
   endless : Bool
   /-- What a library of the language does, written down by us. Whoever calls it from outside does nothing that they could not do to the object themselves. -/
   quiet : Bool
+  /-- The compiler has made sure that things are what they are taken for. Where no object is known, there is none, and not one that was lost. -/
+  typed : Bool
   /-- What the parameters are called, for callers that say it, and then what it holds on to. -/
   names : List Nat
   code : Array Ins
@@ -131,7 +133,7 @@ def Fn.read? : Val → Option Fn
     let names ← names.mapM Val.nat?
     let code ← code.mapM Ins.read?
     let tries ← tries.mapM fun | .list [.num a, .num b, .num c, .num d] => some (a, b, c, d) | _ => none
-    some { name, role, params, root := marks % 2 == 1, start := marks / 2 % 2 == 1, this := marks / 4 % 2 == 1, endless := marks / 8 % 2 == 1, quiet := marks / 16 % 2 == 1, names, code := code.toArray, tries }
+    some { name, role, params, root := marks % 2 == 1, start := marks / 2 % 2 == 1, this := marks / 4 % 2 == 1, endless := marks / 8 % 2 == 1, quiet := marks / 16 % 2 == 1, typed := marks / 32 % 2 == 1, names, code := code.toArray, tries }
   | _ => none
 
 def Ask.read? : Val → Option Ask
