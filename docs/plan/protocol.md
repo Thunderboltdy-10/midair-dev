@@ -10,6 +10,15 @@ An action such as saving a document, including nested work, messages and the fin
 
 Start with one installation, one coordinator, one update at a time, two participants and a fixed loader. Use a single application decision even when different groups become ready at different times. Exclude distributed consensus, arbitrary top-level initialization, concurrent incompatible writers, native engine changes and irreversible storage migrations from this first case.
 
+## What building it has shown
+
+- **Being ready at the same time is not enough.** Work that is under way has to be counted across processes, replies included. The core counts as Dijkstra and Scholten do: whoever hands something on is not done before that is done.
+- **The dead have to be mourned.** What a dead process had sent may still arrive. Work that it began counts until nothing of it can come any more. If there never was a line to it, none that turns up later may be listened to.
+- **The user wins until the decision.** If something begins that would have to wait, and the process cannot make it wait, the attempt is given up. Only for the moment between the promise and the release does it have to wait.
+- **"The same shape" is not enough, and neither is "the same writers".** A number can keep its type and change its unit. The rule is now: what is kept has the value that the same events would have given it in the new version. For that, a map says for each thing that is kept which beginnings change it, and a digest of how.
+- **Display is not state.** If each change of a text on the screen counted as a change of what is kept, almost no release could go in. What the program writes to the page counts only if the program also reads it back.
+- **The decision code is compiled from Lean** instead of being written again in another language. So there is no second version of it that could differ from the one that is proven.
+
 ## Division of work
 
 | Owner | Input and output |

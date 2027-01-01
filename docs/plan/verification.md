@@ -53,6 +53,9 @@ These are working targets. Investigate missed targets and retain necessary check
 
 ### Current entry points
 
+- **The core:** `sh core/build.sh` for the proofs and the shipped bytes, `node --test "test/core/*.test.js"` for the compiled core. [core.yml](../../.github/workflows/core.yml) does both, on three systems.
+- **JavaScript and the desktop:** `node --test "test/binding/*.test.js"`, and `node test/desktop/installed.js` with a real installer. [binding.yml](../../.github/workflows/binding.yml) runs the installed editor on six kinds of machines and keeps pictures of what was on the screen.
+
 - For the original JS path use Node 22 and `npm ci` once per dependency change. Examples are `node --test test/async.test.js` or `node --test test/releases.test.js test/chain.test.js`. For the model use Lean 4.24.0 and `lean proofs/Promise.lean`. Add a direct command for the new core cases with their first implementation.
 - [test.yml](../../.github/workflows/test.yml) runs a broad suite on pushes to main and pull requests, including replay, interpreter builds and LLVM. [desktop.yml](../../.github/workflows/desktop.yml) covers the development fixture, can run manually and has path filters. The [mac](../../.github/workflows/mac.yml) and [Windows](../../.github/workflows/windows.yml) workflows include replay work. None substitutes for installed acceptance.
 - Batch work into meaningful commits. For fast iteration use local checks or a scoped workflow on a development branch. Plan a focused core job with explicit case selection, timeouts, cache keys and a concise summary when the core exists. Keep required checks intact. Never run untrusted commands with secrets or expose signing keys, traces or private paths in public jobs.
