@@ -23,3 +23,17 @@ test('a process that there is a line to is mourned when the line is closed, and 
   const ports = connectPorts(), gone = []; ports.use({ gone: (k) => gone.push(k), arrive() {}, channel() {}, parted() {} }); const l = line(); ports.add('background', 7, l);
   ports.mourn(7); await soon(); assert.deepEqual(gone, []); l.over(); await soon(); assert.deepEqual(gone, [7]); ports.mourn(7); await soon(); assert.deepEqual(gone, [7, 7]);
 });
+
+/** An agent with an update that has been closed for, and what it told. */
+const closing = async (host) => {
+  const told = [], a = new Agent(loadCore().another(), { me: 0, version: '00', patient: true, tell: (r) => told.push(r), load: async () => a.ready('01', () => () => {}), ...host }), order = (what) => a.order([1, '01', ['x'], [0], [], what]); return { a, told, order };
+};
+test('where nothing can be held, requests wait in their order and everything else ends the update', async () => {
+  const { a, told, order } = await closing({}), did = [], x = a.slot('x'), y = a.slot('y'); order(0); await soon(); const j = a.begin(x); order(1); // something that waits is still going on
+  a.j = null; a.gate(x, () => did.push('first')); a.gate(x, () => { did.push('second'); queueMicrotask(() => did.push('after the second')); }); a.gate(y, () => did.push('third')); assert.deepEqual(did, []);
+  const k = a.begin(x); assert.notEqual(k, null); assert.ok(told.some((r) => r.flat(3).includes(1)), JSON.stringify(told)); assert.deepEqual(did, []); void j; a.j = null;
+  for (let i = 0; i < 5; i++) await soon(); assert.deepEqual(did, ['first', 'second', 'after the second', 'third']);
+});
+test('where an order can be held for, nothing is given up', async () => {
+  let held = 0; const { a, order } = await closing({ hold: () => { held++; return [1, '01', ['x'], [0], [], 6]; } }); order(0); await soon(); order(1); assert.notEqual(a.begin(a.slot('x')), null); assert.equal(held, 1);
+});
