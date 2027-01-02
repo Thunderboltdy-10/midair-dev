@@ -1,8 +1,14 @@
 // From a built file for Node to what is released: the program for the core, the code that is installed, and the small pieces that turn one version into the next.
 import fs from 'node:fs'; import path from 'node:path';
-import { link } from '../link.js'; import { programs } from './program.js'; import { loadCore } from '../../js/load-node.js'; import { images } from '../../js/build/image.js'; import { pure } from '../../js/build/map.js';
+import { link } from '../link.js'; import { programs } from './program.js'; import { loadCore } from '../../js/load-node.js'; import { images } from '../../js/build/image.js';
 /** What is made by the library of the language. It is the same in every version. */
 const OWN = /(^|\.~)(array|map|set|object|promise|error|data)\./;
+
+const literal = (n) => n && (n.type === 'Literal' && !n.regex || n.type === 'UnaryExpression' && ['-', '+', '!', 'void'].includes(n.operator) && literal(n.argument) || n.type === 'TemplateLiteral' && !n.expressions.length);
+/** Makes something, and can neither notice nor change anything else. */
+const pure = (n) => !n || literal(n) || n.type === 'ArrowFunctionExpression' || n.type === 'FunctionExpression' || n.type === 'ArrayExpression' && n.elements.every(pure) || n.type === 'ObjectExpression' && n.properties.every((p) => p.type === 'Property' && !p.computed && pure(p.value))
+  || n.type === 'Literal' || n.type === 'NewExpression' && n.callee.type === 'Identifier' && !n.callee.ref && /^(Map|Set|WeakMap|WeakSet)$/.test(n.callee.name) && !n.arguments.length || n.type === 'NewExpression' && n.callee.type === 'MemberExpression' && n.callee.object.name === 'Intl' && !n.callee.object.ref && n.arguments.every(pure)
+  || n.type === 'ClassExpression' && !n.superClass && n.body.body.every((m) => m.type !== 'StaticBlock' && !m.static && !m.computed);
 
 /** @param {string} file the built file of a server, with everything in it that is not a library of its own @param {string} app */
 export function build(file, app, role = 'server') { const name = path.basename(file).replace(/\.[cm]?js$/, '') + '.js'; return builds({ app, files: [{ role, name, text: fs.readFileSync(file, 'utf8') }] }); }

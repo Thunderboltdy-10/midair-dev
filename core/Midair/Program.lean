@@ -74,6 +74,8 @@ structure Fn where
   foreign : Bool
   /-- It only does something with what comes from outside, which it is given last. -/
   asked : Bool := false
+  /-- What is called here and is no function fails, and nothing else comes of it. -/
+  strict : Bool := false
   /-- What the parameters are called, for callers that say it, and then what it holds on to. -/
   names : List Nat
   code : Array Ins
@@ -162,7 +164,7 @@ def Fn.read? : Val → Option Fn
     let code ← code.mapM Ins.read?
     let tries ← tries.mapM fun | .list [.num a, .num b, .num c, .num d] => some (a, b, c, d) | _ => none
     let own ← own.mapM fun | .list [.num i, .num g, .num h] => some (i, g, h) | _ => none
-    some { name, role, params, root := marks % 2 == 1, start := marks / 2 % 2 == 1, this := marks / 4 % 2 == 1, endless := marks / 8 % 2 == 1, quiet := marks / 16 % 2 == 1, typed := marks / 32 % 2 == 1, foreign := marks / 64 % 2 == 1, asked := marks / 128 % 2 == 1, names, code := code.toArray, tries,
+    some { name, role, params, root := marks % 2 == 1, start := marks / 2 % 2 == 1, this := marks / 4 % 2 == 1, endless := marks / 8 % 2 == 1, quiet := marks / 16 % 2 == 1, typed := marks / 32 % 2 == 1, foreign := marks / 64 % 2 == 1, asked := marks / 128 % 2 == 1, strict := marks / 256 % 2 == 1, names, code := code.toArray, tries,
            copies := if own.isEmpty then #[] else own.foldl (fun a (i, g, h) => a.modify i ((g, h) :: ·)) (Array.replicate code.length []) }
   | _ => none
 

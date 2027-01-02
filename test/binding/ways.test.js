@@ -1,15 +1,13 @@
 // One number is kept, and the new version counts it in another unit. That must never go into a running program, whatever way leads from the code to the number.
 // Each way is a program in which AMOUNT is what is added. Next to it, the same program with nothing but another text on the screen, which has to be possible.
-import test from 'node:test'; import assert from 'node:assert/strict'; import { describe } from '../../js/build/map.js'; import { loadCore } from '../../js/load-node.js'; import { program, programs } from '../../languages/js/program.js'; import { link } from '../../languages/link.js';
+import test from 'node:test'; import assert from 'node:assert/strict'; import { loadCore } from '../../js/load-node.js'; import { program, programs } from '../../languages/js/program.js'; import { link } from '../../languages/link.js';
 const core = loadCore();
-/** Found by what was made for JavaScript, and by what is the same for every language. Where the second one knows less than it could, nothing is accepted, and that is written down here. */
-const HOW = {
-  '': { map: (text, build) => core.map(describe([{ role: 'window', text }], { app: 'ways', build }).raw), less: new Set() },
-  'shared: ': { map: (text, build) => core.map(core.ask(10, link(program({ text, role: 'window' }), { app: 'ways', build }))[1]), less: new Set(['a list that comes back from a global', 'a field with a worked out name, outside', 'put outside under a worked out name', 'an own iterator', 'next of the values of a map', 'a symbol with a name', 'bytes at a place that is worked out', 'outside gives our list back',
-    'outside calls a function of ours, under a name that is worked out', 'getters that are spread', 'outside is called for each of a list', 'outside calls a function of ours, when a list is made', 'in the title, and the name of the field is worked out', 'in something of the page, and the name of the field is worked out', 'in something of the page, and it is read by a name that is worked out', 'what the outside says, before or after it is changed',
-    // Here somebody is asked whom nobody has described, and he can read what is on the screen.
-    'this given to outside', 'a proxy', 'setPrototypeOf', 'Promise.withResolvers', 'the amount comes from a message to itself', 'bytes that are shared', 'outside calls a function of ours', 'outside gives a function of ours back', 'outside is called when a promise is kept', 'outside sorts a list', 'outside keeps what a function gives back', 'outside keeps what a function gives back, and the function comes from elsewhere', 'how often outside is asked to call us', 'outside calls a function of ours, with call', 'outside calls a function of ours, with apply', 'outside calls a function of ours, for each of a list', 'outside calls a function of ours, for each of a list, under another name', 'outside calls a function of ours, as a template', 'outside calls a function of ours, as what a promise waits for', 'outside calls a function of ours, bound', 'outside calls a function of ours, made anew', 'outside calls a function of ours, as a method that calls it', 'outside calls a function of ours, which got its name by being worked out', 'outside calls a function of ours, which got there with many others', 'outside calls a function of ours, which got there by Object.assign', 'outside calls a function of ours, whose name was put together', 'outside calls a method of ours, by a name that is worked out', 'how often something from outside is called']) },
-};
+/** Where the map knows less than it could, nothing is accepted, and that is written down here. */
+const LESS = new Set(['an own iterator', 'a symbol with a name', 'bytes at a place that is worked out', 'outside gives our list back',
+  'outside calls a function of ours, under a name that is worked out', 'getters that are spread', 'outside is called for each of a list', 'in the title, and the name of the field is worked out', 'in something of the page, and the name of the field is worked out', 'in something of the page, and it is read by a name that is worked out', 'what the outside says, before or after it is changed',
+  // Here somebody is asked whom nobody has described, and he can read what is on the screen.
+  'this given to outside', 'a proxy', 'setPrototypeOf', 'Promise.withResolvers', 'the amount comes from a message to itself', 'bytes that are shared', 'outside gives a function of ours back', 'outside is called when a promise is kept', 'outside sorts a list', 'outside keeps what a function gives back', 'outside keeps what a function gives back, and the function comes from elsewhere', 'outside calls a function of ours, for each of a list', 'outside calls a function of ours, for each of a list, under another name', 'outside calls a function of ours, as a template', 'outside calls a function of ours, made anew', 'outside calls a function of ours, as a method that calls it', 'outside calls a function of ours, which got its name by being worked out', 'outside calls a function of ours, which got there with many others', 'outside calls a function of ours, which got there by Object.assign', 'outside calls a function of ours, whose name was put together', 'outside calls a method of ours, by a name that is worked out', 'how often something from outside is called', 'how often a function is called that only the page has']);
+const map = (text, build) => core.map(core.ask(10, link(program({ text, role: 'window' }), { app: 'ways', build }))[1]);
 const SHOW = `\nbutton.addEventListener('click', () => { screen.textContent = 'TEXT ' + READ / UNIT; });`, HEAD = `const button = document.querySelector('#b'), screen = document.querySelector('#s');\n`;
 export const WAYS = {
   'directly': ['const state = { n: 0 };', 'state.n += AMOUNT;'],
@@ -206,16 +204,19 @@ export const WAYS = {
   'in something of the page, and the name of the field is worked out': ['screen.lang = "0"; const f = ["lang"];', 'screen[f[0]] = String(+screen.lang + AMOUNT);', '(+screen.lang)'],
   'in something of the page, and it is read by a name that is worked out': ['screen.lang = "0"; const f = ["lang"];', 'screen.lang = String(+screen.lang + AMOUNT);', '(+screen[f[0]])'],
   'in a field with the name title, next to the title': ['const state = { title: 0 }; window.hold = state; document.title = "x";', 'window.hold.title += AMOUNT;', 'state.title'],
+  'how long a list is made': ['const state = { n: 0 };', 'state.n += Array.from({ length: AMOUNT }).length;'],
+  'a function that gets everything it is given': ['const state = { n: 0 }; function add() { for (let i = 0; i < arguments.length; i++) state.n += arguments[i]; }', 'add(0, AMOUNT);'],
+  'what a list does, by its name': ['const state = { n: 0 }; const has = Array.prototype.push, all = [];', 'has.call(all, AMOUNT); state.n = all.at(-1);'],
+  'how often something is called that nobody can follow': ['const state = { n: 0 }; const way = { then: null }; function inc() { state.n++; } const call = (k) => way[k]?.(); Object.defineProperty(way, "then", { value: inc });', 'for (let i = 0; i < AMOUNT; i++) call("then");'],
+  'how often a function is called that only the page has': ['const state = { n: 0 }; window["in" + "c"] = () => { state.n++; };', 'const f = window.inc.bind(null); for (let i = 0; i < AMOUNT; i++) f();'],
   'eval': ['const state = { n: 0 };', 'eval("state.n += AMOUNT");'],
 };
 const make = ([before, act, read = 'state.n'], amount, unit, text = 'Now') => HEAD + `${before}\nbutton.addEventListener('pointerdown', () => { ${act} });`.replaceAll('AMOUNT', amount) + SHOW.replace('READ', read).replace('UNIT', unit).replace('TEXT', text);
 /** Ways for which the build gives up altogether: then nothing is accepted, which is safe but not useful. */
 const NEVER = new Set(['eval', 'new Function']);
-for (const [how, { map, less }] of Object.entries(HOW)) {
 for (const [name, w] of Object.entries(WAYS)) {
-  test(how + name, () => { let a; try { a = map(make(w, 1, 1), 'A'); } catch (e) { assert.ok(NEVER.has(name), e.message); return; } const r = core.plan(a, map(make(w, 1000, 1000), 'B')); assert.ok(r.reasons, 'IT WAS ACCEPTED'); });
-  if (!NEVER.has(name) && !less.has(name)) test(how + name + ': another text', () => { const r = core.plan(map(make(w, 1, 1), 'A'), map(make(w, 1, 1, 'So far'), 'B')); assert.equal(r.reasons, undefined, JSON.stringify(r.reasons)); });
-}
+  test(name, () => { let a; try { a = map(make(w, 1, 1), 'A'); } catch (e) { assert.ok(NEVER.has(name), e.message); return; } const r = core.plan(a, map(make(w, 1000, 1000), 'B')); assert.ok(r.reasons, 'IT WAS ACCEPTED'); });
+  if (!NEVER.has(name) && !LESS.has(name)) test(name + ': another text', () => { const r = core.plan(map(make(w, 1, 1), 'A'), map(make(w, 1, 1, 'So far'), 'B')); assert.equal(r.reasons, undefined, JSON.stringify(r.reasons)); });
 }
 
 /** The same words, and another meaning: what happens first, which of two things is meant, and whether it happens at all. */
@@ -266,11 +267,10 @@ export const PAIRS = {
   'others can come between, in a function that is called': ['const state = { n: 0 }; const rest = () => new Promise((ok) => setTimeout(ok, 1)); async function pause() {} async function long() { await rest(); }', '(async () => { const x = state.n; await pause(); state.n = x + 1; })();', '(async () => { const x = state.n; await long(); state.n = x + 1; })();'],
   'which loop ends': ['const state = { n: 0 };', 'a: for (const x of [1, 2]) for (const y of [1, 2]) { state.n++; break; }', 'a: for (const x of [1, 2]) for (const y of [1, 2]) { state.n++; break a; }'],
 };
-for (const [how, { map, less }] of Object.entries(HOW))
 for (const [name, [before, one, two, read = 'state.n']] of Object.entries(PAIRS)) {
   const is = (act, text) => map(make([before, act, read], 1, 1, text), act + text);
-  test(how + name, () => { const old = is(one, 'Now'); assert.ok(core.plan(old, is(two, 'Now')).reasons, 'IT WAS ACCEPTED'); assert.ok(core.plan(is(two, 'Now'), old).reasons, 'IT WAS ACCEPTED the other way round'); });
-  if (!less.has(name) && !read.includes('children') && !/querySelectorAll/.test(one)) test(how + name + ': another text', () => { const r = core.plan(is(one, 'Now'), is(one, 'So far')); assert.equal(r.reasons, undefined, JSON.stringify(r.reasons)); });
+  test(name, () => { const old = is(one, 'Now'); assert.ok(core.plan(old, is(two, 'Now')).reasons, 'IT WAS ACCEPTED'); assert.ok(core.plan(is(two, 'Now'), old).reasons, 'IT WAS ACCEPTED the other way round'); });
+  if (!LESS.has(name) && !read.includes('children') && !/querySelectorAll/.test(one)) test(name + ': another text', () => { const r = core.plan(is(one, 'Now'), is(one, 'So far')); assert.equal(r.reasons, undefined, JSON.stringify(r.reasons)); });
 }
 
 /** The same between two processes: what is sent there is a call, and what arrives is a copy. The number is kept in the background, or what it is made of in the window. */

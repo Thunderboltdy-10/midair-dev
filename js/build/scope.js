@@ -15,6 +15,8 @@ const skip = new Set(['type', 'start', 'end', 'loc', 'range', 'raw', 'unit', 'sc
 const kids = new WeakMap();
 export const inside = (n) => { let l = kids.get(n); if (l) return l; l = []; for (const k in n) { if (skip.has(k)) continue; const v = n[k]; if (Array.isArray(v)) { for (const x of v) if (x && typeof x.type === 'string') l.push(x); } else if (v && typeof v.type === 'string') l.push(v); } kids.set(n, l); return l; };
 
+/** The name of a field where it is written there, and otherwise null. */
+export const key = (n) => n.computed ? (n.property.type === 'Literal' ? String(n.property.value) : null) : n.property.name ?? n.property.value;
 /** Names in a pattern such as `{ a, b: [c] }`. */
 export function* names(p) {
   if (!p) return; if (p.type === 'Identifier') yield p; else if (p.type === 'ObjectPattern') for (const x of p.properties) yield* names(x.type === 'RestElement' ? x.argument : x.value);

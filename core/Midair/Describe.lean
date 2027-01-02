@@ -152,6 +152,9 @@ def describe (given : Program) (show_ : Bool) : Option Answer := do
     let mut reached := Array.replicate n false
     for x in [0:n] do
       if (p.fn x).start || (s.open_[x]?).getD true then for f in l.reachOf x do reached := reached.set! f true
+    -- Who cannot be followed, and who gets there: how often, and with what, is not seen in any cell.
+    let lost := Array.ofFn (n := n) fun f => !(p.fn f).typed && (reached[f.val]?).getD true && ((l.effs[f.val]?).getD #[]).any (·.lost)
+    let some_ := lost.any id
     for f in [0:n] do
       let fn := p.fn f
       if fn.quiet && fn.start then
@@ -163,7 +166,7 @@ def describe (given : Program) (show_ : Bool) : Option Answer := do
       let open_ := (s.open_[f]?).getD true
       let holds := ((s.sites[f]?).getD []).flatMap fun o => ((s.fields[o]?).getD []).filterMap fun (k, at_) => if k ≥ p.texts.size + 2 then some at_ else none
       parts := parts.push { name := role fn.role (p.text fn.name ++ str "()"), role := fn.role, kind := if fn.start then .start else .code, digest := Hash.short (whole l names f),
-                            marks := (if open_ && !fn.start then 1 else 0) + (if fn.endless then 8 else 0) + (if !fn.typed && (reached[f]?).getD true && effs.any (·.lost) then 6 else 0),
+                            marks := (if open_ && !fn.start then 1 else 0) + (if fn.endless then 8 else 0) + (if (lost[f]?).getD false then 6 else if some_ && (l.reachOf f).any (fun g => (lost[g]?).getD false) then 4 else 0),
                             uses := sorted (effs.flatMap (·.gos) ++ made ++ (sorted touched).flatMap fun t => (whereCell[t]?).getD []),
                             holds := sorted (holds.flatMap fun t => (whereCell[t]?).getD []) }
     for c in cs do parts := parts.push { name := c.name, role := c.role, kind := .cell, digest := Hash.short c.form, marks := 0 }

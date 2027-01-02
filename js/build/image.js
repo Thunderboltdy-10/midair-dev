@@ -1,11 +1,10 @@
 // Writes the program that is shipped, and the small piece that turns one running version into the next. Every function asks in one place whether there
 // is a newer version of itself. So nothing that holds on to a function has to know, and no object and no value has to move.
-import { inside } from './scope.js';
-import { key } from './flow.js';
+import { inside, key } from './scope.js';
 
 /** Stands for a place that is in no function of the running program. */
 const NONE = { none: true };
-/** @param {ReturnType<import('./map.js').describe>} d */
+/** @param {{info: any, raw: any[]}} d what languages/js/build.js knows of a program */
 export function images(d, role) {
   const { info } = d, { prog } = info.roles.find((r) => r.role === role), { text: src, top } = prog, slots = new Map(), at = info.nameOf, short = (v) => info.vars.get(v).slice(role.length + 1);
   const root = new Set(info.units.filter((u) => u.root).map((u) => u.unit)), str = JSON.stringify;

@@ -236,7 +236,7 @@ def begin_ (p : Program) (looks : Array (Option (Bool × Bool))) (own self : Opt
       if let some k := self then if !any then
         for y in (← load p [x] k).2 do if let some g := ((← get).objs[y]?).bind (·.is) then any := true; enter p f at_ d g (some [x]) args
       -- Where it is sure that only functions are called, this is none, and so it is not called.
-      if !any && !(p.fn f).typed && (← get).sure then escape (p.fn f).role [x]; leave p looks f at_ d t (args.map (·.1))
+      if !any && !(p.fn f).typed && !(p.fn f).strict && (← get).sure then escape (p.fn f).role [x]; leave p looks f at_ d t (args.map (·.1))
 
 def step (p : Program) (looks : Array (Option (Bool × Bool))) (theres : Array Bool) (own self : Option Key) (f i : Nat) (ins : Ins) : M Unit := do
   match ins with

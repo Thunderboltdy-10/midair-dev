@@ -46,10 +46,13 @@ export const parts = (Fn) => ({
   },
   prefix() { return this.outer ? this.title + '.' : ''; },
   /** Calls a copy of a function of the model, which nobody else calls. */
-  copy(l, name, args, label = name) {
+  copy(l, name, args, label = name) { return this.give('call', this.version(l, name, label), ...args); },
+  /** The same function as something that can be handed on. */
+  handed(x) { return this.give('func', this.version(x.l, x.word, x.name)); },
+  version(l, name, label) {
     const p = this.p, m = model(l.model), node = m.fns.get(name), was = p.copying; if (!node) throw new Error(`midair: no ${name} in the model`);
-    const same = was?.ids.get(node); if (same) return this.give('call', same, ...args); const id = p.name(`${this.prefix()}~${label}`), keep = [p.text, p.units], at = p.fns.length, f = new Fn(p, this, id, node.unit, { name: id });
-    p.text = m.text; p.units = new Map(); p.copying = { l, m, own: id, ids: new Map([...was?.ids ?? [], [node, id]]) }; f.function(); this.outside_(at); [p.text, p.units] = keep; p.copying = was; return this.give('call', id, ...args);
+    const same = was?.ids.get(node); if (same) return same; const id = p.name(`${this.prefix()}~${label}`), keep = [p.text, p.units], at = p.fns.length, f = new Fn(p, this, id, node.unit, { name: id });
+    p.text = m.text; p.units = new Map(); p.copying = { l, m, own: id, ids: new Map([...was?.ids ?? [], [node, id]]) }; f.function(); this.outside_(at); [p.text, p.units] = keep; p.copying = was; return id;
   },
   outside_(at) { for (const f of this.p.fns.slice(at)) f.foreign = f.typed = true; },
   own() { const n = this.p.copying.own; if (!this.p.more.includes(n)) this.p.more.push(n); return n; },
@@ -60,7 +63,7 @@ export const parts = (Fn) => ({
       case '$work': return this.give('work', a[0].value, ...a.slice(1).map(e)); case '$mix': return this.either(...a.map(e)); case '$things': return this.give('nth', e(a[0]), e(a[1]), '[@'); case '$all': return this.give('nth', e(a[0]), e(a[1]), '[#');
       case '$leaf': this.leaf(e(a[0]), e(a[1])); return this.const('undefined'); case '$function': return this.give('sift', e(a[0]), 1); case '$other': return this.give('sift', e(a[0]), 0);
       case '$copied': this.copied(e(a[0])); return this.const('undefined');
-      case '$event': return this.give('ask', 'an event'); case '$later': return this.give('ask', 'show it again', e(a[0])); case '$wait': this.do('wait'); return this.const('undefined'); default: return this.lost(n);
+      case '$like': { const o = this.give('make', 'object'); this.do('put', o, '^', e(a[0])); this.spread(o, e(a[0])); return o; } case '$ask': return this.give('ask', a[0].value, ...a.slice(1).map(e)); case '$any': return this.give('take', e(a[0]), this.const('any')); case '$event': return this.give('ask', 'an event'); case '$later': return this.give('ask', 'show it again', e(a[0])); case '$wait': this.do('wait'); return this.const('undefined'); default: return this.lost(n);
     }
   },
   /** Something that is shown: what it is, what it is given, and its key. */
