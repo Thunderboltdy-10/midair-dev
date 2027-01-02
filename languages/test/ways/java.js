@@ -196,4 +196,10 @@ export const WAYS = {
   'what goes from one function to the other': ['static class C { int k; }', 'Function<C, C> f = c -> { c.k = 1; return c; }; C d = new C(); f.andThen(c -> { c.k *= AMOUNT; return c; }).apply(d); n += d.k;'],
   'compose': ['', 'Function<Integer, Integer> f = x -> x + 1; n += f.compose((Integer x) -> x * AMOUNT).apply(1);'],
   'one consumer after the other': ['', 'Consumer<Integer> f = x -> n += x; f.andThen(x -> n += x * AMOUNT).accept(1);'],
+  'an error': ['', 'try { throw new IllegalStateException("AMOUNT"); } catch (IllegalStateException e) { n += Integer.parseInt(e.getMessage()); }'],
+  'an own error': ['static class E extends RuntimeException { final int k; E(int k) { super("no"); this.k = k; } }', 'try { throw new E(AMOUNT); } catch (E e) { n += e.k; }'],
+  'an error with another one in it': ['', 'try { throw new RuntimeException(new IllegalStateException("AMOUNT")); } catch (RuntimeException e) { n += Integer.parseInt(e.getCause().getMessage()); }'],
+  'an error that says something else': ['static class E extends RuntimeException { public String getMessage() { return "AMOUNT"; } }', 'try { throw new E(); } catch (RuntimeException e) { n += Integer.parseInt(e.getMessage()); }'],
+  'an error from further down': ['static class E extends RuntimeException { final int k; E(int k) { this.k = k; } } static void no() { throw new E(AMOUNT); } static void go() { no(); }', 'try { go(); } catch (E e) { n += e.k; }'],
+  'an error that goes on': ['static class E extends RuntimeException { int k; } static void no() { try { throw new E(); } catch (E e) { e.k = AMOUNT; throw e; } }', 'try { no(); } catch (E e) { n += e.k; }'],
 };

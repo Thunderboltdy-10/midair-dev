@@ -33,6 +33,7 @@ structure Flow where
   /-- What is in each place. First come the registers, then the variables, then what functions give back, then fields. -/
   has : Array (List Nat)
   varAt : Nat
+  /-- What each function gives back, and after that what each one fails with. -/
   retAt : Nat
   fieldAt : Std.HashMap Nat Nat
   /-- Which fields each object has, and where. -/
@@ -100,7 +101,7 @@ def start (p : Program) : Flow := Id.run do
       | _ => pure ()
   let varAt := at_
   let retAt := at_ + p.vars.size
-  let total := retAt + p.fns.size
+  let total := retAt + 2 * p.fns.size
   return { objs, maker, base, size, has := (List.replicate total []).toArray, varAt, retAt, fieldAt := {}, fields := (List.replicate objs.size []).toArray,
            out := (List.replicate objs.size []).toArray.set! 0 (dedup (p.fns.toList.map (·.role))), open_ := p.fns.map (·.root), sites, calls := {}, grew := false, sure := false,
            said := (p.asks.toList.filter fun a => a.there && a.plain).map fun a => (a.role, a.text + 2),
@@ -171,6 +172,14 @@ def escape (role : Nat) (l : List Nat) : M Unit := do
   for o in l do
     if !(← get).outIn role o then modify fun s => { s with out := s.out.modify o (role :: ·), grew := true }
 
+/-- What can have failed at this step goes to whoever catches it there, and otherwise to whoever calls. -/
+def hurt (p : Program) (f at_ : Nat) (l : List Nat) : M Unit := do
+  let s ← get
+  let n := match (p.fn f).tries.find? fun (a, b, _, _) => a ≤ at_ && at_ < b with
+    | some (_, _, _, r) => (s.base[f]?).getD 0 + r
+    | none => s.retAt + p.fns.size + f
+  add n l
+
 def enter (p : Program) (f at_ d g : Nat) (self : Option (List Nat)) (args : List Arg) : M Unit := do
   let g := ((((p.fn f).copies[at_]?).getD []).lookup g).getD g
   let fn := p.fn g
@@ -188,6 +197,7 @@ def enter (p : Program) (f at_ d g : Nat) (self : Option (List Nat)) (args : Lis
       | some j => add (← reg g j) v
       | none => escape fn.role v
   add (← reg f d) (← look ((← get).retAt + g))
+  hurt p f at_ (← look ((← get).retAt + p.fns.size + g))
   let k := f * 1048576 + at_
   modify fun s => match s.calls[k]? with
     | some (l, o) => if l.contains g then s else { s with calls := s.calls.insert k (both_ [g] l, o), grew := true }
@@ -213,6 +223,7 @@ def leave (p : Program) (looks : Array (Option (Bool × Bool))) (f at_ d t : Nat
     let s ← get
     escape (p.fn f).role ((← look (← reg f r)).filter fun o => o != 0 && calls_ p s s.fuel_ [o] [])
   add (← reg f d) [0]
+  hurt p f at_ [0]
   let k := f * 1048576 + at_
   modify fun s => match s.calls[k]? with
     | some (_, true) => s
@@ -266,7 +277,8 @@ def step (p : Program) (looks : Array (Option (Bool × Bool))) (theres : Array B
         begin_ p looks own self f i d t args (mine.filter fun y => (((s.objs[y]?).bind (·.is)).isSome)) (some [0])
       else
       let (a, b) ← load p [x] (Flow.key p t)
-      if a.isEmpty && b.isEmpty && (← get).sure then escape (p.fn f).role [x]; leave p looks f i d t (args.map (·.1))
+      -- In a library it is only asked whether it can do that, unless somebody outside knows more about it.
+      if a.isEmpty && b.isEmpty && (← get).sure && !((p.fn f).quiet && (p.fn f).typed && !(← get).isOut x) then escape (p.fn f).role [x]; leave p looks f i d t (args.map (·.1))
       -- What an object has itself gets the object only if it says that it wants it.
       let (wants, others) := (← get) |> fun s => a.partition fun y => match ((s.objs[y]?).bind (·.is)) with | some g => (p.fn g).this | none => false
       begin_ p looks own self f i d t args others none
@@ -277,7 +289,7 @@ def step (p : Program) (looks : Array (Option (Bool × Bool))) (theres : Array B
       if let some (o, _) := args.head? then if !(← look (← reg f o)).contains 0 then return
     leave p looks f i d t (args.map (·.1))
   | .ret a => add ((← get).retAt + f) (← look (← reg f a))
-  | .fail a => escape (p.fn f).role (← look (← reg f a))
+  | .fail a => let v ← look (← reg f a); escape (p.fn f).role v; hurt p f i v
   | .sift d a k =>
     let s ← get
     let class_ := if k ≥ 4 then s.at_ (s.varAt + k - 4) else []
@@ -288,7 +300,9 @@ def step (p : Program) (looks : Array (Option (Bool × Bool))) (theres : Array B
     for (a, name) in args do if name != 0 && !(← look (← reg f a)).isEmpty then stays := true
     if stays then if let some o := (← get).maker[f * 1048576 + i]? then add (← reg f d) [o]
   | .mix d _ args => for a in args do add (← reg f d) (← look (← reg f a))
-  | .const .. | .work .. | .test .. | .branch .. | .jump .. | .wait => pure ()
+  | .work _ t _ | .test _ t _ => if (p.text t).head? == some 33 then hurt p f i [0]
+  | .wait => hurt p f i [0]
+  | .const .. | .branch .. | .jump .. => pure ()
 where
   store (l : List Nat) (k : Key) (v : List Nat) : M Unit := do
     for x in l do
@@ -313,7 +327,8 @@ def round (p : Program) (looks : Array (Option (Bool × Bool))) (theres : Array 
     if ((← get).open_[f]?).getD true then
       for r in [0:fn.params] do add (← reg f r) [0]
       escape fn.role (← look ((← get).retAt + f))
-    for (_, _, _, r) in fn.tries do add (← reg f r) [0]
+    -- Where the language does not say what can be done with what, anything can fail.
+    if !fn.typed then for (_, _, _, r) in fn.tries do add (← reg f r) [0]
     for i in [0:fn.code.size] do step p looks theres own self f i ((fn.code[i]?).getD .wait)
   -- What is outside can be looked into, apart from what a function holds on to: that is only there for the function itself.
   let s ← get

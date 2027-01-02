@@ -139,6 +139,15 @@ export const kinds = {
   drains: (n, t) => [['work', n, t], ['take', n + 1, 0, n], ['fill', 1, n, n + 1], ['fill', 0, n, n], ['ret', n]],
   /** Something new with what it is given first, and with what the function that it is given last makes of each of them. */
   iterate: (n, t, _, own = t) => [['make', n, own], ['read', n + 1, own], ['put', n, '^', n + 1], ['work', n + 2, t], ['move', n + 3, 0], ['apply', n + 4, n - 1, n + 3], ['fill', n, n + 2, n + 3], ['move', n + 3, n + 4], ['test', n + 5, 'more', n + 3], ['branch', n + 5, 5], ['ret', n]],
+  /**
+   * Whatever something in a library does that has nothing to do with the world outside, when nobody has written down more about it. It can call everything that it is given with everything that it
+   * has, as often as it likes and with what came back, ask everything what it says of itself, go on when something fails, put everything into everything, and give back any of it or something new.
+   */
+  any: (n, t, _, own) => {
+    const [r, c, w, all, x, y, m] = range(7).map((i) => n + i), loop = 5, calls = [...range(n).map((i) => ['apply', y, i, all, all, all]), ['send', y, all, 'toString/0'], ['send', y, all, 'hashCode/0'], ['send', y, all, 'equals/1', all], ['send', y, all, 'compareTo/1', all]].flatMap((s) => [s, ['mix', all, t, all, y]]);
+    const code = [['make', r, own], ['read', c, own], ['put', r, '^', c], ['work', w, t, ...range(n)], ['mix', all, t, ...range(n)], ['take', x, all, w], ['mix', all, t, all, x], ...calls, ...range(n).map((i) => ['fill', i, w, all]), ['fill', r, w, all]], end = code.length;
+    code.push(['test', m, 'more', all], ['branch', m, loop], ['mix', m, t, r, all], ['ret', m], ['mix', all, t, all, y], ['jump', end - n - 1]); code.tries = [[loop + 2, loop + 2 + calls.length, end + 4, y]]; return code;
+  },
   /** Gives back the same. */
   same: (n) => [['ret', 0]],
 };
@@ -167,9 +176,9 @@ function whole(p) {
   const fns = [...p.fns], vars = [...p.vars ?? []], fnAt = new Map(fns.map((f, i) => [f.name, i])), varAt = new Map(vars.map((v, i) => [v.name, i]));
   const made = new Set(['new', 'copy', 'each']), kin = (own) => p.kin?.[own] ?? ['list', p.classes?.pair ? 'pair' : 'list', 'map'];
   // With `#` after the kind, what is gone through is a list, of which only the numbered places count.
-  const nth = (s) => s[0] === 'take' ? ['nth', ...s.slice(1), '[#'] : s, like = (kind, ...l) => { const sorted = kind.endsWith('^'), k = kind.replace(/[#^]/g, ''); if (!kinds[k]) throw new Error('midair: no kind ' + k); const c = sorted ? ranked(kinds[k](...l), l[0], /^(join|copy)$/.test(k)) : kinds[k](...l); return kind.includes('#') ? c.map(nth) : c; };
+  const nth = (s) => s[0] === 'take' ? ['nth', ...s.slice(1), '[#'] : s, like = (kind, ...l) => { const sorted = kind.endsWith('^'), k = kind.replace(/[#^]/g, ''); if (!kinds[k]) throw new Error('midair: no kind ' + k); const c = sorted ? ranked(kinds[k](...l), l[0], /^(join|copy)$/.test(k)) : kinds[k](...l); return kind.includes('#') ? c.map(nth) : c; }, quiet = (kind) => kind.endsWith('^') || kind === 'any';
   const shared = new Map(), able = new Map(); // what there is to copy
-  const lib = (kind, name, n) => { const id = `${name}/${kind}/${n}`; if (!fnAt.has(id)) { fnAt.set(id, fns.length); shared.set(id, name); fns.push({ name: id, quiet: true, asked: name.includes('.('), typed: kind.endsWith('^'), params: n, code: like(kind, n, made.has(kind.replace(/[#^]/g, '')) ? name.split('.')[0] : name, kin(name.split('.')[0]), name.split('.')[0]) }); } return id; };
+  const lib = (kind, name, n) => { const id = `${name}/${kind}/${n}`; if (!fnAt.has(id)) { fnAt.set(id, fns.length); shared.set(id, name); const code = like(kind, n, made.has(kind.replace(/[#^]/g, '')) ? name.split('.')[0] : name, kin(name.split('.')[0]), name.split('.')[0]); fns.push({ name: id, quiet: true, asked: name.includes('.('), typed: quiet(kind), params: n, code, tries: code.tries ?? [] }); } return id; };
   const said = new Set(fns.flatMap((x) => x.code.filter((s) => s[0] === 'send').map((s) => s[3])));
   // Classes of the library: what can be called on something that it made. Each is an object that is there from the beginning.
   for (const [name, methods] of Object.entries(p.classes ?? {})) { vars.push({ name }); varAt.set(name, vars.length - 1); const code = [['make', 0, 'class']]; if (methods['(items)']) code.push(['put', 0, '(items)', 0]); for (const [m, what] of Object.entries(methods['(as)'] ? { ...p.classes[methods['(as)']], ...methods } : methods)) { if (!said.has(m) || m[0] === '(' && m !== '(next)') continue; const [kind, n = 1] = what.split('/'); const id = lib(p.numbered?.includes(name) ? kind + '#' : methods['(ranked)'] && +n > 1 && !/^(each|both|redo|weed|length|deep|alike|pick)/.test(kind) ? kind + '^' : kind, `${name}.${m}`, +n); if (!able.has(m)) able.set(m, []); able.get(m).push([name, id]); code.push(['func', 1, id], ['put', 0, m, 1]); } code.push(['write', name, 0], ['ret', 0]); fnAt.set(name + '/start', fns.length); fns.push({ name: name + '/start', params: 0, start: true, quiet: true, code }); }
