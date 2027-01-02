@@ -35,6 +35,17 @@
 
 A runtime binding reports capabilities and performs checked operations. It cannot decide that a change is safe on its own. The shared core handles dependency grouping, eligibility, conversion rules, release selection, commit, evidence and rejection. No language switches in those decisions.
 
+### What was found
+
+| Tried | Result |
+|---|---|
+| An analysis for each language | Worked for JavaScript, and would have been written again for each of the others, with its mistakes. Given up for [one form for every program](../languages.md). |
+| Bytecode as that form | Only the JVM's keeps classes and fields. Python's changes with every release, and JavaScript has none. So the form is our own, and translators are small. |
+| One updater in each language | Given up for one native library with a C interface ([engine](../../engine/README.md)). It runs the same WebAssembly as pages do, with `wasmi`. That is slower than native code, but the proven functions are the same bytes everywhere. |
+| New methods on the JVM | `redefineClasses` cannot add any. Hidden classes and nestmates cannot be reached by name from old code. What is new goes into classes of its own next to the old ones. |
+| Following the library of a language | Fine for small ones, hopeless for Scala's. A table of what each name does is smaller and can be read by a person. |
+| Waiting, for programs with one thread | A server on Node cannot stop a call that has begun. At first any overlap ended the attempt, and a busy server never got an update. Now requests wait for the few milliseconds, and only what cannot wait ends it. |
+
 ### When the component boundary is enough
 
 If a component owns no persistent state and all interaction crosses a stable interface, replace it as a unit. Its internal language can be opaque. If it owns state, retain the owner and replace behavior around it, or supply a checked conversion. A garbage collector can locate references and debug data can describe layouts. Neither explains the intended meaning of the data.

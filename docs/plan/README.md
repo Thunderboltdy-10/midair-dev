@@ -25,8 +25,8 @@
 | 1 · Shared core | **Done, and proven** for the functions that are shipped. [What is and is not proven](../../core/README.md). |
 | 2 · Real delivery | **Works, tested.** Signed releases with TUF, a decision on the disk that survives a stop at each step. |
 | 3 · Installed desktop | **Works** with an installer on Linux, Windows and macOS, each on both kinds of processor ([run](https://github.com/Thunderboltdy-10/midair-dev/actions/runs/53200358547), at 8f43213). |
-| 4 · Reliability and proof | **Begun.** The background can die before an update. A hundred updates in a row leave nothing behind ([test](../../test/binding/many.test.js)). [A second application](../../test/desktop/todo.js), TodoMVC with React as others have written it, is installed and updated twice on Linux x64. Long runs: not tried. |
-| 5 · Breadth | **Not begun.** |
+| 4 · Reliability and proof | **Begun.** The background can die before an update. A hundred updates in a row leave nothing behind ([test](../../test/binding/many.test.js)). [A second application](../../test/desktop/todo.js), TodoMVC with React as others have written it, is installed and updated twice on Linux x64. Runs over days are not part of the plan. |
+| 5 · Breadth | **Begun.** Servers in Python, Java, Kotlin, Scala and JavaScript, and pages in a browser, get signed updates while they are used. All languages share one analysis, written in Lean ([how](../languages.md)). |
 
 The installed run is [one program for all systems](../../test/desktop/installed.js). Somebody types and saves through the keyboard of the system. A release that cannot follow changes nothing. Another one comes while a save is stuck: it waits, typing goes on, and it goes in when the save is over (the stuck save is only tried on Linux and macOS). Window and background then behave in the new way, in the same processes, with the same connection, every key and each save once. Undo still works, and the next start without a network is the new version.
 
@@ -36,7 +36,13 @@ What this does not show: the applications are signed with test keys and not for 
 
 **Known limits.** One window. Only releases whose kept data means the same ([what that allows](../javascript.md#when-an-update-can-go-in-live)). [React](../javascript.md#react) works with function components only.
 
-**Next.** What real changes of real applications need most often, measured on their histories. Then a field that is added to something kept, and long runs.
+**Servers.** [One test for all languages](../../languages/test/server.test.js): four people ask all the time, two of them for answers that take a while. Three updates come, and the last takes back what the others brought. Each answer is from one version, nothing is counted twice or forgotten, and the process stays the same. The analysis gives the same answer in all five languages, for 13 edits that may go in and for 16 that must not.
+
+**Pages.** [A board and TodoMVC with React](../../test/web/page.test.js) are open in Chromium, Firefox and WebKit and get two releases each while somebody types. A piece of code that is not what was signed is not run.
+
+**Histories.** Every commit of a game and of an editor that others have written was built and compared with the one before. 2048: of 76, 19 make no difference, 7 could go in live, 49 wait for the next start, and one could not be read. ZenPen: of 86, 60, 11 and 15. Most that wait change HTML or styles, or what is kept. One more rule was tried, that an update may go in if what is kept *could* have come out like that. It would have gained about 10 of 66, and is a guess about what the developer means, so it was left out.
+
+**Next.** Pages and desktop applications on the shared analysis, HTML and styles that change live, more languages, and several processes of one server.
 
 ## When the core is ready for its first host
 

@@ -1,4 +1,6 @@
-# JavaScript and Electron
+# JavaScript in pages and in Electron
+
+Servers on Node use [what all languages share](languages.md). This page is about windows and pages, which still have an analysis of their own.
 
 What connects the [shared core](../core/README.md) to programs in JavaScript, and to installed Electron applications. It reads what the bundler wrote, so TypeScript, JSX and whatever else becomes JavaScript needs nothing of its own.
 
@@ -29,6 +31,10 @@ What a `useMemo` works out counts as kept, although React could work it out agai
 
 The first attempt was to follow React like any other code. It took far too long for half a megabyte, and the answer was always no: React keeps what it has shown and compares with it later, so every other word was something else that is kept.
 
+## Pages in a browser
+
+`js/web/pack.js` writes plain files for any web server. What runs, what decides and what looks for releases are all in the page. It checks the signatures and the plan itself, and runs no code that is not what was signed. `eval` is not used, so a strict `Content-Security-Policy` is fine, but it has to allow `'wasm-unsafe-eval'`. An open page looks for releases every few minutes, and when somebody comes back to it. HTML and styles do not change live yet, each tab is a program of its own, and nothing works without a network that did not before.
+
 ## What is taken as given
 
 The map follows values through the whole program and errs by seeing too much. Where it cannot follow, it refuses. These things it takes as given, and if one is not so, an update could be wrong:
@@ -43,7 +49,7 @@ The map follows values through the whole program and errs by seeing too much. Wh
 
 ## What was wrong before
 
-`test/binding/ways.test.js` has more than 180 small programs. In each, a number that is kept changes its unit, and the code gets to that number in another way. None of these updates may go in. When the list was first made, 23 of them did: by way of generators, iterators of one's own, getters, prototypes, functions that the language calls by itself (`valueOf`, `toJSON`, `then`), tagged templates, `Reflect`, a second view of the same bytes, and values that come back through a promise, an exception or a message to oneself. Another 13 were found later, when a real change of a real game was accepted although it should not have been: a function that had been given away was called by way of `.call`, as what goes through a list, or as what a timer waits for. The same programs with nothing but another text have to be accepted, so that the answer is not simply always no.
+`test/binding/ways.test.js` has some 240 small programs. In each, a number that is kept changes its unit, and the code gets to that number in another way. None of these updates may go in. When the list was first made, 23 of them did: by way of generators, iterators of one's own, getters, prototypes, functions that the language calls by itself (`valueOf`, `toJSON`, `then`), tagged templates, `Reflect`, a second view of the same bytes, and values that come back through a promise, an exception or a message to oneself. Another 13 were found later, when a real change of a real game was accepted although it should not have been: a function that had been given away was called by way of `.call`, as what goes through a list, or as what a timer waits for. The same programs with nothing but another text have to be accepted, so that the answer is not simply always no. All of them go through the shared analysis too. It lets none of them in that must not, and is too careful with sixteen, which the test names.
 
 Two mistakes in the hosts were found by running installed applications on slow machines: a message that came before the window listened was lost, and a process that died before it was connected kept every later update from going in. Both have their own test now.
 
@@ -52,6 +58,12 @@ Two mistakes in the hosts were found by running installed applications on slow m
 ```sh
 npm ci
 node --test "test/binding/*.test.js"
+```
+
+A page, with Playwright (`BROWSERS=chromium,firefox,webkit`, and `TODO` is the folder of TodoMVC's React example with its libraries):
+
+```sh
+node --test test/web/page.test.js
 ```
 
 The installed editor, on a machine with a desktop (Linux also needs `xvfb`, `xdotool` and `openbox`, and has to be run as root, because it installs a package and makes a user):

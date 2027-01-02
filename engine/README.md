@@ -1,5 +1,7 @@
 # The engine for every language that is not JavaScript
 
+How a language is added is in [docs/languages.md](../docs/languages.md).
+
 One native library (Rust, with a small C interface) that does everything that does not depend on the language: the disk of an installation, signed
 releases ([TUF](https://theupdateframework.io), with the `tough` library), when to look, the one that decides, and the counting of what is under way.
 It decides nothing itself. It carries the same bytes of the [core](../core/README.md) that every other host loads, and asks it.
@@ -27,7 +29,7 @@ What is given back starts with 1 if it went well, then four bytes with the lengt
 If the core cannot be asked, or work was counted wrongly, nothing is changed any more, nothing waits, and the program goes on as it is. `log` in the
 directory of the installation says what happened: results and names of parts, and nothing of what anybody does.
 
-**What is known.** A server in Python gets signed updates while requests are on their way (`languages/test/server.test.js`). One `begin` with its end takes
+**What is known.** Servers in Python, Java, Kotlin and Scala get signed updates while requests are on their way (`languages/test/server.test.js`). One `begin` with its end takes
 about 50 µs, because the core is interpreted (`cargo run --release --example speed`).
 
 **What is missing.** Several processes that are updated as one (the core can do it, and the desktop uses it, but this library only has one process so far).

@@ -8,6 +8,7 @@ Everything that Midair *decides* is in this folder, written once, in [Lean](http
 | `Midair/Member.lean` | For one process: what may begin, what is still going on, when the new code goes in. |
 | `Midair/Coord.lean` | For the whole application: one decision, for all processes. |
 | `Midair/Release.lean` | Whether a signed release is meant for this installation, and which version the disk says is installed after a stop at any moment. |
+| `Midair/Program.lean`, `Webs.lean`, `Flow.lean`, `Slice.lean`, `Describe.lean`, `Hash.lean` | From a program in [a form that knows no language](../docs/languages.md) to its map. |
 | `Midair/Data.lean`, `Map.lean`, `Api.lean` | How all of this is written as bytes, and the one way in. |
 
 ## What is proven
@@ -26,7 +27,7 @@ About the functions above, for any number of processes and any order of events. 
 
 ## What is not proven
 
-- **That a map is right.** The maps come from a program that reads the built code ([the one for JavaScript](../docs/javascript.md)). If it misses a way from the code to something that is kept, the proof is about the wrong thing. This is tested, not proven, and it has been wrong before.
+- **That a map is right.** For most languages the map is made here, by the functions in `Flow`, `Slice` and `Describe`, from what [a translator](../docs/languages.md) wrote down. They are written in Lean and shipped like the rest, but **there is no theorem about them yet**, and none about the translators. Pages and desktop applications still use [an older analysis](../docs/javascript.md). If a way from the code to something that is kept is missed, the proofs are about the wrong thing. This is tested, not proven, and it has been wrong before.
 - **That a host keeps its side.** What is expected of one is listed at the top of `Midair/System.lean`. That the JavaScript hosts do it is tested.
 - **That updates get through.** The theorems say that nothing wrong happens, not that something happens.
 - **The tools**: the compiler of Lean, our small step from its output to C (`Emit.lean`), clang, and the WebAssembly engine.
