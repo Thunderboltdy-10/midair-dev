@@ -1,0 +1,13 @@
+{
+  "about": "What Kotlin's library does by looking for things by their name, and what it builds on classes of the machine that are not followed. The rest of it is followed as a part of the program.",
+  "hidden": { "kotlin/internal/PlatformImplementations*": true, "kotlin/internal/jdk7/*": true, "kotlin/internal/jdk8/*": true, "kotlin/coroutines/jvm/internal/DebugMetadata*": true, "kotlin/coroutines/jvm/internal/ModuleNameRetriever*": true },
+  "values": ["kotlin/internal/PlatformImplementationsKt", "kotlin/coroutines/jvm/internal/DebugMetadataKt"],
+  "asks": { "kotlin/internal/PlatformImplementations.getMatchResultNamedGroup": {}, "kotlin/internal/PlatformImplementations.getSuppressed": {} },
+  "makes": {
+    "kotlin/jvm/internal/Intrinsics.areEqual": "equal same",
+    "kotlin/internal/PlatformImplementations.addSuppressed": "add error", "kotlin/coroutines/jvm/internal/DebugMetadataKt.getStackTraceElement": "new list",
+    "kotlin/collections/CollectionsKt.createListBuilder": "new list", "kotlin/collections/CollectionsKt.build": "same list",
+    "kotlin/collections/SetsKt.createSetBuilder": "new list", "kotlin/collections/SetsKt.build": "same list",
+    "kotlin/collections/MapsKt.createMapBuilder": "new map", "kotlin/collections/MapsKt.build": "same map"
+  }
+}

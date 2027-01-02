@@ -1,5 +1,5 @@
 // The same as in the other languages: [what is there, what happens, how it is read].
-export const FILE = 'Shop.scala', MAIN = 'Shop', LESS = new Set();
+export const FILE = 'Shop.scala', MAIN = 'Shop', LESS = new Set(['updatedWith', 'Future']);
 export const around = ([before, act, read = 'n']) => `package PACKAGE
 import com.sun.net.httpserver._
 import java.net.InetSocketAddress

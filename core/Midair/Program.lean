@@ -194,6 +194,8 @@ def Program.fn (p : Program) (f : Nat) : Fn := (p.fns[f]?).getD default
 def Program.askAt (p : Program) (f t : Nat) : Nat := (p.fn f).role * (p.texts.size + 1) + t
 def Program.table {α : Type} (p : Program) (none_ : α) (of : Ask → α) : Array α :=
   p.asks.foldl (fun a k => a.set! (k.role * (p.texts.size + 1) + k.text) (of k)) (Array.replicate (p.roles.length * (p.texts.size + 1)) none_)
+/-- `!` is before what can fail by itself, such as a place that is not there. `!=` is not that. -/
+def Program.fragile (p : Program) (t : Nat) : Bool := match p.text t with | 33 :: 61 :: _ => false | 33 :: _ => true | _ => false
 
 /-! ## Sets of numbers, in order -/
 

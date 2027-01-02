@@ -150,7 +150,6 @@ def effect (p : Program) (s : Flow) (known : Array (Option Ask)) (topics seen_ :
     { e with out := true, times := ts.map r, strange := k.isNone, shown := (k.map (·.shown)).getD false, keeps := (match k with | some k => if k.later then k.writes.map topic else [] | none => []), gos := sorted (e.gos ++ runs), hurts := if ((k.map (·.looks)).getD true) then sorted (e.gos ++ runs) else e.gos, risky := !(k.map (·.calm)).getD false,
              needs := e.needs ++ fs.map r ++ ps ++ (match k with | some k => if k.reads.any (fun t => (p.text t) == "*".toUTF8.toList) then most else k.reads.map topic | none => every),
              gives := e.gives ++ (match k with | some k => (if k.writes.any (fun t => (p.text t) == "*".toUTF8.toList) then most else k.writes.map topic) ++ (if k.looks then [] else ps) | none => every ++ ps) }
-  let fragile := fun (t : Nat) => match p.text t with | 33 :: _ => true | _ => false
   let base : Eff := { gives := (ins.gives.map r).toList, needs := ins.looks.map r, dst := ins.gives.map r, own := gos, hurts := gos }
   match ins with
   | .func _ g holds =>
@@ -169,7 +168,7 @@ def effect (p : Program) (s : Flow) (known : Array (Option Ask)) (topics seen_ :
     -- What comes from outside can be anything that got there.
     let os := if os.contains 0 then os ++ (List.range s.objs.size).filter (s.outIn (p.fn f).role) else os
     -- `!` is before what can fail by itself, such as a place that is not there.
-    { base with breaks := fragile t, needs := base.needs ++ (contents p s true false (fuel s) os (Array.replicate s.objs.size false) [] []).1 }
+    { base with breaks := p.fragile t, needs := base.needs ++ (contents p s true false (fuel s) os (Array.replicate s.objs.size false) [] []).1 }
   | .put o t _ => { base with gives := targets p s (p.fn f).role (s.at' (r o)) (Flow.key p t), lost := (s.at' (r o)).isEmpty }
   | .fill o _ _ => { base with gives := targets p s (p.fn f).role (s.at' (r o)) anyKey, lost := (s.at' (r o)).isEmpty }
   | .read _ g => { base with needs := [s.varAt + g] }
@@ -179,7 +178,7 @@ def effect (p : Program) (s : Flow) (known : Array (Option Ask)) (topics seen_ :
     outside { base with lost := gos.isEmpty && !out || odd l, needs := if gos.length == 1 && !out then [] else [r a], gos, binds := args l none ++ args l (some a) } p.texts.size (a :: l.map (·.1))
   | .send _ o t l =>
     outside { base with lost := gos.isEmpty && !out && !(((known[p.askAt f t]?).getD none).map (·.plain)).getD false || odd l, needs := if gos.length == 1 && !out then [] else r o :: (if gos.isEmpty then l.map (r ·.1) else []) ++ places p s (s.at' (r o)) (Flow.key p t), gos, binds := args l none ++ args l (some o) } t (o :: l.map (·.1))
-  | .test _ t _ => { base with breaks := fragile t }
+  | .test _ t _ => { base with breaks := p.fragile t }
   | .ask _ t l => outside { base with needs := [], gos } t (l.map (·.1))
   | _ => base
 

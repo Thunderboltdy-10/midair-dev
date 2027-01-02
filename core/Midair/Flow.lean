@@ -249,7 +249,7 @@ def begin_ (p : Program) (looks : Array (Option (Bool × Bool))) (own self : Opt
       -- Where it is sure that only functions are called, this is none, and so it is not called.
       if !any && !(p.fn f).typed && !(p.fn f).strict && (← get).sure then escape (p.fn f).role [x]; leave p looks f at_ d t (args.map (·.1))
 
-def step (p : Program) (looks : Array (Option (Bool × Bool))) (theres mines : Array Bool) (own self : Option Key) (f i : Nat) (ins : Ins) : M Unit := do
+def step (p : Program) (looks : Array (Option (Bool × Bool))) (theres mines plains : Array Bool) (own self : Option Key) (f i : Nat) (ins : Ins) : M Unit := do
   match ins with
   | .move d a => add (← reg f d) (← look (← reg f a))
   | .make d _ | .func d _ _ =>
@@ -270,15 +270,15 @@ def step (p : Program) (looks : Array (Option (Bool × Bool))) (theres mines : A
   | .send d o t args =>
     for x in ← look (← reg f o) do
       if x == 0 then
-        leave p looks f i d t (args.map (·.1))
+        if !((p.fn f).typed && (mines[p.askAt f t]?).getD false) then leave p looks f i d t (args.map (·.1))
         -- It can be something of ours that got there.
         let mine := (← load p [0] (Flow.key p t)).1
         let s ← get
         begin_ p looks own self f i d t args (mine.filter fun y => (((s.objs[y]?).bind (·.is)).isSome)) (some [0])
       else
       let (a, b) ← load p [x] (Flow.key p t)
-      -- In a library it is only asked whether it can do that, unless somebody outside knows more about it.
-      if a.isEmpty && b.isEmpty && (← get).sure && !((p.fn f).typed && ((p.fn f).quiet || (mines[p.askAt f t]?).getD false) && !(← get).isOut x) then escape (p.fn f).role [x]; leave p looks f i d t (args.map (·.1))
+      -- In a library it is only asked whether it can do that, unless somebody outside knows more about it. What everything can do, it does without anybody else.
+      if a.isEmpty && b.isEmpty && (← get).sure && !((p.fn f).typed && ((p.fn f).quiet || (mines[p.askAt f t]?).getD false || (plains[p.askAt f t]?).getD false) && !(← get).isOut x) then escape (p.fn f).role [x]; leave p looks f i d t (args.map (·.1))
       -- What an object has itself gets the object only if it says that it wants it.
       let (wants, others) := (← get) |> fun s => a.partition fun y => match ((s.objs[y]?).bind (·.is)) with | some g => (p.fn g).this | none => false
       begin_ p looks own self f i d t args others none
@@ -289,7 +289,7 @@ def step (p : Program) (looks : Array (Option (Bool × Bool))) (theres mines : A
       if let some (o, _) := args.head? then if !(← look (← reg f o)).contains 0 then return
     leave p looks f i d t (args.map (·.1))
   | .ret a => add ((← get).retAt + f) (← look (← reg f a))
-  | .fail a => let v ← look (← reg f a); escape (p.fn f).role v; hurt p f i v
+  | .fail a => let v ← look (← reg f a); if !(p.fn f).typed then escape (p.fn f).role v; hurt p f i v
   | .sift d a k =>
     let s ← get
     let class_ := if k ≥ 4 then s.at_ (s.varAt + k - 4) else []
@@ -300,7 +300,7 @@ def step (p : Program) (looks : Array (Option (Bool × Bool))) (theres mines : A
     for (a, name) in args do if name != 0 && !(← look (← reg f a)).isEmpty then stays := true
     if stays then if let some o := (← get).maker[f * 1048576 + i]? then add (← reg f d) [o]
   | .mix d _ args => for a in args do add (← reg f d) (← look (← reg f a))
-  | .work _ t _ | .test _ t _ => if (p.text t).head? == some 33 then hurt p f i [0]
+  | .work _ t _ | .test _ t _ => if p.fragile t then hurt p f i [0]
   | .wait => hurt p f i [0]
   | .const .. | .branch .. | .jump .. => pure ()
 where
@@ -316,7 +316,7 @@ def looksOf (p : Program) : Array (Option (Bool × Bool)) := p.table none fun a 
 
 def theresOf (p : Program) : Array Bool := p.table false (·.there)
 
-def round (p : Program) (looks : Array (Option (Bool × Bool))) (theres mines : Array Bool) : M Unit := do
+def round (p : Program) (looks : Array (Option (Bool × Bool))) (theres mines plains : Array Bool) : M Unit := do
   let own := callKey p "()"
   let self := callKey p "(self)"
   modify fun s => { s with grew := false }
@@ -327,9 +327,10 @@ def round (p : Program) (looks : Array (Option (Bool × Bool))) (theres mines : 
     if ((← get).open_[f]?).getD true then
       for r in [0:fn.params] do add (← reg f r) [0]
       escape fn.role (← look ((← get).retAt + f))
+      escape fn.role (← look ((← get).retAt + p.fns.size + f))
     -- Where the language does not say what can be done with what, anything can fail.
     if !fn.typed then for (_, _, _, r) in fn.tries do add (← reg f r) [0]
-    for i in [0:fn.code.size] do step p looks theres mines own self f i ((fn.code[i]?).getD .wait)
+    for i in [0:fn.code.size] do step p looks theres mines plains own self f i ((fn.code[i]?).getD .wait)
   -- What is outside can be looked into, apart from what a function holds on to: that is only there for the function itself.
   let s ← get
   for o in [1:s.objs.size] do
@@ -338,12 +339,12 @@ def round (p : Program) (looks : Array (Option (Bool × Bool))) (theres mines : 
       if let some g := (s.objs[o]?).bind (·.is) then
         if !(p.fn g).quiet && !((← get).open_[g]?).getD true then modify fun s => { s with open_ := s.open_.set! g true, grew := true }
 
-def rounds (p : Program) (looks : Array (Option (Bool × Bool))) (theres mines : Array Bool) : Nat → Flow → Option Flow
+def rounds (p : Program) (looks : Array (Option (Bool × Bool))) (theres mines plains : Array Bool) : Nat → Flow → Option Flow
   | 0, _ => none
-  | n + 1, s => let s := (round p looks theres mines |>.run s).2; if s.grew then rounds p looks theres mines n s else if s.sure then some s else rounds p looks theres mines n { s with sure := true }
+  | n + 1, s => let s := (round p looks theres mines plains |>.run s).2; if s.grew then rounds p looks theres mines plains n s else if s.sure then some s else rounds p looks theres mines plains n { s with sure := true }
 
 /-- Goes round until nothing new is found. `none` only if the program is too large. -/
-def flow (p : Program) : Option Flow := rounds p (looksOf p) (theresOf p) (p.table false (·.mine)) 10000 (start p)
+def flow (p : Program) : Option Flow := rounds p (looksOf p) (theresOf p) (p.table false (·.mine)) (p.table false (·.plain)) 10000 (start p)
 
 def Flow.at' (s : Flow) (n : Nat) : List Nat := (s.has[n]?).getD []
 def Flow.reg (s : Flow) (f r : Nat) : List Nat := s.at' ((s.base[f]?).getD 0 + r)

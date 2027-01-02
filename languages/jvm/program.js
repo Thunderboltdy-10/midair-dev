@@ -8,7 +8,7 @@ const rule = (table) => { const exact = new Map(), long = []; for (const [k, v] 
 const isSure = rule(LIB.sure), isValue = rule(LIB.values), about = rule(LIB.asks), makes = rule(LIB.makes), fails = (c) => /(Exception|Error|Throwable)$/.test(c), known_ = rule(LIB.families), family = (n) => known_(n) ?? (fails(n) && n.startsWith('java/') ? 'error' : undefined), isHidden = rule(LIB.hidden), isFace = rule(LIB.faces), isTame = rule(LIB.tame), isIdle = rule(LIB.idle), ALIAS = LIB.alias.map(([a, b]) => [new RegExp(a), b]), alias = (n) => ALIAS.reduce((n, [a, b]) => n.replace(a, b), n), STATIC = 8, ABSTRACT = 0x400, BRIDGE = 0x40;
 /** The parameters of a descriptor, and what comes back. */
 const types = (d) => { const out = []; let i = 1; const one = () => { const s = i; while (d[i] === '[') i++; if (d[i] === 'L') i = d.indexOf(';', i); i++; return d.slice(s, i); }; while (d[i] !== ')') out.push(one()); i++; return [out, one()]; };
-const wide = (t) => t === 'J' || t === 'D', nameOf = (t) => t[0] === 'L' ? t.slice(1, -1) : t, plainType = (t) => t.length === 1 || t[0] === 'L' && isValue(nameOf(t)) === true;
+const wide = (t) => t === 'J' || t === 'D', nameOf = (t) => t[0] === 'L' ? t.slice(1, -1) : t, OPEN = new Set(['java/lang/Enum', 'java/lang/Number', 'java/lang/CharSequence']), plainType = (t) => t.length === 1 || t[0] === 'L' && !OPEN.has(nameOf(t)) && isValue(nameOf(t)) === true;
 /** Only the machine can make one, so none of them is the program's. */
 const bare = (t) => plainType(t) && (t.length === 1 || t.startsWith('Ljava/'));
 const able = (f, key) => key in LIB.classes[f] || key in (LIB.classes[LIB.classes[f]['(as)']] ?? {});
@@ -47,15 +47,20 @@ export function program({ app, with: others = [], main }) {
     const fresh = () => tmp.n++, put = (...s) => { out.push(s); return out.length - 1; }, give = (op, ...a) => { const r = fresh(); put(op, r, ...a); return r; };
     let slot = 0; for (let i = 0; i < count; i++) { put('move', L + slot, i); slot += i >= count - ps.length && wide(ps[i - count + ps.length]) ? 2 : 1; }
     for (const f of extra.before ?? []) put(...f.map((x) => typeof x === 'function' ? x(fresh) : x));
+    /** The class that somebody wrote down here. */
+    const named = (o) => { for (let j = out.length; j-- > floor;) { const s = out[j]; if (s[1] !== o || /^(put|fill|write)$/.test(s[0])) continue; if (s[0] === 'move') { o = s[2]; continue; } return s[0] === 'const' && s[2].startsWith('class ') ? s[2].slice(6) : null; } return null; };
     // What the machine itself can fail at matters where somebody in the program catches it.
-    const sure = () => { const [a, b] = [out.at(-2), out.at(-1)]; return b?.[0] === 'const' && b[2] !== 'null' || b?.[0] === 'move' && (a?.[0] === 'work' && /^text/.test(a[2]) || a?.[0] === 'make'); }, there = (o) => { if (catches && !sure()) put('test', fresh(), '!is there', o); }, inside = (o, j) => { if (catches) { there(o); put('work', fresh(), '!in it', give('get', o, '[length'), j); } };
+    const sure = (o) => { for (let j = out.length; j-- > floor;) { const s = out[j]; if (/^(jump|branch|ret|fail)$/.test(s[0])) return false; if (s[1] !== o || /^(put|fill|write)$/.test(s[0])) continue; if (s[0] === 'move') { o = s[2]; continue; }
+      return full.has(o) || s[0] === 'make' || s[0] === 'func' || s[0] === 'const' && s[2] !== 'null' || s[0] === 'work' && /^text/.test(s[2]) || s[0] === 'read' && s[2].endsWith('.MODULE$'); } return o === L && itself; }, there = (o) => { if (catches && !sure(o)) put('test', fresh(), '!is there', o); }, inside = (o, j) => { if (catches) { there(o); put('work', fresh(), '!in it', give('get', o, '[length'), j); } };
     /** What somebody reads who turns this into a text. */
     const say = (r, t) => plainType(t) ? r : give('mix', 'says', r, give('send', r, 'toString/0'));
+    // Where the steps that come one after the other begin, what is always there, and whether this is what it was called on.
+    let floor = 0; const full = new Set(), itself = !(m.access & STATIC) && !body.ins.some((i) => i.op === 75 || i.op === 58 && i.a[0] === 0);
     const starts = new Set([0, ...body.ins.flatMap((i) => i.cases ? [i.other, ...i.cases.map((x) => x[1])] : i.op >= 153 && i.op <= 168 || i.op >= 198 && i.op <= 201 ? i.a : []), ...body.tries.map((t) => t.at)]);
     const reach = (pc, st) => { if (!state.has(pc)) state.set(pc, st.slice()); }; let st = []; state.set(0, st); for (const t of body.tries) if (!state.has(t.at)) state.set(t.at, [{ w: 1 }]);
     for (let k = 0; k < body.ins.length; k++) { const i = body.ins[k], a = i.a, op = i.op;
       if (starts.has(i.pc) || st === null) { if (state.has(i.pc)) st = state.get(i.pc).slice(); else if (st === null) { at.set(i.pc, out.length); continue; } }
-      at.set(i.pc, out.length);
+      at.set(i.pc, out.length); if (starts.has(i.pc)) floor = out.length;
       const top = (n = 0) => S + st.length - 1 - n, pop = () => { st.pop(); return S + st.length; }, push = (w = 1, u) => { st.push({ w, u }); return S + st.length - 1; }, res = (t) => t === 'V' ? fresh() : push(wide(t) ? 2 : 1), jump = (pc) => { reach(pc, st); fix.push([put('jump', 0), pc]); }, branch = (r, pc) => { reach(pc, st); fix.push([put('branch', r, 0), pc]); };
       const constant = (x) => { if (x && typeof x === 'object') { if ('int' in x) return `${x.int}`; if ('long' in x) return `${x.long}L`; if ('float' in x) return `${x.float}f`; if ('double' in x) return `${x.double}d`; if ('string' in x) return JSON.stringify(x.string); if ('class' in x) return `class ${x.class}`; return JSON.stringify(x); } return String(x); };
       const work = (n, text, w = 1) => { const args = []; for (let j = 0; j < n; j++) args.unshift(pop()); const r = fresh(); put('work', r, text, ...args); put('move', push(w), r); }, load = (r, w) => put('move', push(w), r), swap = (order) => { const t = order.map((n) => [give('move', top(n)), st[st.length - 1 - n]]); return t; };
@@ -81,14 +86,15 @@ export function program({ app, with: others = [], main }) {
       else if (op === 192) { if (catches) put('work', fresh(), `!is a ${a[0].class}`, top()); continue; } else if (op === 193) work(1, `is a ${a[0].class}`); else if (op === 194 || op === 195) put('ask', fresh(), know('(lock)', {}), pop());
       else if (op >= 182 && op <= 186) { const t = a[0], [args, back] = types(t.desc), r = []; for (let j = args.length; j--;) r.unshift(pop()); const w = () => push(wide(back) ? 2 : 1), d = fresh(); let done = true;
         if (op === 186) { indy(c, c.boots[t.boot], t, r, args, d, give, put, fresh, name, say); }
-        else if (op === 184 && back === 'V' && isSure(`${t.owner}.${t.name}`)) continue; else if (op === 184) { const f = method(t.owner, t.name, t.desc); if (f?.[1].code) { need(f[0], f[1]); put('call', d, fname(f[0], t.name, t.desc), ...r); } else if (f) put('ask', d, know('native ' + fname(f[0], t.name, t.desc)), ...r); else outside(t, args, null, r, d, give, put, fresh, say); }
+        else if (op === 184 && back === 'V' && isSure(`${t.owner}.${t.name}`)) continue; else if (op === 184) { const f = makes(`${t.owner}.${t.name}`) && !own.has(t.owner) ? null : method(t.owner, t.name, t.desc); if (f?.[1].code) { need(f[0], f[1]); put('call', d, fname(f[0], t.name, t.desc), ...r); } else if (f) put('ask', d, know('native ' + fname(f[0], t.name, t.desc)), ...r); else outside(t, args, null, r, d, give, put, fresh, say, named); }
         else { const self = pop(); if (t.name !== '<init>') there(self);
-          if (t.name === '<init>') { const f = method(t.owner, t.name, t.desc); if (f) { need(f[0], f[1]); put('call', d, fname(f[0], '<init>', t.desc), self, ...r); } else if (family(t.owner)) { if (r.length && LIB.classes[family(t.owner)]['(ranked)'] && nameOf(args.at(-1)) === 'java/util/Comparator') put('put', self, '.order', r.pop()); if (r.length) put('lib', fresh(), family(t.owner) === 'list' || family(t.owner) === 'map' ? 'join' : 'change', `${family(t.owner)}.new`, self, ...r.map((x, j) => say(x, args[j]))); } else { const x = fresh(); if (t.owner === 'java/lang/Object' || t.owner === 'java/lang/Record' || t.owner === 'java/lang/Enum') continue; if (fails(t.owner)) put('work', x, `new ${t.owner}`, ...r); else if (isIdle(t.owner)) continue; else if (isValue(t.owner)) put('lib', x, 'any', `list.${t.owner}.new`, self, ...r); else put('ask', x, know(`${t.owner}.<init>`, about(`${t.owner}.<init>`) ?? (isValue(t.owner) ? {} : undefined)), ...r);
+          if (t.name === '<init>') { const f = method(t.owner, t.name, t.desc); if (f) { need(f[0], f[1]); put('call', d, fname(f[0], '<init>', t.desc), self, ...r); } else if (family(t.owner)) { if (r.length && LIB.classes[family(t.owner)]['(ranked)'] && nameOf(args.at(-1)) === 'java/util/Comparator') put('put', self, '.order', r.pop()); if (r.length) put('lib', fresh(), family(t.owner) === 'list' || family(t.owner) === 'map' ? 'join' : 'change', `${family(t.owner)}.new`, self, ...r.map((x, j) => /^(text|error)$/.test(family(t.owner)) ? say(x, args[j]) : x)); } else { const x = fresh(); if (t.owner === 'java/lang/Object' || t.owner === 'java/lang/Record' || t.owner === 'java/lang/Enum') continue; if (fails(t.owner)) put('work', x, `new ${t.owner}`, ...r); else if (isIdle(t.owner)) continue; else if (isValue(t.owner)) put('lib', x, 'any', `list.${t.owner}.new`, self, ...r); else put('ask', x, know(`${t.owner}.<init>`, about(`${t.owner}.<init>`) ?? (isValue(t.owner) ? {} : undefined)), ...r);
               // It is only now what it is, in every place where it was put before.
               for (let j = 0; j < st.length; j++) if (st[j].u !== undefined && st[j].u === lastNew(body, k, st)) put('move', S + j, x); } continue; }
           const f = method(t.owner, t.name, t.desc);
           if (op === 183) { if (f?.[1].code) { need(f[0], f[1]); put('call', d, fname(f[0], t.name, t.desc), self, ...r); } else put('ask', d, know(`${t.owner}.${t.name}`, about(`${t.owner}.${t.name}`)), self, ...r); }
           else if (f) { calls.add(t.name + t.desc); put('send', d, self, mine(`.${t.name}${t.desc}`), ...r); } else outside(t, args, self, r, d, give, put, fresh, say); }
+        if (op !== 186 && (family(t.owner) === 'text' || t.owner.startsWith('java/lang/') && isValue(t.owner))) full.add(d);
         if (back !== 'V') put('move', w(), d); }
       else throw new Error(`midair: instruction ${op} in ${name}`);
       const n = body.ins[k + 1]; if (n && starts.has(n.pc)) { if (state.has(n.pc)) { /* it has been seen with the same things on the stack */ } else state.set(n.pc, st.slice()); } }
@@ -103,12 +109,18 @@ export function program({ app, with: others = [], main }) {
   const calls = new Set(), via = {}, need = (c, m) => { use(c); const n = fname(c, m.name, m.desc); if (!made.has(n)) { made.add(n); todo.push([c, m, n]); } };
 
   /** A method of the machine, or of something that only it knows. */
-  const outside = (t, args, self, r, d, give, put, fresh, say) => {
+  const outside = (t, args, self, r, d, give, put, fresh, say, named) => {
     // What a class of the program has from above belongs to the class above.
     if (cls(t.owner) && self !== null) { const c = cls(t.owner), l = [...strange(c), ...strangers(c)], n = `.${t.name}`; t = { ...t, owner: l.find((u) => family(u) || about(u + n)) ?? l.find((u) => isValue(u)) ?? l[0] ?? 'java/lang/Object' }; }
     if (wrap(t, args, self, r, d, give, put)) return;
+    // What a trait of the library prepares in an object of ours is nothing if it only works something out.
+    if (t.name === '$init$' && isValue(t.owner)) return;
+    // Who gives a class to the machine can get objects of it that nobody has made here.
+    if (args.includes('Ljava/lang/Class;') && /^java\/(lang\/Enum|util\/EnumSet)\.(valueOf|allOf)$/.test(`${t.owner}.${t.name}`)) {
+      const e = named(r[0]), m = e && method(e, 'values', `()[L${e};`); if (!m) { put('ask', d, know(`${t.owner}.${t.name}`), ...r); return; }
+      need(m[0], m[1]); const all = give('call', fname(m[0], 'values', m[1].desc)); if (t.name === 'allOf') { put('lib', d, 'copy', 'list', all); return; } if (catches) put('work', fresh(), '!in it', r[1]); put('take', d, all, r[1]); return; }
     if (family(t.owner) === 'error' && t.owner !== 'java/lang/Throwable') t = { ...t, owner: 'java/lang/Throwable' };
-    const id = `${t.owner}.${t.name}`, key = `${alias(t.name)}/${r.length}`, known = about(id), make = makes(id), calls = [...args, ...self === null || t.owner.endsWith('$') ? [] : [`L${t.owner};`]].some((a) => !/^\[*Ljava\/lang\/Object;$/.test(a) && !bare(a.replace(/^\[+/, ''))), back = types(t.desc)[1], plainBack = back.replace(/^\[+/, '');
+    const id = `${t.owner}.${t.name}`, key = `${alias(t.name)}/${r.length}`, known = about(id), make = makes(id), calls = [...args, ...self === null || t.owner.endsWith('$') ? [] : [`L${t.owner};`]].some((a) => !/^\[*Ljava\/lang\/Object;$/.test(a) && !bare(a.replace(/^\[+/, '')) && !(a === 'Ljava/lang/Number;' && !faced.has('java/lang/Number'))), back = types(t.desc)[1], plainBack = back.replace(/^\[+/, '');
     if (t.owner[0] === '[' && t.name === 'clone') { put('lib', d, 'copy', 'array', self); return; }
     if (t.owner === 'java/lang/System' && t.name === 'arraycopy') { put('lib', d, 'join', 'array.copy', r[2], r[0]); return; }
     if (t.owner === 'java/lang/String' && t.name === 'format' || t.name === 'printf') r = [...r, give('send', give('take', r.at(-1), give('const', 'each')), 'toString/0')];
@@ -122,7 +134,7 @@ export function program({ app, with: others = [], main }) {
     if (f && !able(f, key) && !/^(toString|hashCode|equals|getClass|compareTo)\//.test(key)) { put('lib', d, 'any', `${f}.${t.name}`, self, ...r); return; }
     if (catches && f && !/^(append|contains|containsKey|containsValue|equals|getOrDefault|getOrElse|put|indexOf|lastIndexOf|addListener|forEach|foreach|map|filter)$/.test(t.name) && !(/^(map|dict)$/.test(f) && t.name === 'get') && r.length + /^(next|remove|pop|element|getFirst|getLast|orElseThrow|get)$/.test(t.name)) put('work', fresh(), '!' + key, self, ...r);
     if (f || t.owner === 'java/lang/Object' || t.owner === 'java/lang/Iterable' || t.owner === 'java/util/Iterator' || t.owner === 'java/util/Map$Entry' || faced.has(t.owner) || isFace(t.owner)) {
-      know(key, f || t.owner.startsWith('java/util/') || t.owner === 'java/lang/Object' ? { plain: !!asks[key]?.plain || isValue(t.owner) } : known); put('send', d, self, key, ...r); if (same && r.length && f) { const h = give('send', r[0], 'hashCode/0'), e = give('send', r[0], 'equals/1', r[0]); put('fill', self, h, e); } return; }
+      know(key, f || t.owner.startsWith('java/util/') || t.owner === 'java/lang/Object' || t.owner === 'java/lang/Iterable' ? { plain: !!asks[key]?.plain || isValue(t.owner) } : known); put('send', d, self, key, ...r); if (same && r.length && f) { const h = give('send', r[0], 'hashCode/0'), e = give('send', r[0], 'equals/1', r[0]); put('fill', self, h, e); } return; }
     put('ask', d, know(id, known), self, ...r);
   };
   const faced = new Set(), strangers = (c) => ups(c).flatMap((u) => cls(u) ? strangers(cls(u)) : [u]);
