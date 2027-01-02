@@ -336,7 +336,7 @@ class Fn {
       if (d === 'Date') return a.length ? this.work('new Date', ...a) : this.ask('new Date', []); if (d === 'Function') return this.lost(n);
       if (d === 'Promise') { const p = this.made('promise'); this.give('apply', a[0], this.settle(p, 'value'), this.settle(p, 'error')); return p; }
       const k = LIB.news[d]; if (!k) return this.ask('new ' + d, a); if (k === 'work') return this.work('new ' + d, ...a); if (k === 'error') { const e = this.made('error', d); this.put(e, 'message', a[0] ?? this.const('')); if (a[1] !== undefined) this.spread(e, a[1]); return e; }
-      const [kind, cls] = k.split(' '); if (!a.length) return this.made(cls); if (d === 'Map' || d === 'WeakMap' || d === 'Object') { const m = this.made(cls); this.give('lib', 'join', cls + '.new', m, this.lib(d === 'Object' ? 'flat' : 'flat#', 'array.pairs', a[0])); return m; } return this.lib(kind, `${cls}.new`, ...a);
+      const [kind, cls] = k.split(' '); if (!a.length) return this.made(cls); if (d === 'Object') return this.give('mix', d, a[0], this.made(cls)); if (d === 'Map' || d === 'WeakMap') { const m = this.made(cls); this.give('lib', 'join', cls + '.new', m, this.lib('flat#', 'array.pairs', a[0])); return m; } return this.lib(kind, `${cls}.new`, ...a);
     }
     const f = this.expr(c), o = this.give('make', c.type === 'Identifier' ? c.name : 'new'); this.do('put', o, '^', this.get(f, 'prototype')); this.give('send', o, 'constructor', ...a); return o;
   }

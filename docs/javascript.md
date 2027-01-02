@@ -40,7 +40,7 @@ The first attempt was to follow React like any other code. It took far too long 
 The map follows values through the whole program and errs by seeing too much. Where it cannot follow, it refuses. These things it takes as given, and if one is not so, an update could be wrong:
 
 - **What is on the screen is not worked out again**, except with React. Text that the old version has written stays until the program writes it anew.
-- **What outside code keeps** is only seen for the parts of the system that are listed in `KEPT` in `js/build/map.js`: classes, attributes, storage, styles, the tree of the page, and bytes. A native module with a memory of its own is not seen.
+- **What outside code keeps** is only seen for the parts of the system that are listed in `asks` in `languages/js/library.json`: classes, attributes, storage, styles, the tree of the page, and bytes. A native module with a memory of its own is not seen.
 - **A name of something in the page stands in the program.** With `element[name]` the program may reach any field of a page whose name it writes somewhere. It is taken as given that it does not put the name together from pieces or get it from elsewhere.
 - **The document is not reached in a hidden way.** `document.title` is not the title of something in a list, unless the program could have the document under another name too, such as `element.ownerDocument`.
 - **React may show things again at any time.** It says so itself. An effect that counts how often something was shown would count one more.

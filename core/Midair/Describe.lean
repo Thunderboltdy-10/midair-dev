@@ -278,14 +278,28 @@ def describe (given : Program) (show_ : Bool) : Option Answer := do
       let fns := (List.range n).filter fun f => (r[f]?).getD false
       let r := l.slice names fns (cs.toList.map (·.place)) (fns.flatMap fun f => ((List.range (p.fn f).code.size).filter fun i => let e := l.eff f i; e.out && !e.shown || e.lost && !(p.fn f).typed).map ((l.from_[f]?).getD 0 + ·))
       some { r with text := Hash.short r.text, open_ := true } else none
-    let mut once : Array (Option Result) := Array.replicate cs.size none
+    -- Those who can get to the same functions change the same things in the same way, apart from where they begin. That too is asked once for all of them, and what it is asked with is in the order of the
+    -- one whose name comes first.
+    let mut sets : Std.HashMap (List Nat) (Nat × List Nat) := {}
+    for x in [0:n] do
+      if wild || (p.fn x).start || !(s.open_[x]?).getD true then continue
+      let fns := l.reachOf x
+      let key := sorted fns
+      match sets[key]? with
+      | some (y, _) => if Name.lt ((names.fns[x]?).getD []) ((names.fns[y]?).getD []) then sets := sets.insert key (x, fns)
+      | none => sets := sets.insert key (x, fns)
+    -- What a function holds on to is written down with it.
+    let holds_ := ((List.range s.objs.size).flatMap fun o => (s.of o).filterMap fun (k, x) => if k ≥ p.texts.size + 2 then some x else none).foldl (fun a x => a.set! x true) (Array.replicate l.places false)
+    let mut once : Std.HashMap (Nat × Nat) Result := {}
     for x in [0:n] do
       let fn := p.fn x
       if !(fn.start || (s.open_[x]?).getD true) then continue
       let fns := l.reachOf x
+      let (first_, order) := if fn.start then (x, fns) else if wild then (n, every) else (sets[sorted fns]?).getD (x, fns)
       let itself := if fn.start then l.reachOf x (·.own) else []
       let mut fills := Array.replicate l.places false
       let mut asks := []
+      let mut last : List (Nat × State × Result) := []
       for f in fns do
         for i in [0:(p.fn f).code.size] do
           let e := l.eff f i
@@ -295,15 +309,28 @@ def describe (given : Program) (show_ : Bool) : Option Answer := do
       for c in [0:cs.size] do
         let cell := (cs[c]?).getD default
         if !(fills[cell.place]?).getD false then continue
-        let r ← match if whole_.isSome then whole_ else if wild && !fn.start then (once[c]?).getD none else none with
-          | some r => pure r
+        let r ← match if whole_.isSome then whole_ else if fn.start then none else once[(first_, c)]? with
+          | some r => do
+            if show_ && !r.text.isEmpty then shown := (role fn.role (p.text fn.name ++ str "()"), cell.name, r.from_ x) :: shown
+            pure r
           | none => do
-            let r := { l with lives := true }.slice names (if wild && !fn.start then every else fns) [cell.place] []
-            let r := if show_ || r.text.isEmpty then r else { r with text := Hash.short r.text }
-            if wild && !fn.start then once := once.set! c (some r)
+            let l := { l with lives := true }
+            let s := l.closure order [cell.place] []
+            -- Things that belong together have the same said about them, and it is written down once.
+            match if (holds_[cell.place]?).getD true then none else last.find? fun (d, t, _) => s.like t cell.place d with
+            | some (_, _, r) =>
+              if show_ && !r.text.isEmpty then shown := (role fn.role (p.text fn.name ++ str "()"), cell.name, r.from_ x) :: shown
+              if !fn.start then once := once.insert (first_, c) r
+              pure r
+            | none => do
+            let r := l.said names order s
+            if show_ && !r.text.isEmpty then shown := (role fn.role (p.text fn.name ++ str "()"), cell.name, r.text) :: shown
+            let r := if r.text.isEmpty then r else { r with text := Hash.short r.text }
+            if !r.text.isEmpty && !(holds_[cell.place]?).getD true then last := (cell.place, s, r) :: last.take 3
+            if !fn.start then once := once.insert (first_, c) r
             pure r
         if r.text.isEmpty then continue
-        if show_ then shown := (role fn.role (p.text fn.name ++ str "()"), cell.name, r.text) :: shown
+        let r := if fn.start then r else { r with text := r.from_ x }
         begun := begun.modify c ((x, r) :: ·)
       if fn.start && !fn.quiet then
         let r := whole_.getD (l.slice names fns [] asks)

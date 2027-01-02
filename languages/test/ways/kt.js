@@ -133,4 +133,7 @@ export const WAYS = {
   'a value class': ['@JvmInline value class V(val k: Int)', 'n += V(AMOUNT).k'],
   'coerceAtMost': ['', 'n += 50.coerceAtMost(AMOUNT)'],
   'shl': ['', 'n += 1 shl (AMOUNT % 31)'],
+  'the greatest of them does it': ['class Thing(val k: Int) { fun add() { n += k * AMOUNT } }\nval l = mutableListOf(Thing(1), Thing(2))', 'l.maxByOrNull { it.k }!!.add()'],
+  'what something is kept under does it': ['class Thing(val k: Int) { fun add() { n += k * AMOUNT } }\nval m = mutableMapOf<Thing, Int>()', 'if (m.isEmpty()) m.getOrPut(Thing(2)) { 1 }; m.keys.forEach { it.add() }'],
+  'a collection of the program that is put into another': ['class Mine : AbstractList<Int>() { override val size = 1; override fun get(index: Int) = AMOUNT }', 'n += ArrayList(Mine())[0]'],
 };

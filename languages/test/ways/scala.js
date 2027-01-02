@@ -1,5 +1,5 @@
 // The same as in the other languages: [what is there, what happens, how it is read].
-export const FILE = 'Shop.scala', MAIN = 'Shop', LESS = new Set(['updatedWith', 'Future']);
+export const FILE = 'Shop.scala', MAIN = 'Shop', LESS = new Set(['updatedWith', 'Future', 'a collection of the program that is added to another']);
 export const around = ([before, act, read = 'n']) => `package PACKAGE
 import com.sun.net.httpserver._
 import java.net.InetSocketAddress
@@ -131,4 +131,10 @@ export const WAYS = {
   'an object without a name': ['trait I { def k: Int }', 'val i = new I { def k = AMOUNT }; n += i.k'],
   'min': ['', 'n += (50 min AMOUNT)'],
   'a big number': ['var b = BigInt(0)', 'b += AMOUNT', 'b.toInt'],
+  'an own error that nobody catches': ['case class E(k: Int) extends Exception("no")', 'n += AMOUNT; if (n > 100000) throw E(n)'],
+  'what was put in last does it': ['class Thing(val k: Int) { def add(): Unit = n += k * AMOUNT }; val l = scala.collection.mutable.ArrayBuffer[Thing]()', '(l += new Thing(2)).last.add()'],
+  'the first that may be there does it': ['class Thing(val k: Int) { def add(): Unit = n += k * AMOUNT }; val l = scala.collection.mutable.ArrayBuffer(new Thing(2))', 'l.headOption.foreach(_.add())'],
+  'what something is kept under does it': ['class Thing(val k: Int) { def add(): Unit = n += k * AMOUNT }; val m = scala.collection.mutable.HashMap[Thing, Int]()', 'if (m.isEmpty) m.addOne(new Thing(2) -> 1).put(new Thing(1), 3); m.keys.foreach(_.add())'],
+  'what one of them is called does it': ['class Thing(val k: Int) { def add(): Unit = n += k * AMOUNT }; val l = List(new Thing(2), new Thing(4))', 'l.groupBy((t) => t).keys.foreach(_.add())'],
+  'a collection of the program that is added to another': ['class Mine extends Iterable[Int] { def iterator: Iterator[Int] = Iterator.single(AMOUNT) }', 'val l = mutable.ArrayBuffer[Int](); l ++= new Mine; n += l.last'],
 };

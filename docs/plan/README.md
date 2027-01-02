@@ -42,7 +42,9 @@ What this does not show: the applications are signed with test keys and not for 
 
 **Histories.** Every commit of a game and of an editor that others have written was built and compared with the one before. 2048: of 76, 19 make no difference, 7 could go in live, 49 wait for the next start, and one could not be read. ZenPen: of 86, 60, 11 and 15. Most that wait change HTML or styles, or what is kept. One more rule was tried, that an update may go in if what is kept *could* have come out like that. It would have gained about 10 of 66, and is a guess about what the developer means, so it was left out.
 
-**Next.** Pages and desktop applications on the shared analysis, HTML and styles that change live, more languages, and several processes of one server.
+**Tables and ways.** What is known of each library is [checked against the language itself](../languages.md#tables-are-checked-against-the-language), more than 4900 calls, and more than 650 small programs try every way from the code to one number that is kept. Pages and desktop applications use the same analysis as the servers.
+
+**Next.** More languages (Ruby, .NET, and what compiles to WebAssembly), HTML and styles that change live, and several processes of one server.
 
 ## When the core is ready for its first host
 

@@ -1,7 +1,7 @@
 name: web
 on:
-  push: { paths: ["js/**", "core/out/**", "examples/board/**", "examples/todo/**", "test/web/**", "package-lock.json", ".github/workflows/web.yml"] }
-  pull_request: { paths: ["js/**", "core/out/**", "examples/board/**", "examples/todo/**", "test/web/**", "package-lock.json", ".github/workflows/web.yml"] }
+  push: { paths: ["js/**", "languages/link.js", "languages/js/**", "core/out/**", "examples/board/**", "examples/todo/**", "test/web/**", "package-lock.json", ".github/workflows/web.yml"] }
+  pull_request: { paths: ["js/**", "languages/link.js", "languages/js/**", "core/out/**", "examples/board/**", "examples/todo/**", "test/web/**", "package-lock.json", ".github/workflows/web.yml"] }
 concurrency: { group: "web-${{ github.ref }}", cancel-in-progress: true }
 permissions: { contents: read }
 jobs:

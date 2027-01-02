@@ -235,4 +235,8 @@ export const WAYS = {
   'which one is taken out': ['l = [1] * 2000', 'state["n"] += l.pop(AMOUNT)'],
   'where something is': ['l = list(range(2000))', 'state["n"] += l.index(AMOUNT)'],
   'the other way round': ['', 'l = [5, AMOUNT]\nl.sort(reverse=AMOUNT > 500)\nstate["n"] += l[0]'],
+  'the greatest of them does it': ['class Thing:\n    def __init__(self, k): self.k = k\n    def add(self): state["n"] += self.k * AMOUNT\nl = [Thing(1), Thing(2)]', 'max(l, key=lambda t: t.k).add()'],
+  'the first when they are sorted does it': ['class Thing:\n    def __init__(self, k): self.k = k\n    def add(self): state["n"] += self.k * AMOUNT\nl = [Thing(1), Thing(2)]', 'sorted(l, key=lambda t: -t.k)[0].add()'],
+  'what something is kept under does it': ['class Thing:\n    def __init__(self, k): self.k = k\n    def add(self): state["n"] += self.k * AMOUNT\nd = {Thing(2): 1}', 'for t in d: t.add()'],
+  'what something was put under when nothing was there does it': ['class Thing:\n    def __init__(self, k): self.k = k\n    def add(self): state["n"] += self.k * AMOUNT\nd = {}', 'if not d: d.setdefault(Thing(2), 1)\nlist(d.keys())[0].add()'],
 };

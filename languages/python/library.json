@@ -1,7 +1,7 @@
 {
   "classes": {
     "list": { "(items)": 1, "append": "add/2", "pop": "drop/2", "insert": "add/3", "remove": "drop/3", "clear": "change/1", "reverse": "change/1", "sort": "drop/4", "extend": "join/2", "copy": "copy/1", "index": "deep/3", "count": "deep/3", "(next)": "look/1" },
-    "dict": { "(items)": 1, "get": "pick/3", "setdefault": "put/3", "pop": "drop/2", "clear": "change/1", "update": "join/2", "copy": "copy/1", "keys": "keys/1", "values": "copy/1", "items": "pairs/1", "(next)": "keys/1" },
+    "dict": { "(items)": 1, "get": "pick/3", "setdefault": "put/3", "pop": "drop/2", "clear": "change/1", "update": "join/2", "copy": "copy/1", "keys": "keys/1", "values": "copy/1", "items": "pairs/1", "(next)": "look/1" },
     "set": { "(items)": 1, "add": "change/2", "discard": "drop/2", "remove": "drop/2", "pop": "change/1", "clear": "change/1", "update": "join/2", "copy": "copy/1", "union": "copy/2", "intersection": "copy/2", "difference": "copy/2", "(next)": "look/1" },
     "tuple": { "(items)": 1, "index": "deep/3", "count": "deep/3", "(next)": "look/1" },
     "queue": { "(items)": 1, "put": "add/2", "put_nowait": "add/2", "get": "await/3", "get_nowait": "change/1", "empty": "length/1", "full": "length/1", "qsize": "length/1", "task_done": "same/1", "join": "same/1" },

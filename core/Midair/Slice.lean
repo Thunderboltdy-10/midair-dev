@@ -1,5 +1,6 @@
 import Midair.Flow
 import Midair.Hash
+import Std.Data.HashMap
 import Midair.Webs
 /-!
 # What a program does to each thing that it keeps
@@ -113,7 +114,11 @@ def targets (p : Program) (s : Flow) (role : Nat) (l : List Nat) (k : Key) : Lis
   sorted (l.flatMap fun o => if o == 0 then (s.beyond p k (some role)).map (·.2.2)
     else match s.fieldAt[o * width p + k]? with | some n => [n] | none => [])
 
-def effect (p : Program) (s : Flow) (known : Array (Option Ask)) (topics seen_ : List Nat) (f i : Nat) (ins : Ins) : Eff :=
+/-- The same, without going anywhere where nothing is. -/
+def inside (p : Program) (s : Flow) (all up : Bool) (n : Nat) (l : List Nat) : List Nat × List Nat :=
+  if l.isEmpty then ([], []) else contents p s all up n l (Array.replicate s.objs.size false) [] []
+
+def effect (p : Program) (s : Flow) (n : Nat) (known : Array (Option Ask)) (topics seen_ : List Nat) (f i : Nat) (ins : Ins) : Eff :=
   let r := fun x => (s.base[f]?).getD 0 + x
   let at_ := s.has.size
   let topic := fun t => at_ + t
@@ -138,18 +143,18 @@ def effect (p : Program) (s : Flow) (known : Array (Option Ask)) (topics seen_ :
     let fn := fun o => later && (((s.objs[o]?).bind (·.is)).isSome)
     -- Where a field of something outside is looked at or changed, what the program put into other fields of it does not matter. The names of what it reads say what does.
     let given := if (k.map (·.there)).getD false then l.drop 1 else l
-    let (ps, os) := contents p s false true (fuel s) ((union (given.map fun a => s.at' (r a))).filter fun o => !fn o) (Array.replicate s.objs.size false) [] []
+    let (ps, os) := inside p s false true n ((union (given.map fun a => s.at' (r a))).filter fun o => !fn o)
     -- What belongs to a library of the language is the same for everybody, and nobody outside puts something else there.
     let fixed := os.flatMap fun o => match s.objs[o]? with | some x => if (p.fn x.fn).quiet && (p.fn x.fn).start then (s.of o).map (·.2) else [] | none => []
     let ps := if fixed.isEmpty then ps else ps.filter fun n => !fixed.contains n
     -- Whoever can do anything can also be what something of ours waits for, such as a click that the program itself makes.
-    let any := match k with | none => true | some k => k.reads.any (fun t => (p.text t) == "*".toUTF8.toList)
+    let any := match k with | none => true | some k => k.reads.any (fun t => (p.text t) == [42])
     -- And nobody outside of one process calls a function that is in another one.
     let runs := ((if any then os ++ (List.range s.objs.size).filter s.isOut else if later then [] else os).filterMap fun o => ((s.objs[o]?).bind (·.is))).filter fun g => !(p.fn g).quiet && (p.fn g).role == (p.fn f).role
     let (fs, ts) := if (k.map (·.timer)).getD false then l.partition (fun a => !(s.at' (r a)).isEmpty) else (l, [])
     { e with out := true, times := ts.map r, strange := k.isNone, shown := (k.map (·.shown)).getD false, keeps := (match k with | some k => if k.later then k.writes.map topic else [] | none => []), gos := sorted (e.gos ++ runs), hurts := if ((k.map (·.looks)).getD true) then sorted (e.gos ++ runs) else e.gos, risky := !(k.map (·.calm)).getD false,
-             needs := e.needs ++ fs.map r ++ ps ++ (match k with | some k => if k.reads.any (fun t => (p.text t) == "*".toUTF8.toList) then most else k.reads.map topic | none => every),
-             gives := e.gives ++ (match k with | some k => (if k.writes.any (fun t => (p.text t) == "*".toUTF8.toList) then most else k.writes.map topic) ++ (if k.looks then [] else ps) | none => every ++ ps) }
+             needs := e.needs ++ fs.map r ++ ps ++ (match k with | some k => if k.reads.any (fun t => (p.text t) == [42]) then most else k.reads.map topic | none => every),
+             gives := e.gives ++ (match k with | some k => (if k.writes.any (fun t => (p.text t) == [42]) then most else k.writes.map topic) ++ (if k.looks then [] else ps) | none => every ++ ps) }
   let base : Eff := { gives := (ins.gives.map r).toList, needs := ins.looks.map r, dst := ins.gives.map r, own := gos, hurts := gos }
   match ins with
   | .func _ g holds =>
@@ -168,7 +173,7 @@ def effect (p : Program) (s : Flow) (known : Array (Option Ask)) (topics seen_ :
     -- What comes from outside can be anything that got there.
     let os := if os.contains 0 then os ++ (List.range s.objs.size).filter (s.outIn (p.fn f).role) else os
     -- `!` is before what can fail by itself, such as a place that is not there.
-    { base with breaks := p.fragile t, needs := base.needs ++ (contents p s true false (fuel s) os (Array.replicate s.objs.size false) [] []).1 }
+    { base with breaks := p.fragile t, needs := base.needs ++ (inside p s true false n os).1 }
   | .put o t _ => { base with gives := targets p s (p.fn f).role (s.at' (r o)) (Flow.key p t), lost := (s.at' (r o)).isEmpty }
   | .fill o _ _ => { base with gives := targets p s (p.fn f).role (s.at' (r o)) anyKey, lost := (s.at' (r o)).isEmpty }
   | .read _ g => { base with needs := [s.varAt + g] }
@@ -200,6 +205,7 @@ def alive (f : Fn) : Nat → List Nat → Array Bool → Array Bool
 
 def prepare_ (p : Program) (s : Flow) : Look := Id.run do
   let known : Array (Option Ask) := p.table none some
+  let n := fuel s
   -- What only one process can get at, such as the page that is shown, is nothing that an unknown call in another one can change.
   let mine := fun r => p.asks.toList.filter (·.role == r)
   let topics := ((List.range p.roles.length).map fun r => sorted ((mine r).flatMap fun k => k.reads ++ k.writes)).toArray
@@ -213,7 +219,7 @@ def prepare_ (p : Program) (s : Flow) : Look := Id.run do
     let seen_ := (shows[(p.fn f).role]?).getD []
     let mut l := #[]
     let live := alive (p.fn f) (code.size * ((p.fn f).tries.length + 3) + 2) [0] (Array.replicate code.size false)
-    for i in [0:code.size] do l := l.push (if (live[i]?).getD false then effect p s known ts seen_ f i ((code[i]?).getD .wait) else {})
+    for i in [0:code.size] do l := l.push (if (live[i]?).getD false then effect p s n known ts seen_ f i ((code[i]?).getD .wait) else {})
     effs := effs.push l
     from_ := from_.push total
     total := total + code.size
@@ -402,7 +408,12 @@ structure Named where
   fns : Array Name
   /-- Objects that are kept. Of all others only what is done with them matters, and not where they are made. -/
   kept : Array Bool := #[]
+  /-- What several functions that can be called in one place are called, where that is written down only once. -/
+  sets : Std.HashMap (List Nat) Name := {}
 deriving Inhabited
+
+/-- Those that can be called in one place. What they are called decides the order, and not where they are written. -/
+def Named.all (names : Named) (gos : List Nat) : Name := (gos.map fun g => (names.fns[g]?).getD []).mergeSort (fun a b => !Name.lt b a) |>.flatMap (· ++ [124])
 
 def Look.write (l : Look) (names : Named) (s : State) (f i : Nat) (n : Names) : Name × Names :=
   let base := (l.s.base[f]?).getD 0
@@ -410,7 +421,7 @@ def Look.write (l : Look) (names : Named) (s : State) (f i : Nat) (n : Names) : 
   let e := l.eff f i
   let t := l.p.text
   let into := fun (d : Nat) (n : Names) => let (x, n) := reg (has d) d n; (x ++ [61], n)
-  let fnNames := (e.gos.map fun g => (names.fns[g]?).getD []).mergeSort (fun a b => !Name.lt b a) |>.flatMap (· ++ [124])
+  let fnNames := match e.gos with | [] => [] | [_] => names.all e.gos | l => (names.sets[l]?).getD (names.all l)
   let risk := if (l.caught f i).isSome && !e.out && e.gos.any (fun g => (l.asks[g]?).getD false) then str " may fail" else []
   let site := fun (_ : Nat) => (names.sites[(l.s.maker[f * 1048576 + i]?).getD 0]?).getD []
   let call := fun (d : Nat) (self : Option Nat) (args : List Arg) (out : Name) =>
@@ -502,7 +513,12 @@ structure Result where
   needs : List Nat
   /-- It asks somebody outside, or lets others run. -/
   open_ : Bool
+  /-- The functions that are in it, in their order. -/
+  order : List Nat := []
 deriving Inhabited
+
+/-- Where somebody begins in what is the same for several of them. -/
+def Result.from_ (r : Result) (x : Nat) : Name := r.text ++ str " from " ++ (match r.order.findIdx? (· == x) with | some k => digits k | none => [45])
 
 /-- Everything that can be come to, in the order in which it is come to. -/
 def walk (leads : Nat → List Nat) : Nat → List Nat → Array Bool → List Nat → List Nat × Array Bool
@@ -510,18 +526,24 @@ def walk (leads : Nat → List Nat) : Nat → List Nat → Array Bool → List N
   | _ + 1, [], seen, out => (out.reverse, seen)
   | n + 1, f :: rest, seen, out => if (seen[f]?).getD true then walk leads n rest seen out else walk leads n (leads f ++ rest) (seen.set! f true) (f :: out)
 
-/-- What matters for these places and these steps, or nothing if no step does. -/
-def Look.slice (l : Look) (names : Named) (fns : List Nat) (need : List Nat) (on : List Nat) : Result := Id.run do
-  let s0 : State := { need := need.foldl (fun a n => a.set! n true) (Array.replicate l.places false), on := on.foldl (fun a n => a.set! n true) (Array.replicate l.total false), acts := ((List.range l.p.fns.size).map fun f => on.any fun n => (l.from_[f]?).getD 0 ≤ n && n < (l.from_[f]?).getD 0 + (l.p.fn f).code.size).toArray, follows := Array.replicate l.p.fns.size false, due := Array.replicate l.p.fns.size true, more := true }
-  let s := close l fns (l.places + l.total + 2) s0
+/-- What matters for these places and these steps. -/
+def Look.closure (l : Look) (fns : List Nat) (need : List Nat) (on : List Nat) : State := close l fns (l.places + l.total + 2) { need := need.foldl (fun a n => a.set! n true) (Array.replicate l.places false), on := on.foldl (fun a n => a.set! n true) (Array.replicate l.total false), acts := ((List.range l.p.fns.size).map fun f => on.any fun n => (l.from_[f]?).getD 0 ≤ n && n < (l.from_[f]?).getD 0 + (l.p.fn f).code.size).toArray, follows := Array.replicate l.p.fns.size false, due := Array.replicate l.p.fns.size true, more := true }
+
+/-- Do these two say the same? What was asked about, which is at `c` and at `d`, is not in any text. -/
+def State.like (s t : State) (c d : Nat) : Bool := s.on == t.on && (s.need == t.need || s.need.size == t.need.size && (s.need.set! c true).set! d true == (t.need.set! c true).set! d true)
+
+/-- What matters, written down, or nothing if no step does. -/
+def Look.said (l : Look) (names : Named) (fns : List Nat) (s : State) : Result := Id.run do
   let mut out := []
   let mut seen := Array.replicate l.places false
+  let mut needs := []
   let mut open_ := false
   -- A function that is only called, or given to somebody who calls it, is known by its place in this text. Only what is kept has to have its name.
   let steps := fun f => (List.range (l.p.fn f).code.size).any fun i => s.is ((l.from_[f]?).getD 0 + i)
   let keeps := fun (o : Nat) => (names.kept[o]?).getD true
   -- They come in the order in which something that matters leads to them, so that what does not matter cannot move them.
-  let on := (Array.range l.p.fns.size).map steps
+  let on := fns.foldl (fun a f => if steps f then a.set! f true else a) (Array.replicate l.p.fns.size false)
+  if !on.any id then return { text := [], needs := [], open_ := false }
   let steps := fun f => (on[f]?).getD false
   let used := fns.filter steps
   let leads := fun f => (((l.effs[f]?).getD #[]).toList.zipIdx).flatMap fun (e, i) => if s.is ((l.from_[f]?).getD 0 + i) then e.gos.filter steps else []
@@ -532,6 +554,16 @@ def Look.slice (l : Look) (names : Named) (fns : List Nat) (need : List Nat) (on
   for (f, i) in used.zipIdx do called := called.set! f (digits i)
   for f in [0:l.p.fns.size] do if ((l.s.sites[f]?).getD []).any keeps then called := called.set! f ((names.fns[f]?).getD [])
   let names : Named := { names with fns := called, sites := names.sites.mapIdx fun o n => if keeps o then n else match (l.s.objs[o]?).bind (·.is) with | some g => (called[g]?).getD [] | none => str "-" }
+  let mut names := names
+  for f in fns do
+    for i in [0:(l.p.fn f).code.size] do
+      if !s.is ((l.from_[f]?).getD 0 + i) then continue
+      let gos := (l.eff f i).gos
+      if gos.length > 1 && !names.sets.contains gos then
+        let k := 64 :: digits names.sets.size ++ [124]
+        out := (k ++ str " is " ++ names.all gos ++ [10]) :: out
+        names := { names with sets := names.sets.insert gos k }
+  let mut first_ := true
   for f in fns do
     let base := (l.from_[f]?).getD 0
     let size := (l.p.fn f).code.size
@@ -540,8 +572,11 @@ def Look.slice (l : Look) (names : Named) (fns : List Nat) (need : List Nat) (on
     for i in steps do
       let e := l.eff f i
       if e.out || (match (l.p.fn f).code[i]? with | some .wait => true | _ => false) then open_ := true
-      for n in e.needs do if n ≥ l.s.varAt then seen := seen.set! n true
-    out := (if out.isEmpty then str "begin:\n" else (names.fns[f]?).getD [] ++ str ":\n") :: out
+      for n in e.needs do if n ≥ l.s.varAt && !(seen[n]?).getD true then seen := seen.set! n true; needs := n :: needs
+    out := (if first_ then str "begin:\n" else (names.fns[f]?).getD [] ++ str ":\n") :: out
+    first_ := false
     out := l.print names s f :: out
-  return { text := out.reverse.flatten, needs := (List.range l.places).filter fun n => (seen[n]?).getD false, open_ }
+  return { text := out.reverse.flatten, needs := sorted needs, open_, order := used }
+/-- What matters for these places and these steps, or nothing if no step does. -/
+def Look.slice (l : Look) (names : Named) (fns : List Nat) (need : List Nat) (on : List Nat) : Result := l.said names fns (l.closure fns need on)
 end Midair.Slice

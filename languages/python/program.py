@@ -135,8 +135,8 @@ class Function:
         a = self.const(what or ast.unparse(self.now)); r = self.reg(); self.do("put", r, "?", a); return r
 
     def work(self, text, *args):
-        said = self.among("==", args[1], args[0]) if text in ("in", "not in") else [x for a in args for x in self.among("+" if text == "sum" else "<", a)] if text in ("min", "max", "sum") else []
-        r = self.give("mix" if text in ("+", "*", "|", "&", "-", "min", "max", "sum") else "work", text, *args, *said); self.asked(r, text, *args)
+        said = self.among("==", args[1], args[0]) if text in ("in", "not in") else [x for a in args for x in self.among("<", a)] if text in ("min", "max") else []
+        r = self.give("mix" if text in ("+", "*", "|", "&", "-") else "work", text, *args, *said); self.asked(r, text, *args)
         if text in ("in", "not in"):
             if "__contains__" in self.p.methods: at = self.do("branch", r, 0); self.do("send", r, args[1], "__contains__", args[0]); self.here(at)
         return r
@@ -144,6 +144,10 @@ class Function:
         for m in SAYS.get(text, []):
             l = args[::-1] if m[0] == "<" else args; m = m.lstrip("<")
             if m in self.p.methods and l: at = self.do("branch", r, 0); self.do("send", r, l[0], m, *l[1:]); self.here(at)
+    def pick(self, text, l, more, by):
+        """One of these, or of what is in the only one. Which one depends on all of them, and on what they have been asked."""
+        said = [x for a in (l if len(l) == 1 else [self.lit("list", [(self.const(i), x) for i, x in enumerate(l)])]) for x in self.among("+" if text == "sum" else "<", a)]; k = self.work("one of", *l, *more, *by, *said)
+        return self.give("mix", text, k, *([self.give("take", l[0], k)] if len(l) == 1 else l), *more, *(said if text == "sum" else []))
     def among(self, text, o, x=None):
         """The same, with what is in something."""
         if not any(m.lstrip("<") in self.p.methods for m in SAYS[text]): return []
@@ -433,7 +437,7 @@ class Function:
             self.do("put", o, k, v)
         else:
             if "__setitem__" in self.p.methods: self.give("send", o, "__setitem__", k, v)
-            self.do("fill", o, k, v)
+            self.do("fill", o, k, v); self.under(o, t.slice, k)
     def fetch(self, t, o, k):
         if isinstance(t, ast.Attribute): return self.attr(o, t.attr)
         r = self.give("get", o, k) if isinstance(k, str) else self.give("take", o, k)
@@ -528,7 +532,13 @@ class Function:
     def e_List(self, e, kind="list"): return self.lit(kind, [(self.const(i), [self.expr(x.value)] if isinstance(x, ast.Starred) else self.expr(x)) for i, x in enumerate(e.elts)])
     def e_Tuple(self, e): return self.e_List(e, "tuple")
     def e_Set(self, e): return self.e_List(e, "set")
-    def e_Dict(self, e): return self.lit("dict", [(self.key(k) if k else None, self.expr(v) if k else [self.expr(v)]) for k, v in zip(e.keys, e.values)])
+    def e_Dict(self, e):
+        l = [(k, self.key(k) if k else None, self.expr(v) if k else [self.expr(v)]) for k, v in zip(e.keys, e.values)]; d = self.lit("dict", [x[1:] for x in l])
+        for k, r, _ in l: self.under(d, k, r)
+        return d
+    def under(self, d, k, r):
+        """What something is kept under is in it too, and not only the name of it."""
+        if k and not isinstance(k, (ast.Constant, ast.JoinedStr)): self.do("fill", d, r, r)
     def comp(self, e, kind, put):
         d = self.give("make", kind); self.do("put", d, "^", self.give("read", kind)); self.gen(e, 0, lambda: put(d)); return d
     def gen(self, e, k, put):
@@ -541,7 +551,8 @@ class Function:
     def e_GeneratorExp(self, e):
         if id(e) not in self.p.eager: self.lost()
         return self.e_ListComp(e)
-    def e_DictComp(self, e): return self.comp(e, "dict", lambda d: self.do("fill", d, self.expr(e.key), self.expr(e.value)))
+    def pair(self, d, e): k = self.expr(e.key); self.do("fill", d, k, self.expr(e.value)); self.under(d, e.key, k)
+    def e_DictComp(self, e): return self.comp(e, "dict", lambda d: self.pair(d, e))
     def e_Lambda(self, e):
         t = self.to; n = ast.unparse(t) if t is not None and not isinstance(t, str) else t or ""
         if any(x.id in a for x in ast.walk(e) if isinstance(x, ast.Name) for a in self.alias): return self.lost()
@@ -598,8 +609,10 @@ class Function:
             if failing(d): a = args(); o = self.give("make", "error"); self.do("put", o, "^", self.const("the " + d)); self.do("put", o, "args", self.lit("tuple", [(self.const(i), x) for i, x in enumerate(a)])); return o
             by = []
             if d in ("min", "max", "sorted") and any(k.arg == "key" for k in e.keywords): by = self.each_calls([self.walked(self.expr(e.args[0])), [self.expr(k.value) for k in e.keywords if k.arg == "key"][0]])
-            a = args() + [x for _, x in named()] + by; kind = LIB["calls"].get(d)
-            if kind and not kind.startswith(("work", "kind", "length")) or d in ("sum", "min", "max", "any", "all", "map", "filter"): a = [self.walked(x) for x in a]
+            a = args(); k = named()
+            if d in ("min", "max", "sum") and a: n = 1 if d == "sum" else len(a); return self.pick(d, [self.walked(x) for x in a[:n]], a[n:] + [x for w, x in k if w != "key"], by)
+            a += [x for _, x in k] + by; kind = LIB["calls"].get(d)
+            if kind and not kind.startswith(("work", "kind", "length")) or d in ("any", "all", "map", "filter"): a = [self.walked(x) for x in a]
             if d == "sorted": a += self.among("<", a[0])
             if kind == "work": return self.work(d, *a)
             if kind == "kind": return self.give("work", d, *a)

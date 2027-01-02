@@ -1,22 +1,26 @@
 // A program for the Java virtual machine, in the form that every language is brought into (core/Midair/Program.lean). It starts from what every compiler
 // for that machine puts out, so it does not matter which language that was. A class of a library that comes with the program is part of the program.
 // What belongs to the machine itself is in libraries/, and so is what is known of libraries that are too intertwined to be followed.
-import fs from 'node:fs'; import { createHash } from 'node:crypto'; import { fileURLToPath } from 'node:url'; import { readClass, classpath } from './classfile.js';
+import fs from 'node:fs'; import { createHash } from 'node:crypto'; import { fileURLToPath } from 'node:url'; import { readClass, classpath } from './classfile.js'; import { calls } from '../link.js';
 const LIB = {}; for (const f of fs.readdirSync(new URL('libraries/', import.meta.url)).sort()) for (const [k, v] of Object.entries(JSON.parse(fs.readFileSync(new URL('libraries/' + f, import.meta.url), 'utf8')))) LIB[k] = Array.isArray(v) ? [...LIB[k] ?? [], ...v] : typeof v === 'object' ? { ...LIB[k], ...v } : v;
-const rule = (table) => { const exact = new Map(), long = []; for (const [k, v] of Array.isArray(table) ? table.map((k) => [k, true]) : Object.entries(table)) if (k.endsWith('*')) long.push([k.slice(0, -1), v]); else exact.set(k, v); long.sort((a, b) => b[0].length - a[0].length); return (n) => exact.get(n) ?? long.find(([k]) => n.startsWith(k))?.[1]; };
+export const rule = (table) => { const exact = new Map(), long = []; for (const [k, v] of Array.isArray(table) ? table.map((k) => [k, true]) : Object.entries(table)) if (k.endsWith('*')) long.push([k.slice(0, -1), v]); else exact.set(k, v); long.sort((a, b) => b[0].length - a[0].length); return (n) => exact.get(n) ?? long.find(([k]) => n.startsWith(k))?.[1]; };
 /** What a compiler puts in to be sure of something that the language has promised. Errors that nobody expects are not considered anywhere. */
 const isSure = rule(LIB.sure), isValue = rule(LIB.values), about = rule(LIB.asks), makes = rule(LIB.makes), fails = (c) => /(Exception|Error|Throwable)$/.test(c), known_ = rule(LIB.families), family = (n) => known_(n) ?? (fails(n) && n.startsWith('java/') ? 'error' : undefined), isHidden = rule(LIB.hidden), isFace = rule(LIB.faces), isTame = rule(LIB.tame), isIdle = rule(LIB.idle), ALIAS = LIB.alias.map(([a, b]) => [new RegExp(a), b]), alias = (n) => ALIAS.reduce((n, [a, b]) => n.replace(a, b), n), STATIC = 8, ABSTRACT = 0x400, BRIDGE = 0x40;
 /** The parameters of a descriptor, and what comes back. */
 const types = (d) => { const out = []; let i = 1; const one = () => { const s = i; while (d[i] === '[') i++; if (d[i] === 'L') i = d.indexOf(';', i); i++; return d.slice(s, i); }; while (d[i] !== ')') out.push(one()); i++; return [out, one()]; };
 const wide = (t) => t === 'J' || t === 'D', nameOf = (t) => t[0] === 'L' ? t.slice(1, -1) : t, OPEN = new Set(['java/lang/Enum', 'java/lang/Number', 'java/lang/CharSequence']), plainType = (t) => t.length === 1 || t[0] === 'L' && !OPEN.has(nameOf(t)) && isValue(nameOf(t)) === true;
+/** A number or a text, in which nothing can be found and which nobody can call. Whoever it comes from, it is only that. */
+const simple = (t) => t.length === 1 && t !== 'V' || /^Ljava\/lang\/(String|Integer|Long|Short|Byte|Double|Float|Boolean|Character);$/.test(t);
 /** Only the machine can make one, so none of them is the program's. */
+/** What can be a class of the program that the library goes through. */
+const isWalked = (t) => /^L(java\/(lang\/Iterable|util\/(Abstract|Sequenced|Sorted|Navigable)?(Collection|List|Set|Queue|Deque|Iterator|Map))|scala\/collection\/((im)?mutable\/)?(Abstract|Sorted|Linear|Indexed)?(IterableOnce|Iterable|Iterator|Seq|Set|Buffer|Map));$/.test(t);
 const bare = (t) => plainType(t) && (t.length === 1 || t.startsWith('Ljava/'));
-const able = (f, key) => key in LIB.classes[f] || key in (LIB.classes[LIB.classes[f]['(as)']] ?? {});
+const able = (f, key) => LIB.classes[f][key] ?? LIB.classes[LIB.classes[f]['(as)']]?.[key], calls_ = (kind, n) => calls(kind.split('/')[0], n);
 /** Errors that the machine and its library find by themselves. What a method says that it can do has to do with the world outside. */
 const expected = (t) => /(Exception|Error|Throwable)$/.test(t) && !/(IO|Interrupted|Execution|Timeout|SQL|FileNotFound|UnknownHost|Socket|Connect|ClassNotFound|NoSuchMethod|NoSuchField|CloneNotSupported|URISyntax|GeneralSecurity|NoSuchAlgorithm)Exception$/.test(t);
 /** What only works something out, and always can. */
 const steady = (t, args) => t.owner === 'java/lang/String' ? !/^(charAt|substring|subSequence|codePointAt|repeat|format|split|matches|replaceAll|replaceFirst)$/.test(t.name) : !/Exact$/.test(t.name) && args.every((a) => a.length === 1 || a === 'Ljava/lang/Object;');
-const BARE = new Set(['new', 'copy', 'flat', 'same']);
+const BARE = new Set(['new', 'copy', 'copy&', 'flat', 'same']);
 
 /** @param {{app: string[], with?: string[], main?: string}} o directories and archives with the program, and those that it was built with */
 export function program({ app, with: others = [], main }) {
@@ -45,15 +49,15 @@ export function program({ app, with: others = [], main }) {
   const translate = (c, m, name, extra = {}) => {
     const body = m.code(), out = [], [ps] = types(m.desc), isStatic = m.access & STATIC, count = ps.length + (isStatic ? 0 : 1), L = count, S = L + body.locals, tmp = { n: S + body.stack + 2 }, at = new Map(), state = new Map(), fix = [];
     const fresh = () => tmp.n++, put = (...s) => { out.push(s); return out.length - 1; }, give = (op, ...a) => { const r = fresh(); put(op, r, ...a); return r; };
-    let slot = 0; for (let i = 0; i < count; i++) { put('move', L + slot, i); slot += i >= count - ps.length && wide(ps[i - count + ps.length]) ? 2 : 1; }
+    let slot = 0; for (let i = 0; i < count; i++) { if (i >= count - ps.length && simple(ps[i - count + ps.length])) put('work', L + slot, 'plain', i); else put('move', L + slot, i); slot += i >= count - ps.length && wide(ps[i - count + ps.length]) ? 2 : 1; }
     for (const f of extra.before ?? []) put(...f.map((x) => typeof x === 'function' ? x(fresh) : x));
     /** The class that somebody wrote down here. */
     const named = (o) => { for (let j = out.length; j-- > floor;) { const s = out[j]; if (s[1] !== o || /^(put|fill|write)$/.test(s[0])) continue; if (s[0] === 'move') { o = s[2]; continue; } return s[0] === 'const' && s[2].startsWith('class ') ? s[2].slice(6) : null; } return null; };
     // What the machine itself can fail at matters where somebody in the program catches it.
-    const sure = (o) => { for (let j = out.length; j-- > floor;) { const s = out[j]; if (/^(jump|branch|ret|fail)$/.test(s[0])) return false; if (s[1] !== o || /^(put|fill|write)$/.test(s[0])) continue; if (s[0] === 'move') { o = s[2]; continue; }
+    const sure = (o) => { for (let j = out.length; j-- > floor;) { const s = out[j]; if (/^(jump|branch|ret|fail)$/.test(s[0])) return false; if (s[1] !== o || /^(put|fill|write)$/.test(s[0])) continue; if (s[0] === 'move') { o = s[2]; continue; } if (s[2] === 'plain') { o = s[3]; continue; }
       return full.has(o) || s[0] === 'make' || s[0] === 'func' || s[0] === 'const' && s[2] !== 'null' || s[0] === 'work' && /^text/.test(s[2]) || s[0] === 'read' && s[2].endsWith('.MODULE$'); } return o === L && itself; }, there = (o) => { if (catches && !sure(o) && !asked(o)) put('test', fresh(), '!is there', o); }, inside = (o, j) => { if (catches) { there(o); put('work', fresh(), '!in it', give('get', o, '[length'), j); } };
     /** Where a register got what is in it before this step: the register that it comes from, and the step that wrote this one. */
-    const origin = (o, j) => { while (j-- > floor) { const s = out[j]; if (s[1] !== o || /^(put|fill|write|jump|branch|ret|fail)$/.test(s[0])) continue; if (s[0] !== 'move') return `${o} ${j}`; o = s[2]; } return `${o} -`; };
+    const origin = (o, j) => { while (j-- > floor) { const s = out[j]; if (s[1] !== o || /^(put|fill|write|jump|branch|ret|fail)$/.test(s[0])) continue; if (s[0] === 'move') o = s[2]; else if (s[2] === 'plain') o = s[3]; else return `${o} ${j}`; } return `${o} -`; };
     /** Whether it has just been found out that this is of that class. */
     const asked = (o, c) => { const me = origin(o, out.length); for (let j = out.length; j-- > floor;) { const s = out[j]; if (s[0] !== 'branch') continue; const t = out.findLastIndex((x, k) => k < j && x[0] === 'work' && x[1] === s[1]); if (t < floor || out[t][2] !== '== 0') continue;
       const at_ = origin(out[t][3], t), q = out[+at_.split(' ')[1]]; if (q?.[0] === 'work' && (c ? q[2] === `is a ${c}` : q[2].startsWith('is a ')) && origin(q[3], +at_.split(' ')[1]) === me) return true; } return false; };
@@ -88,19 +92,19 @@ export function program({ app, with: others = [], main }) {
       else if (op === 180) { const o = pop(), r = fresh(); there(o); put('get', r, o, `.${a[0].name}`); put('move', push(wide(a[0].desc) ? 2 : 1), r); } else if (op === 181) { const v = pop(), o = pop(); there(o); put('put', o, `.${a[0].name}`, v); }
       else if (op === 187) { const n = a[0].class, x = live(cls(n)), d = push(1, `${i.pc}`); if (x) { put('make', d, x.name.split('/').at(-1)); put('put', d, '^', give('read', dotted(n))); } else if (family(n)) { put('make', d, family(n)); put('put', d, '^', give('read', family(n))); } else put('const', d, 'something new'); }
       else if (op === 188 || op === 189 || op === 197) { let n = op === 197 ? a[1] : 1; const w = []; while (n--) w.push(pop()); const r = fresh(); put('make', r, 'array'); put('put', r, '[length', w.at(-1)); put('move', push(), r); } else if (op === 190) { const o = pop(), r = fresh(); put('get', r, o, '[length'); put('move', push(), r); }
-      else if (op === 192) { if (catches && !asked(top(), a[0].class)) put('work', fresh(), `!is a ${a[0].class}`, top()); continue; } else if (op === 193) work(1, `is a ${a[0].class}`); else if (op === 194 || op === 195) put('ask', fresh(), know('(lock)', {}), pop());
+      else if (op === 192) { if (catches && !asked(top(), a[0].class)) put('work', fresh(), `!is a ${a[0].class}`, top()); if (simple(`L${a[0].class};`)) put('move', top(), give('work', 'plain', top())); continue; } else if (op === 193) work(1, `is a ${a[0].class}`); else if (op === 194 || op === 195) put('ask', fresh(), know('(lock)', {}), pop());
       else if (op >= 182 && op <= 186) { const t = a[0], [args, back] = types(t.desc), r = []; for (let j = args.length; j--;) r.unshift(pop()); const w = () => push(wide(back) ? 2 : 1), d = fresh(); let done = true;
         if (op === 186) { indy(c, c.boots[t.boot], t, r, args, d, give, put, fresh, name, say); }
         else if (op === 184 && back === 'V' && isSure(`${t.owner}.${t.name}`)) continue; else if (op === 184) { const f = makes(`${t.owner}.${t.name}`) && !own.has(t.owner) ? null : method(t.owner, t.name, t.desc); if (f?.[1].code) { need(f[0], f[1]); put('call', d, fname(f[0], t.name, t.desc), ...r); } else if (f) put('ask', d, know('native ' + fname(f[0], t.name, t.desc)), ...r); else outside(t, args, null, r, d, give, put, fresh, say, named); }
         else { const self = pop(); if (t.name !== '<init>') there(self);
-          if (t.name === '<init>') { const f = method(t.owner, t.name, t.desc); if (f) { need(f[0], f[1]); put('call', d, fname(f[0], '<init>', t.desc), self, ...r); } else if (family(t.owner)) { if (r.length && LIB.classes[family(t.owner)]['(ranked)'] && nameOf(args.at(-1)) === 'java/util/Comparator') put('put', self, '.order', r.pop()); if (r.length) put('lib', fresh(), family(t.owner) === 'list' || family(t.owner) === 'map' ? 'join' : 'change', `${family(t.owner)}.new`, self, ...r.map((x, j) => /^(text|error)$/.test(family(t.owner)) ? say(x, args[j]) : x)); } else { const x = fresh(); if (t.owner === 'java/lang/Object' || t.owner === 'java/lang/Record' || t.owner === 'java/lang/Enum') continue; if (fails(t.owner)) put('work', x, `new ${t.owner}`, ...r); else if (isIdle(t.owner)) continue; else if (isValue(t.owner)) put('lib', x, 'any', `list.${t.owner}.new`, self, ...r); else put('ask', x, know(`${t.owner}.<init>`, about(`${t.owner}.<init>`) ?? (isValue(t.owner) ? {} : undefined)), ...r);
+          if (t.name === '<init>') { const f = method(t.owner, t.name, t.desc); if (f) { need(f[0], f[1]); put('call', d, fname(f[0], '<init>', t.desc), self, ...r); } else if (family(t.owner)) { if (r.length && LIB.classes[family(t.owner)]['(ranked)'] && nameOf(args.at(-1)) === 'java/util/Comparator') put('put', self, '.order', r.pop()); if (r.length) put('lib', fresh(), LIB.classes[family(t.owner)]['(ranked)'] ? 'join^' : family(t.owner) === 'list' || family(t.owner) === 'map' ? 'join' : 'change', `${family(t.owner)}.new`, self, ...r.map((x, j) => /^(text|error)$/.test(family(t.owner)) ? say(x, args[j]) : walked(x, args[j], give, put))); } else { const x = fresh(); if (t.owner === 'java/lang/Object' || t.owner === 'java/lang/Record' || t.owner === 'java/lang/Enum') continue; if (fails(t.owner)) put('work', x, `new ${t.owner}`, ...r); else if (isIdle(t.owner)) continue; else if (isValue(t.owner)) put('lib', x, 'any', `list.${t.owner}.new`, self, ...r); else put('ask', x, know(`${t.owner}.<init>`, about(`${t.owner}.<init>`) ?? (isValue(t.owner) ? {} : undefined)), ...r);
               // It is only now what it is, in every place where it was put before.
               for (let j = 0; j < st.length; j++) if (st[j].u !== undefined && st[j].u === lastNew(body, k, st)) put('move', S + j, x); } continue; }
           const f = method(t.owner, t.name, t.desc);
           if (op === 183) { if (f?.[1].code) { need(f[0], f[1]); put('call', d, fname(f[0], t.name, t.desc), self, ...r); } else put('ask', d, know(`${t.owner}.${t.name}`, about(`${t.owner}.${t.name}`)), self, ...r); }
           else if (f) { calls.add(t.name + t.desc); put('send', d, self, mine(`.${t.name}${t.desc}`), ...r); } else outside(t, args, self, r, d, give, put, fresh, say); }
         if (op !== 186 && (family(t.owner) === 'text' || t.owner.startsWith('java/lang/') && isValue(t.owner))) full.add(d);
-        if (back !== 'V') put('move', w(), d); }
+        if (simple(back)) put('work', w(), 'plain', d); else if (back !== 'V') put('move', w(), d); }
       else throw new Error(`midair: instruction ${op} in ${name}`);
       const n = body.ins[k + 1]; if (n && starts.has(n.pc)) { if (state.has(n.pc)) { /* it has been seen with the same things on the stack */ } else state.set(n.pc, st.slice()); } }
     const end = out.length; put('ret', fresh()); const place = (pc) => at.get(pc) ?? end; for (const [j, pc] of fix) out[j][out[j].length - 1] = place(pc);
@@ -114,7 +118,15 @@ export function program({ app, with: others = [], main }) {
   const calls = new Set(), via = {}, need = (c, m) => { use(c); const n = fname(c, m.name, m.desc); if (!made.has(n)) { made.add(n); todo.push([c, m, n]); } };
 
   /** A method of the machine, or of something that only it knows. */
+  /** Whether there is a class like that at all. */
+  const walks = [...app, ...others].some((_, i) => files.names(i).some((n) => (own.has(n) || !isHidden(n)) && !family(n) && cls(n) && strange(cls(n)).some((u) => isWalked(`L${u};`))));
+  /** A library that is given something to go through asks it for everything that is in it, which can be code of ours. What comes back is what was given, or a list with what it got. */
+  const walked = (x, t, give, put) => {
+    if (!walks || !isWalked(t)) return x; const ask = (o, k) => give('send', o, know(k, { plain: true })), scala = t.startsWith('Lscala/'), map = !scala && /Map;$/.test(t), i = /Iterator;$/.test(t) ? x : ask(map ? ask(x, 'entrySet/0') : x, 'iterator/0'), l = give('make', map ? 'map' : 'list'); put('put', l, '^', give('read', scala ? 'seq' : map ? 'map' : 'list'));
+    const k = give('work', 'each', ask(i, 'hasNext/0'), ...i === x ? [] : [ask(x, scala ? 'knownSize/0' : 'size/0')]); const e = ask(i, 'next/0'); for (const y of map ? [ask(e, 'getKey/0'), ask(e, 'getValue/0')] : [e]) put('fill', l, k, y); if (i !== x && !scala && !map) put('fill', l, k, give('take', ask(x, 'toArray/0'), k)); return give('mix', 'of', x, l);
+  };
   const outside = (t, args, self, r, d, give, put, fresh, say, named) => {
+    r = r.map((x, j) => args[j] ? walked(x, args[j], give, put) : x);
     // What a class of the program has from above belongs to the class above.
     if (cls(t.owner) && self !== null) { const c = cls(t.owner), l = [...strange(c), ...strangers(c)], n = `.${t.name}`; t = { ...t, owner: l.find((u) => family(u) || about(u + n)) ?? l.find((u) => isValue(u)) ?? l[0] ?? 'java/lang/Object' }; }
     if (wrap(t, args, self, r, d, give, put)) return;
@@ -125,18 +137,20 @@ export function program({ app, with: others = [], main }) {
       const e = named(r[0]), m = e && method(e, 'values', `()[L${e};`); if (!m) { put('ask', d, know(`${t.owner}.${t.name}`), ...r); return; }
       need(m[0], m[1]); const all = give('call', fname(m[0], 'values', m[1].desc)); if (t.name === 'allOf') { put('lib', d, 'copy', 'list', all); return; } if (catches) put('work', fresh(), '!in it', r[1]); put('take', d, all, r[1]); return; }
     if (family(t.owner) === 'error' && t.owner !== 'java/lang/Throwable') t = { ...t, owner: 'java/lang/Throwable' };
-    const id = `${t.owner}.${t.name}`, key = `${alias(t.name)}/${r.length}`, known = about(id), make = makes(id), calls = [...args, ...self === null || t.owner.endsWith('$') ? [] : [`L${t.owner};`]].some((a) => !/^\[*Ljava\/lang\/Object;$/.test(a) && !bare(a.replace(/^\[+/, '')) && !(a === 'Ljava/lang/Number;' && !faced.has('java/lang/Number'))), back = types(t.desc)[1], plainBack = back.replace(/^\[+/, '');
+    const id = `${t.owner}.${t.name}`, key = `${alias(t.name)}/${r.length}`, known = about(id), make = makes(`${id}/${r.length}`) ?? makes(id), reaches = [...args, ...self === null || t.owner.endsWith('$') ? [] : [`L${t.owner};`]].some((a) => !/^\[*Ljava\/lang\/Object;$/.test(a) && !bare(a.replace(/^\[+/, '')) && !(a === 'Ljava/lang/Number;' && !faced.has('java/lang/Number'))), back = types(t.desc)[1], plainBack = back.replace(/^\[+/, '');
     if (t.owner[0] === '[' && t.name === 'clone') { put('lib', d, 'copy', 'array', self); return; }
     if (t.owner === 'java/lang/System' && t.name === 'arraycopy') { put('lib', d, 'join', 'array.copy', r[2], r[0]); return; }
     if (t.owner === 'java/lang/String' && t.name === 'format' || t.name === 'printf') r = [...r, give('send', give('take', r.at(-1), give('const', 'each')), 'toString/0')];
-    if (make) { let [kind, what] = make.split(' '); if (kind !== 'same' && calls && args.some((a) => isFace(nameOf(a)))) kind = 'any'; put('lib', d, kind, BARE.has(kind) ? what : `${what}.${t.name}`, ...r); return; }
+    // What a library gets by asking the thing itself for one after the other.
+    if (make?.startsWith('asks ')) { const [, what, ask] = make.split(' '); calls.add(ask.slice(1)); put('lib', d, 'new', what, give('send', r.at(-1), mine(ask), give('const', '0'))); return; }
+    if (make) { let [kind, what] = make.split(' '); if (reaches && args.some((a) => isFace(nameOf(a)))) kind = 'any'; put('lib', d, kind, BARE.has(kind) ? what : `${what}.${t.name}`, ...r); return; }
     if (/^(append|println|print|valueOf|toString|join|write|insert)$/.test(t.name)) r = r.map((x, j) => args[j] ? say(x, args[j]) : x);
-    if (known === undefined && isValue(t.owner) && !(self !== null && isFace(t.owner))) { if (calls || !plainType(plainBack) && plainBack !== 'V') return put('lib', d, 'any', `${family(plainBack) ?? family(nameOf(plainBack)) ?? 'list'}.${id}`, ...self === null ? r : [self, ...r]); put('work', d, (catches && !steady(t, args) ? '!' : '') + id, ...self === null ? r : [self, ...r]); return; }
+    if (known === undefined && isValue(t.owner) && !(self !== null && isFace(t.owner))) { if (reaches || !plainType(plainBack) && plainBack !== 'V') return put('lib', d, 'any', `${family(plainBack) ?? family(nameOf(plainBack)) ?? 'list'}.${id}`, ...self === null ? r : [self, ...r]); put('work', d, (catches && !steady(t, args) ? '!' : '') + id, ...self === null ? r : [self, ...r]); return; }
     if (self === null) { put('ask', d, know(id, known), ...r); return; }
     const f = family(t.owner);
     // What nobody has written down about something that only holds other things can do anything with them.
     if (f === 'error' && known) { put('ask', d, know(id, known), self, ...r); return; }
-    if (f && !able(f, key) && !/^(toString|hashCode|equals|getClass|compareTo)\//.test(key)) { put('lib', d, 'any', `${f}.${t.name}`, self, ...r); return; }
+    if (f && (!able(f, key) || args.some((a) => isFace(nameOf(a))) && !calls_(able(f, key), r.length + 1)) && !/^(toString|hashCode|equals|getClass|compareTo)\//.test(key)) { put('lib', d, 'any', `${f}.${t.name}`, self, ...r); return; }
     if (catches && f && !/^(append|contains|containsKey|containsValue|equals|getOrDefault|getOrElse|put|indexOf|lastIndexOf|addListener|forEach|foreach|map|filter)$/.test(t.name) && !(/^(map|dict)$/.test(f) && t.name === 'get') && r.length + /^(next|remove|pop|element|getFirst|getLast|orElseThrow|get)$/.test(t.name)) put('work', fresh(), '!' + key, self, ...r);
     if (f || t.owner === 'java/lang/Object' || t.owner === 'java/lang/Iterable' || t.owner === 'java/util/Iterator' || t.owner === 'java/util/Map$Entry' || faced.has(t.owner) || isFace(t.owner)) {
       know(key, f || t.owner.startsWith('java/util/') || t.owner === 'java/lang/Object' || t.owner === 'java/lang/Iterable' ? { plain: !!asks[key]?.plain || isValue(t.owner) } : known); put('send', d, self, key, ...r); if (same && r.length && f) { const h = give('send', r[0], 'hashCode/0'), e = give('send', r[0], 'equals/1', r[0]); put('fill', self, h, e); } return; }

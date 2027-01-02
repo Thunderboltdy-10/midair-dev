@@ -8,14 +8,13 @@ There is one analysis, one planner, one protocol and one updater. A language add
 |---|---|---|---|
 | Python | from source ([program.py](../languages/python/program.py)) | changes `__code__` of the functions that are there | [native](../engine/README.md) |
 | Java, Kotlin, Scala | from bytecode, one for all three ([program.js](../languages/jvm/program.js)) | redefines classes, and puts what is new into classes of its own | native |
-| JavaScript on Node | from what the bundler wrote ([program.js](../languages/js/program.js)) | functions ask whether there is a newer one of them ([image.js](../js/build/image.js)) | [js/](../js), in the same process |
-| JavaScript in a browser, and in Electron | an older one, for the page only ([javascript.md](javascript.md)) | the same | js/, in the page or the processes |
+| JavaScript on Node, in a browser and in Electron | from what the bundler wrote, one for all three ([program.js](../languages/js/program.js), [javascript.md](javascript.md)) | functions ask whether there is a newer one of them ([image.js](../js/build/image.js)) | [js/](../js), in the page or the process |
 
 All of them load the same bytes, [`core/out/midair.wasm`](../core/README.md).
 
 ## The form
 
-[`core/Midair/Program.lean`](../core/Midair/Program.lean) is the whole of it: functions as lists of small steps, such as `get`, `put`, `call`, `send`, `branch` and `wait`. There are 22 kinds. Values are in registers, in variables of the program and in fields of objects. An object may have another one behind it (`^`), where what it does not have itself is looked for. That is enough for classes, prototypes and modules.
+[`core/Midair/Program.lean`](../core/Midair/Program.lean) is the whole of it: functions as lists of small steps, such as `get`, `put`, `call`, `send`, `branch` and `wait`. There are 27 kinds. Values are in registers, in variables of the program and in fields of objects. An object may have another one behind it (`^`), where what it does not have itself is looked for. That is enough for classes, prototypes and modules.
 
 The core makes the map from it: what follows what (`Flow.lean`), which steps matter for each thing that is kept (`Slice.lean`), and what the parts are called (`Describe.lean`). A variable that got another name, two lines that could as well be in the other order, or a helper that was split in two is the same program. An update can go in live if each thing that is kept would have come out the same.
 
@@ -24,20 +23,36 @@ Some rules are worth knowing:
 - **The outside keeps things.** Whatever is given to something that no description names may be kept there, changed, called, and handed back later under any name.
 - **What a translator cannot follow it says so** (`lost`), with the source text of it. Then a change of that text is a change, and everything that reaches it is taken to do anything.
 - **A wait matters if something that matters can come after it.** Between two steps others may run. That is a difference for a counter that is read before and written after. It is none for the last step of a function.
+- **What is empty has to be known to be empty.** If a step does something with a value and nothing was found that the value could be, then either it is explained (nobody ever puts anything there) or the map misses something. In the second case the whole program is taken to do anything, and no update goes in that changes more than what is shown. This net has caught most of the mistakes in the tables below.
+- **Who catches what fails** gets it, also what the language raises by itself, such as a place that is not in a list. Steps that can fail by themselves are marked with `!`.
 - **The time of a timer** does not matter for what is kept, only for what is done outside. What the timer does matters.
 
 ## The library of a language
 
-`list.append`, `ArrayList.add` and `Array.push` are the same thing. [`link.js`](../languages/link.js) has 45 kinds of it, each with a few steps in the form, and a language has a table that says which name is which (`"append": "add/2"`). What the system does is a table as well: what it `reads` and `writes`, whether it can fail, and whether it keeps what it is given. A name that is in no table may do anything, so a gap makes updates wait and does not let wrong ones in. A wrong line in a table can.
+`list.append`, `ArrayList.add` and `Array.push` are the same thing. [`link.js`](../languages/link.js) has more than 70 kinds of it, each with a few steps in the form, and a language has a table that says which name is which (`"append": "add/2"`). What the system does is a table as well: what it `reads` and `writes`, whether it can fail, and whether it keeps what it is given. A name that is in no table may do anything, so a gap makes updates wait and does not let wrong ones in. A wrong line in a table can.
 
-Scala's own library was followed at first, like any other bytecode. It is so large and so generic that the answer was always no. Now it has a table.
+### Tables are checked against the language
+
+A table is written by hand, and so it can be wrong. [One test](../languages/test/tables.test.js) therefore calls everything that the tables name on real objects, more than 4900 times in JavaScript, Python, Java, Scala and Kotlin, with lists, maps, functions and things that can be recognised. It notes what comes back, whether that is the thing or something that has it, what was put where, what was called with what, what the answer depends on, and whether the answer still belongs to what it came from. All of that has to be in what the kind says. It takes about 20 seconds.
+
+The first runs found dozens of lines that left something out. One mistake let in an update that should have waited (Kotlin's `maxByOrNull`), and `max` in Python and the first entry of a map in Scala were described as giving back a list. Two cases are left out on purpose: `Collections.shuffle` with a `Random` of the program's own, and `copy.deepcopy` with a memo.
+
+[A second test](../languages/test/ways.test.js) goes the other way, from the code to one number that is kept: more than 650 small programs (211 in Java and in Python, 119 in Kotlin, 118 in Scala) that reach it over inheritance, closures, iterators, sorted sets, errors, properties and so on. If the number is counted in another unit, the update must not go in. If only a text changes, it should. Each language has a short list (`LESS`) where more is refused than would have to be.
+
+### What was tried and is not done
+
+- **Scala's own library** was followed at first, like any other bytecode. It is so large and so generic that the answer was always no. Now it has a table.
+- **An analysis for each language.** Each one found the same mistakes again.
+- **Bytecode of the Java machine as the form for everybody.** It says too little about closures and modules, and too much about the stack.
+- **Every list of names written out.** A program that hands its own collection to Scala's library has 128 functions that anybody may call. What was said about each was a megabyte of text, mostly the same lists of names. They are now written once, and what is the same for several things is worked out once: 99 seconds became 3.
 
 ## To add a language
 
 1. **A translator.** Take the output of a compiler if there is one that keeps classes and fields. Write `{ roles, fns, vars, asks, … }` as [`link.js`](../languages/link.js) says at the top. Emit `lost` for all that is not done yet, and begin with little.
 2. **A table** for the library.
+   Let the table test call it, with a small probe in the language ([the one for JavaScript](../languages/test/tables/probe.mjs)).
 3. **The shop.** Write [the small server](../languages/test/shop/shop.js) in the language, and its edits in [`languages/test/edits/`](../languages/test/edits). The same edits exist for each language, and the answers have to be the same: 13 that go in live, and 16 that must not ([cases.js](../languages/test/cases.js)).
-4. **A host** with the four duties that [the engine](../engine/README.md) lists, and an entry in [`langs.js`](../languages/test/langs.js). Then the server test runs.
+4. **A host** with the four duties that [the engine](../engine/README.md) lists, and an entry in [`langs.js`](../languages/test/langs.js). Then the server test runs. Add the ways in [`languages/test/ways/`](../languages/test/ways) that the language has.
 
 If step 3 needs a change in the core, that change is for all languages. So far it was, each time.
 
@@ -55,8 +70,10 @@ If one of these is not so, an update could be wrong. They are tested at most, an
 
 ## What does not work yet
 
-- Python: generators, `async`, decorators and arguments without a fixed number are `lost`.
-- JavaScript: generators, `arguments`, `eval` and classes that extend something of the system are `lost`.
+- Python: generators that are kept in a variable, most decorators, `__new__` and metaclasses are `lost`.
+- JavaScript: generators, `eval` and classes that extend something of the system are `lost`.
+- Java, Kotlin, Scala: what is looked for by its name while the program runs, and proxies, are `lost`.
+- Large programs take a while to analyse when they are released (seconds, not in the running program).
 - One process for each server. The core can do more, and the desktop uses it.
 - Node: requests to `http.createServer` wait a moment while an update goes in. Anything else that comes at that moment, such as a timer, ends the attempt, and it is tried again.
 - New variables need a plain first value, and libraries are not replaced.

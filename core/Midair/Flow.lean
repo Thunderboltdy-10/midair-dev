@@ -57,12 +57,14 @@ structure Flow where
   said : List (Nat × Key) := []
   /-- What the class of something says that has nothing in it but things that are put in, such as a list. -/
   items : Key := 0
+  /-- The field of a class of which everything is known, or 0. -/
+  sure_ : Nat := 0
 deriving Inhabited
 
 def Flow.at_ (s : Flow) (n : Nat) : List Nat := (s.has[n]?).getD []
 abbrev M := StateM Flow
 
-def Flow.key (p : Program) (t : Nat) : Key := if p.text t == "^".toUTF8.toList then upKey else if p.text t == "*".toUTF8.toList then anyKey else t + 2
+def Flow.key (p : Program) (t : Nat) : Key := if p.text t == [94] then upKey else if p.text t == [42] then anyKey else t + 2
 /-- A field whose name begins with a dot is not used from outside. A binding gives such names to what only the program itself can mean. -/
 def Flow.keyOf (p : Program) (t : Option Nat) : Key := t.elim anyKey (Flow.key p)
 def closed (p : Program) (k : Key) : Bool := k ≥ 2 && match p.text (k - 2) with | 46 :: _ => true | _ => false
@@ -105,7 +107,8 @@ def start (p : Program) : Flow := Id.run do
   return { objs, maker, base, size, has := (List.replicate total []).toArray, varAt, retAt, fieldAt := {}, fields := (List.replicate objs.size []).toArray,
            out := (List.replicate objs.size []).toArray.set! 0 (dedup (p.fns.toList.map (·.role))), open_ := p.fns.map (·.root), sites, calls := {}, grew := false, sure := false,
            said := (p.asks.toList.filter fun a => a.there && a.plain).map fun a => (a.role, a.text + 2),
-           items := match p.texts.findIdx? (· == "(items)".toUTF8.toList) with | some t => t + 2 | none => 0 }
+           items := match p.texts.findIdx? (· == "(items)".toUTF8.toList) with | some t => t + 2 | none => 0,
+           sure_ := match p.texts.findIdx? (· == "(known)".toUTF8.toList) with | some t => t + 2 | none => 0 }
 
 def Flow.of (s : Flow) (o : Nat) : List (Key × Nat) := (s.fields[o]?).getD []
 def Flow.isOut (s : Flow) (o : Nat) : Bool := !((s.out[o]?).getD []).isEmpty
@@ -251,8 +254,8 @@ def begin_ (p : Program) (looks : Array (Option (Bool × Bool))) (own self : Opt
 
 /-- Is everything known that this can do? Then it is not what something else is asked of. -/
 def knows (p : Program) (x : Nat) : M Bool := do
-  let some k := callKey p "(known)" | return false
-  return !(← load p [x] k).2.isEmpty
+  let k := (← get).sure_
+  return k != 0 && !(← load p [x] k).2.isEmpty
 
 def step (p : Program) (looks : Array (Option (Bool × Bool))) (theres mines plains : Array Bool) (own self : Option Key) (f i : Nat) (ins : Ins) : M Unit := do
   match ins with
