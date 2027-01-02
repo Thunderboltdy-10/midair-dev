@@ -58,6 +58,7 @@ structure Flow where
   items : Key := 0
 deriving Inhabited
 
+def Flow.at_ (s : Flow) (n : Nat) : List Nat := (s.has[n]?).getD []
 abbrev M := StateM Flow
 
 def Flow.key (p : Program) (t : Nat) : Key := if p.text t == "^".toUTF8.toList then upKey else if p.text t == "*".toUTF8.toList then anyKey else t + 2
@@ -68,9 +69,14 @@ def closed (p : Program) (k : Key) : Bool := k ≥ 2 && match p.text (k - 2) wit
 def item (p : Program) (k : Key) : Bool := k == anyKey || k ≥ 2 && match p.text (k - 2) with | 91 :: _ => true | _ => false
 /-- `[0`, `[1` and so on, which are the places in a list, or `[#`, which a step says that looks at all of them and at nothing else. -/
 def numeric (p : Program) (k : Key) : Bool := match p.text (k - 2) with | _ :: l => !l.isEmpty && l.all fun c => 48 ≤ c && c ≤ 57 || c == 35 | _ => false
-def numbers (p : Program) (k : Key) : Bool := k ≥ 2 && p.text (k - 2) == [91, 35]
+def numbers (p : Program) (k : Key) : Bool := k ≥ 2 && (p.text (k - 2) == [91, 35] || p.text (k - 2) == [91, 64])
+/-- `[@`: the places in a list in which there is something, and not only a text or a number. -/
+def things (p : Program) (k : Key) : Bool := k ≥ 2 && p.text (k - 2) == [91, 64]
 /-- Can these two mean the same field? -/
 def same (p : Program) (j k : Key) : Bool := j == k || j == anyKey && item p k || k == anyKey && item p j || numbers p k && j ≥ 2 && item p j && numeric p j
+/-- What says itself what is in it, in a field `(whole)`, is not looked through with `[@`. -/
+def wholeKey (p : Program) (k : Key) : Bool := k ≥ 2 && p.text (k - 2) == "(whole)".toUTF8.toList
+def skips (p : Program) (k : Key) (fs : List (Key × Nat)) : Bool := things p k && fs.any fun (j, _) => wholeKey p j
 def Flow.holdKey (p : Program) (i : Nat) : Key := p.texts.size + 2 + i
 def width (p : Program) : Nat := p.texts.size + 2 + 4096
 
@@ -89,7 +95,7 @@ def start (p : Program) : Flow := Id.run do
     base := base.push at_; size := size.push n; at_ := at_ + n
     for i in [0:fn.code.size] do
       match (fn.code[i]?).getD .wait with
-      | .make _ t => maker := maker.insert (f * 1048576 + i) objs.size; objs := objs.push { fn := f, at_ := i, is := none, text := t }
+      | .make _ t | .tie _ t _ _ => maker := maker.insert (f * 1048576 + i) objs.size; objs := objs.push { fn := f, at_ := i, is := none, text := t }
       | .func _ g _ => maker := maker.insert (f * 1048576 + i) objs.size; sites := sites.modify g (objs.size :: ·); objs := objs.push { fn := f, at_ := i, is := some g, text := (p.fn g).name }
       | _ => pure ()
   let varAt := at_
@@ -139,6 +145,7 @@ def find (p : Program) (k : Key) : Nat → List Nat → List Nat → List Nat �
   | n + 1, o :: l, next, seen, deep, (own, behind) => do
     if seen.contains o then find p k n l next seen deep (own, behind) else
     let fs := ((← get).fields[o]?).getD []
+    let fs := if skips p k fs then [] else fs
     let mut got := []
     let mut up := []
     for (j, at_) in fs do
@@ -165,7 +172,9 @@ def escape (role : Nat) (l : List Nat) : M Unit := do
     if !(← get).outIn role o then modify fun s => { s with out := s.out.modify o (role :: ·), grew := true }
 
 def enter (p : Program) (f at_ d g : Nat) (self : Option (List Nat)) (args : List Arg) : M Unit := do
+  let g := ((((p.fn f).copies[at_]?).getD []).lookup g).getD g
   let fn := p.fn g
+  if fn.asked then if let some (r, _) := args.getLast? then if !(← look (← reg f r)).contains 0 then return
   let firstArg := if fn.this || self.isSome then 1 else 0
   if let some s := self then if fn.params > 0 then add (← reg g 0) s
   let mut i := firstArg
@@ -226,7 +235,8 @@ def begin_ (p : Program) (looks : Array (Option (Bool × Bool))) (own self : Opt
         for y in (← load p [x] k).1 do if let some g := ((← get).objs[y]?).bind (·.is) then any := true; enter p f at_ d g none args
       if let some k := self then if !any then
         for y in (← load p [x] k).2 do if let some g := ((← get).objs[y]?).bind (·.is) then any := true; enter p f at_ d g (some [x]) args
-      if !any && (← get).sure then escape (p.fn f).role [x]; leave p looks f at_ d t (args.map (·.1))
+      -- Where it is sure that only functions are called, this is none, and so it is not called.
+      if !any && !(p.fn f).typed && (← get).sure then escape (p.fn f).role [x]; leave p looks f at_ d t (args.map (·.1))
 
 def step (p : Program) (looks : Array (Option (Bool × Bool))) (theres : Array Bool) (own self : Option Key) (f i : Nat) (ins : Ins) : M Unit := do
   match ins with
@@ -268,8 +278,17 @@ def step (p : Program) (looks : Array (Option (Bool × Bool))) (theres : Array B
     leave p looks f i d t (args.map (·.1))
   | .ret a => add ((← get).retAt + f) (← look (← reg f a))
   | .fail a => escape (p.fn f).role (← look (← reg f a))
+  | .sift d a k =>
+    let s ← get
+    let class_ := if k ≥ 4 then s.at_ (s.varAt + k - 4) else []
+    let of_ := fun o => (s.of o).any fun (j, at_) => j == upKey && (s.at_ at_).any class_.contains
+    add (← reg f d) ((s.at_ ((s.base[f]?).getD 0 + a)).filter fun o => if k ≥ 4 then o == 0 || !of_ o else if k ≥ 2 then (o == 0) == (k == 2) else o == 0 || (((s.objs[o]?).bind (·.is)).isSome) == (k == 1))
+  | .tie d _ itself args =>
+    let mut stays := itself
+    for (a, name) in args do if name != 0 && !(← look (← reg f a)).isEmpty then stays := true
+    if stays then if let some o := (← get).maker[f * 1048576 + i]? then add (← reg f d) [o]
   | .mix d _ args => for a in args do add (← reg f d) (← look (← reg f a))
-  | .const .. | .work .. | .branch .. | .jump .. | .wait => pure ()
+  | .const .. | .work .. | .test .. | .branch .. | .jump .. | .wait => pure ()
 where
   store (l : List Nat) (k : Key) (v : List Nat) : M Unit := do
     for x in l do
@@ -296,11 +315,11 @@ def round (p : Program) (looks : Array (Option (Bool × Bool))) (theres : Array 
       escape fn.role (← look ((← get).retAt + f))
     for (_, _, _, r) in fn.tries do add (← reg f r) [0]
     for i in [0:fn.code.size] do step p looks theres own self f i ((fn.code[i]?).getD .wait)
-  -- What is outside can be looked into.
+  -- What is outside can be looked into, apart from what a function holds on to: that is only there for the function itself.
   let s ← get
   for o in [1:s.objs.size] do
     if s.isOut o then
-      for (k, at_) in (s.fields[o]?).getD [] do if !closed p k then for r in (s.out[o]?).getD [] do escape r (← look at_)
+      for (k, at_) in (s.fields[o]?).getD [] do if !closed p k && k < p.texts.size + 2 then for r in (s.out[o]?).getD [] do escape r (← look at_)
       if let some g := (s.objs[o]?).bind (·.is) then
         if !(p.fn g).quiet && !((← get).open_[g]?).getD true then modify fun s => { s with open_ := s.open_.set! g true, grew := true }
 

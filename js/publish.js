@@ -2,7 +2,7 @@
 // The result is a folder with plain files that any web server can hand out.
 import fs from 'node:fs'; import path from 'node:path'; import crypto from 'node:crypto';
 import { Key, Metadata, MetaFile, Root, Signature, Snapshot, TargetFile, Targets, Timestamp } from '@tufjs/models';
-import { builds } from '../languages/js/build.js'; import { describe } from './build/map.js'; import { images } from './build/image.js'; import { loadCore } from './load-node.js'; import { pack, unpack, readPlan } from './core.js'; import { buildId, LOADER, readRecord, sha, write } from './release.js';
+import { builds } from '../languages/js/build.js'; import { loadCore } from './load-node.js'; import { pack, unpack, readPlan } from './core.js'; import { buildId, LOADER, readRecord, sha, write } from './release.js';
 const ROLES = ['root', 'targets', 'snapshot', 'timestamp'], days = (n) => new Date(Math.floor(Date.now() / 1000) * 1000 + n * 864e5).toISOString().replace('.000', '');
 
 /** New keys, one for each purpose. They never leave this folder. */
@@ -45,18 +45,13 @@ export function releaseOf(o) {
 }
 /**
  * The same for JavaScript.
- * @param {{repo: string, work: string, app: string, channel?: string, platforms?: string[], code: {role: string, name: string, text: string}[], assets?: {role: string, name: string, bytes: Uint8Array}[], library?: {files: {name: string, bytes: Uint8Array}[], libraries: Map<string, Record<string, string>>}, keys?: string, expires?: any}} o
+ * @param {{repo: string, work: string, app: string, channel?: string, platforms?: string[], code: {role: string, name: string, text: string}[], assets?: {role: string, name: string, bytes: Uint8Array}[], library?: {files: {name: string, bytes: Uint8Array}[], libraries: Map<string, any>}, keys?: string, expires?: any}} o
  *   `code` has one file for each process. `library` is what js/build/library.js gives back.
  */
 export function release(o) {
-  if (!o.library) { // the same way as for every other language
-    const assets = o.assets ?? [], html = (role) => assets.filter((a) => a.role === role && /\.html?$/.test(a.name)).map((a) => Buffer.from(a.bytes).toString()).join('\n');
-    const b = builds({ app: o.app, files: o.code.map((c) => ({ ...c, html: html(c.role) })), assets: assets.map((a) => ({ role: a.role, name: a.name, digest: sha(a.bytes) })), others: assets.filter((a) => /\.[cm]?js$/.test(a.name)).map((a) => a.name) });
-    return releaseOf({ ...o, raw: b.raw, files: [...b.files, ...assets.map(({ role, name, bytes }) => ({ role, name, bytes }))], step: b.step });
-  }
-  const assets = [...o.library?.files.map((f) => ({ role: 'window', ...f })) ?? [], ...o.assets ?? []], sources = o.code.map((c) => ({ role: c.role, text: c.text, file: c.name, assets: Object.fromEntries(assets.filter((a) => a.role === c.role).map((a) => [a.name, sha(a.bytes)])) }));
-  const d = describe(sources, { app: o.app, build: '', libraries: o.library?.libraries, strange: (o.assets ?? []).filter((a) => /\.[cm]?js$/.test(a.name)).map((a) => a.name) }), make = Object.fromEntries(o.code.map((c) => [c.role, images(d, c.role)]));
-  return releaseOf({ ...o, raw: d.raw, files: [...o.code.map((c) => ({ role: c.role, name: c.name, bytes: make[c.role].image() })), ...assets.map(({ role, name, bytes }) => ({ role, name, bytes }))], step: (p, { names }) => o.code.map((c) => ({ role: c.role, bytes: make[c.role].patch(p.swaps, p.runs, names) })) });
+  const assets = [...o.library?.files.map((f) => ({ role: 'window', ...f })) ?? [], ...o.assets ?? []], html = (role) => assets.filter((a) => a.role === role && /\.html?$/.test(a.name)).map((a) => Buffer.from(a.bytes).toString()).join('\n');
+  const b = builds({ app: o.app, files: o.code.map((c) => ({ ...c, html: html(c.role) })), libraries: o.library?.libraries, assets: assets.map((a) => ({ role: a.role, name: a.name, digest: sha(a.bytes) })), others: (o.assets ?? []).filter((a) => /\.[cm]?js$/.test(a.name)).map((a) => a.name) });
+  return releaseOf({ ...o, raw: b.raw, files: [...b.files, ...assets.map(({ role, name, bytes }) => ({ role, name, bytes }))], step: b.step });
 }
 /** What goes into the installer: the record, everything it names, and what is trusted. */
 export function bundle(repo, record, keys, to) { const r = readRecord(record); fs.mkdirSync(path.join(to, 'objects'), { recursive: true }); fs.writeFileSync(path.join(to, 'record'), record); for (const f of [...r.files, r.map]) fs.copyFileSync(path.join(repo, 'objects', f.digest), path.join(to, 'objects', f.digest)); fs.copyFileSync(path.join(repo, 'metadata', '1.root.json'), path.join(to, 'root.json')); void keys; }

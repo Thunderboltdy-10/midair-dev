@@ -5,7 +5,10 @@
 // both something that things are put into and taken out of.
 import { createHash } from 'node:crypto';
 
-const OPS = { const: 'rt', move: 'rr', work: 'rt*', make: 'rt', func: 'rf*', held: 'rn', get: 'rrt', put: 'rtr', take: 'rrr', fill: 'rrr', read: 'rv', write: 'vr', call: 'rf+', send: 'rrt+', apply: 'rr+', ask: 'rt+', branch: 'rl', jump: 'l', ret: 'r', fail: 'r', wait: '', mix: 'rt*', nth: 'rrrt' }, NUM = Object.fromEntries(Object.keys(OPS).map((k, i) => [k, i]));
+const OPS = { const: 'rt', move: 'rr', work: 'rt*', make: 'rt', func: 'rf*', held: 'rn', get: 'rrt', put: 'rtr', take: 'rrr', fill: 'rrr', read: 'rv', write: 'vr', call: 'rf+', send: 'rrt+', apply: 'rr+', ask: 'rt+', branch: 'rl', jump: 'l', ret: 'r', fail: 'r', wait: '', mix: 'rt*', nth: 'rrrt', tie: 'rtn+', sift: 'rrn', test: 'rt*', lacks: 'rrv' }, NUM = Object.fromEntries(Object.keys(OPS).map((k, i) => [k, i]));
+
+/** Asks that have nothing to do with what is in something. Every translator has the same words for them. */
+const TESTS = new Set(['is there', 'is missing', 'is', 'is not', '===', '!==', '!', 'typeof', 'is a']);
 
 /** What something in a library does to what it is called on (`0`) and with. Steps of a function with that many parameters. */
 export const kinds = {
@@ -29,6 +32,10 @@ export const kinds = {
   each: (n, t) => [['make', n, t], ['read', n + 1, t], ['put', n, '^', n + 1], ['work', n + 2, t], ['branch', n + 2, 9], ['take', n + 3, 0, n + 2], ['apply', n + 4, n - 1, n + 3, n + 2, 0], ['fill', n, n + 2, n + 4], ['fill', n, n + 2, n + 3], ['ret', n]],
   /** Puts what is in it in an order, which the function that it is given last says. */
   order: (n, t) => [['work', n, t], ['take', n + 1, 0, n], ['apply', n + 2, n - 1, n + 1, n + 1], ['fill', 0, n + 2, n + 1], ['ret', n]],
+  /** The same, and gives back the thing itself, to go on with. */
+  orders: (n, t) => [...kinds.order(n, t).slice(0, -1), ['ret', 0]],
+  /** Something new with what was in it, in an order that the function says which it is given last. */
+  sorted: (n, t, _, own) => [['make', n, own], ['read', n + 1, own], ['put', n, '^', n + 1], ['work', n + 2, t], ['take', n + 3, 0, n + 2], ['apply', n + 4, n - 1, n + 3, n + 3], ['fill', n, n + 4, n + 3], ['ret', n]],
   /** Calls what it is given last with each name and what it stands for. */
   both: (n, t) => [['work', n, t], ['take', n + 1, 0, n], ['work', n, 'name', n + 1], ['apply', n + 2, n - 1, n, n + 1], ['fill', 0, n, n + 2], ['ret', n]],
   /** Calls what it is given last with pairs of each name and what it stands for, and puts what comes back into something new. */
@@ -88,17 +95,19 @@ export const kinds = {
   /** Everything in others is put into the first, which is given back. */
   assign: (n, t) => [...kinds.join(n, t).slice(0, -1), ['ret', 0]],
   /** Something that is there later: what it is given, or what that is later. */
-  later: (n, t, _, own) => [['make', n, own], ['read', n + 1, own], ['put', n, '^', n + 1], ['get', n + 2, 0, 'value'], ['branch', n + 2, 6], ['move', n + 2, 0], ['put', n, 'value', n + 2], ['get', n + 3, 0, 'error'], ['put', n, 'error', n + 3], ['ret', n]],
+  later: (n, t, _, own) => [['make', n, own], ['read', n + 1, own], ['put', n, '^', n + 1], ['get', n + 2, 0, 'value'], ['branch', n + 2, 6], ['lacks', n + 2, 0, own], ['put', n, 'value', n + 2], ['get', n + 3, 0, 'error'], ['put', n, 'error', n + 3], ['ret', n]],
+  /** What somebody elsewhere answers: it is there later, or it fails. */
+  answer: (n, t, _, own) => [['make', n, own], ['read', n + 1, own], ['put', n, '^', n + 1], ['put', n, 'value', 0], ['put', n, 'error', 1], ['ret', n]],
   failed: (n, t, _, own) => [['make', n, own], ['read', n + 1, own], ['put', n, '^', n + 1], ['put', n, 'error', 0], ['ret', n]],
   /** What it is now that it is there. */
-  now: (n) => [['get', n, 0, 'value'], ['branch', n, 3], ['move', n, 0], ['get', n + 1, 0, 'error'], ['branch', n + 1, 6], ['ret', n], ['fail', n + 1]],
+  now: (n, t, _, own) => [['get', n, 0, 'value'], ['branch', n, 3], ['lacks', n, 0, own], ['get', n + 1, 0, 'error'], ['branch', n + 1, 6], ['ret', n], ['fail', n + 1]],
   /** When it is there, goes on with what the function makes of it, and if it has failed, with what the second one makes of that. */
-  then: (n, t, _, own) => [['wait'], ['get', n, 0, 'value'], ['branch', n, 4], ['move', n, 0], ['make', n + 1, own], ['read', n + 2, own], ['put', n + 1, '^', n + 2], ['get', n + 3, 0, 'error'], ['branch', n + 3, 15], ['apply', n + 4, 1, n], ['get', n + 5, n + 4, 'value'], ['branch', n + 5, 13], ['move', n + 5, n + 4], ['put', n + 1, 'value', n + 5], ['ret', n + 1],
-    ...(n > 2 ? [['apply', n + 4, 2, n + 3], ['get', n + 5, n + 4, 'value'], ['branch', n + 5, 19], ['move', n + 5, n + 4], ['put', n + 1, 'value', n + 5]] : [['put', n + 1, 'error', n + 3]]), ['ret', n + 1]],
-  catch: (n, t, _, own) => [['wait'], ['get', n + 3, 0, 'error'], ['branch', n + 3, 4], ['ret', 0], ['make', n + 1, own], ['read', n + 2, own], ['put', n + 1, '^', n + 2], ['apply', n + 4, 1, n + 3], ['get', n + 5, n + 4, 'value'], ['branch', n + 5, 11], ['move', n + 5, n + 4], ['put', n + 1, 'value', n + 5], ['ret', n + 1]],
+  then: (n, t, _, own) => [['wait'], ['get', n, 0, 'value'], ['branch', n, 4], ['lacks', n, 0, own], ['make', n + 1, own], ['read', n + 2, own], ['put', n + 1, '^', n + 2], ['get', n + 3, 0, 'error'], ['branch', n + 3, 15], ['apply', n + 4, 1, n], ['get', n + 5, n + 4, 'value'], ['branch', n + 5, 13], ['lacks', n + 5, n + 4, own], ['put', n + 1, 'value', n + 5], ['ret', n + 1],
+    ...(n > 2 ? [['apply', n + 4, 2, n + 3], ['get', n + 5, n + 4, 'value'], ['branch', n + 5, 19], ['lacks', n + 5, n + 4, own], ['put', n + 1, 'value', n + 5]] : [['put', n + 1, 'error', n + 3]]), ['ret', n + 1]],
+  catch: (n, t, _, own) => [['wait'], ['get', n + 3, 0, 'error'], ['branch', n + 3, 4], ['ret', 0], ['make', n + 1, own], ['read', n + 2, own], ['put', n + 1, '^', n + 2], ['apply', n + 4, 1, n + 3], ['get', n + 5, n + 4, 'value'], ['branch', n + 5, 11], ['lacks', n + 5, n + 4, own], ['put', n + 1, 'value', n + 5], ['ret', n + 1]],
   finally: (n) => [['wait'], ['apply', n, 1], ['ret', 0]],
   /** When all of them are there. */
-  all: (n, t, [list], own) => [['wait'], ['make', n, own], ['read', n + 1, own], ['put', n, '^', n + 1], ['make', n + 2, list], ['read', n + 1, list], ['put', n + 2, '^', n + 1], ['work', n + 3, t], ['take', n + 4, 0, n + 3], ['get', n + 5, n + 4, 'value'], ['branch', n + 5, 12], ['move', n + 5, n + 4], ['fill', n + 2, n + 3, n + 5], ['get', n + 5, n + 4, 'error'], ['put', n, 'error', n + 5], ['put', n, 'value', n + 2], ['ret', n]],
+  all: (n, t, [list], own) => [['wait'], ['make', n, own], ['read', n + 1, own], ['put', n, '^', n + 1], ['make', n + 2, list], ['read', n + 1, list], ['put', n + 2, '^', n + 1], ['work', n + 3, t], ['take', n + 4, 0, n + 3], ['get', n + 5, n + 4, 'value'], ['branch', n + 5, 12], ['lacks', n + 5, n + 4, own], ['fill', n + 2, n + 3, n + 5], ['get', n + 5, n + 4, 'error'], ['put', n, 'error', n + 5], ['put', n, 'value', n + 2], ['ret', n]],
   /** Gives back the same. */
   same: (n) => [['ret', 0]],
 };
@@ -112,9 +121,10 @@ export function link(p, { app, build }) {
   for (const [r, x] of parts.entries()) {
     const far = (n) => { const o = parts.find((y) => n.startsWith(y.role + ':')), i = o?.varAt.get(n.slice(o.role.length + 1)); return i === undefined ? missing('variable', n) : o.gs + i; };
     const v = (n) => x.varAt.has(n) ? x.gs + x.varAt.get(n) : far(n), f = (n) => x.fnAt.has(n) ? x.fs + x.fnAt.get(n) : missing('function', n);
-    const step = (s) => { const form = OPS[s[0]]; if (form === undefined) missing('step', s[0]); const out = [NUM[s[0]]]; let k = 1; for (const c of form) { if (c === '*') while (k < s.length) out.push(s[k++]); else if (c === '+') while (k < s.length) { const a = s[k++]; out.push(Array.isArray(a) ? [text(a[0]), a[1]] : a); } else { const x = s[k++]; out.push(c === 't' ? text(x) : c === 'f' ? f(x) : c === 'v' ? v(x) : x); } } return out; };
-    for (const y of x.fns) list.push([text(y.name), r, y.params, (y.root ? 1 : 0) + (y.start ? 2 : 0) + (y.this ? 4 : 0) + (y.endless ? 8 : 0) + (y.quiet ? 16 : 0) + (y.typed ? 32 : 0), (y.names ?? []).map(text), y.code.map(step), y.tries ?? []]);
-    for (const [n, a] of Object.entries(x.asks)) asks.push([text(n), (a.looks ? 1 : 0) + (a.calm ? 2 : 0) + (a.plain ? 4 : 0) + (a.timer ? 8 : 0) + (a.there ? 16 : 0) + (a.later ? 32 : 0) + (a.shown ? 64 : 0), (a.reads ?? []).map(text), (a.writes ?? []).map(text), r]);
+    const step = (s) => { if (s[0] === 'lacks') return [NUM.sift, s[1], s[2], 4 + v(s[3])]; // it is not of this class
+      if (s[0] === 'work' && TESTS.has(s[2])) s = ['test', ...s.slice(1)]; const form = OPS[s[0]]; if (form === undefined) missing('step', s[0]); const out = [NUM[s[0]]]; let k = 1; for (const c of form) { if (c === '*') while (k < s.length) out.push(s[k++]); else if (c === '+') while (k < s.length) { const a = s[k++]; out.push(Array.isArray(a) ? [text(a[0]), a[1]] : a); } else { const x = s[k++]; out.push(c === 't' ? text(x) : c === 'f' ? f(x) : c === 'v' ? v(x) : x); } } return out; };
+    for (const y of x.fns) list.push([text(y.name), r, y.params, (y.root ? 1 : 0) + (y.start ? 2 : 0) + (y.this ? 4 : 0) + (y.endless ? 8 : 0) + (y.quiet ? 16 : 0) + (y.typed ? 32 : 0) + (y.foreign ? 64 : 0) + (y.asked ? 128 : 0), (y.names ?? []).map(text), y.code.map(step), y.tries ?? [], (y.copies ?? []).map(([i, g, h]) => [i, f(g), f(h)])]);
+    for (const [n, a] of Object.entries(x.asks)) asks.push([text(n), (a.looks ? 1 : 0) + (a.calm || /later/.test(a.gives ?? '') ? 2 : 0) + (a.plain ? 4 : 0) + (a.timer ? 8 : 0) + (a.there ? 16 : 0) + (a.later ? 32 : 0) + (a.shown ? 64 : 0), (a.reads ?? []).map(text), (a.writes ?? []).map(text), r]);
     for (const y of x.vars) vs.push([text(y.name), r, text(y.form ?? '')]);
   }
   return [1, app, build, roles, texts, list, vs, asks];
@@ -125,10 +135,41 @@ function whole(p) {
   const made = new Set(['new', 'copy', 'each']), kin = (own) => p.kin?.[own] ?? ['list', p.classes?.pair ? 'pair' : 'list', 'map'];
   // With `#` after the kind, what is gone through is a list, of which only the numbered places count.
   const nth = (s) => s[0] === 'take' ? ['nth', ...s.slice(1), '[#'] : s, like = (kind, ...l) => { const k = kind.replace('#', ''); if (!kinds[k]) throw new Error('midair: no kind ' + k); const c = kinds[k](...l); return k === kind ? c : c.map(nth); };
-  const lib = (kind, name, n) => { const id = `${name}/${kind}/${n}`; if (!fnAt.has(id)) { fnAt.set(id, fns.length); fns.push({ name: id, quiet: true, params: n, code: like(kind, n, made.has(kind.replace('#', '')) ? name.split('.')[0] : name, kin(name.split('.')[0]), name.split('.')[0]) }); } return id; };
+  const shared = new Map(), able = new Map(); // what there is to copy
+  const lib = (kind, name, n) => { const id = `${name}/${kind}/${n}`; if (!fnAt.has(id)) { fnAt.set(id, fns.length); shared.set(id, name); fns.push({ name: id, quiet: true, asked: name.includes('.('), params: n, code: like(kind, n, made.has(kind.replace('#', '')) ? name.split('.')[0] : name, kin(name.split('.')[0]), name.split('.')[0]) }); } return id; };
   const said = new Set(fns.flatMap((x) => x.code.filter((s) => s[0] === 'send').map((s) => s[3])));
   // Classes of the library: what can be called on something that it made. Each is an object that is there from the beginning.
-  for (const [name, methods] of Object.entries(p.classes ?? {})) { vars.push({ name }); varAt.set(name, vars.length - 1); const code = [['make', 0, 'class']]; if (methods['(items)']) code.push(['put', 0, '(items)', 0]); for (const [m, what] of Object.entries(methods)) { if (!said.has(m) || m === '(items)') continue; const [kind, n = 1] = what.split('/'); code.push(['func', 1, lib(p.numbered?.includes(name) ? kind + '#' : kind, `${name}.${m}`, +n)], ['put', 0, m, 1]); } code.push(['write', name, 0], ['ret', 0]); fnAt.set(name + '/start', fns.length); fns.push({ name: name + '/start', params: 0, start: true, quiet: true, code }); }
-  for (let i = 0; i < fns.length; i++) fns[i] = { ...fns[i], code: fns[i].code.map((s) => s[0] === 'lib' ? ['call', s[1], lib(s[2], s[3], s.length - 4), ...s.slice(4)] : s) };
+  for (const [name, methods] of Object.entries(p.classes ?? {})) { vars.push({ name }); varAt.set(name, vars.length - 1); const code = [['make', 0, 'class']]; if (methods['(items)']) code.push(['put', 0, '(items)', 0]); for (const [m, what] of Object.entries(methods)) { if (!said.has(m) || m === '(items)') continue; const [kind, n = 1] = what.split('/'); const id = lib(p.numbered?.includes(name) ? kind + '#' : kind, `${name}.${m}`, +n); if (!able.has(m)) able.set(m, []); able.get(m).push([name, id]); code.push(['func', 1, id], ['put', 0, m, 1]); } code.push(['write', name, 0], ['ret', 0]); fnAt.set(name + '/start', fns.length); fns.push({ name: name + '/start', params: 0, start: true, quiet: true, code }); }
+  // What is known of an answer: that it comes `later`, that it is a `text` or any other plain value, or `data`, of which nothing can be called. What comes later does not fail at once, but then. What a method of the program itself gives back is left alone.
+  const gives = p.asks ?? {}, answered = (s, free) => {
+    const g = s[0] === 'ask' || s[0] === 'send' ? gives[s[s[0] === 'ask' ? 2 : 3]]?.gives : null; if (!g) return [s]; const d = s[1], what = `(${s[s[0] === 'ask' ? 2 : 3]})`, [a, b, c, e] = range(4).map((i) => free + i), out = s[0] === 'send' ? [s, ['sift', a, d, 2]] : [[s[0], a, ...s.slice(2)]]; let r = a;
+    if (/text/.test(g)) { out.push(['work', b, 'what it says', r]); r = b; } if (/data/.test(g)) { out.push(['lib', b, 'data', 'data.' + what, r, a]); r = b; } if (/later/.test(g)) { out.push(['lib', c, 'answer', 'promise.' + what, r, a]); r = c; }
+    return s[0] === 'ask' ? [...out, ['move', d, r]] : [...out, ['sift', e, d, 3], ['move', d, e], ['test', e, 'from outside', a], ['branch', e, 'over'], ['move', d, r]];
+  };
+  for (const [i, f] of fns.entries()) if (f.code.some((s) => s[0] === 'lib' || (s[0] === 'ask' || s[0] === 'send') && gives[s[s[0] === 'ask' ? 2 : 3]]?.gives)) fns[i] = placed(f, (kind, name, n) => like(kind, n, name, kin(name.split('.')[0]), name.split('.')[0]), lib, made, answered);
+  // Each place where something of a library is called has a copy of it for itself, such as each `map` of a list. So what goes through one has nothing to do with what goes through another.
+  const own = (from, what, used) => { const g = fns[fnAt.get(from)], k = (used.get(what) ?? 0) + 1, id = `${what}${k > 1 ? '+' + k : ''}`; used.set(what, k); fnAt.set(id, fns.length); fns.push({ ...g, name: id }); return id; };
+  for (const [i, f] of [...fns.entries()]) { if (f.quiet) continue; const copies = [], used = new Map(), code = f.code.map((s, at) => {
+    if (s[0] === 'call' && shared.has(s[2])) return ['call', s[1], own(s[2], `${f.name}.~${shared.get(s[2])}`, used), ...s.slice(3)];
+    if (s[0] === 'send') for (const [c, id] of able.get(s[3]) ?? []) copies.push([at, id, own(id, `${f.name}.~${c}.${s[3]}`, used)]); return s;
+  }); fns[i] = { ...f, code, copies }; }
   return { role: p.role ?? p.roles?.[0] ?? 'server', fns, vars, fnAt, varAt, asks: p.asks ?? {} };
+}
+/** Changes the registers of a step. */
+const moved = (s, r) => { const form = OPS[s[0]]; return s.map((x, k) => { if (!k) return x; const c = form[k - 1] ?? form.at(-1); return c === 'r' || c === '*' ? r(x) : c === '+' ? Array.isArray(x) ? [x[0], r(x[1])] : r(x) : x; }); };
+/**
+ * What only looks at something or puts something in is done where it is asked for, so that two that do the same have nothing to do with each other. Everything else of the library is a function that is
+ * called.
+ */
+function placed(f, steps, lib, made, answered) {
+  let n = f.params; const see = (x) => { n = Math.max(n, x + 1); return x; }; for (const s of f.code) if (s[0] === 'lib') [s[1], ...s.slice(4)].forEach(see); else moved(s, see); for (const t of f.tries ?? []) see(t[3]);
+  // The registers after those of the function are used again by the next one: what comes out is moved away at once.
+  const code = [], at = [], own = new Set(), free = n + 4, put = (s) => {
+    if (s[0] !== 'lib') { const q = [...s]; code.push(q); return q; }
+    const [, d, kind, name, ...args] = s, body = made.has(kind.replace('#', '')) ? null : steps(kind, name, args.length); if (!body || body.at(-1)[0] !== 'ret' || body.slice(0, -1).some((q) => /^(make|branch|jump|apply|wait|fail|ret)$/.test(q[0]))) { code.push(['call', d, lib(kind, name, args.length), ...args]); return; }
+    const r = (x) => x < args.length ? args[x] : free + x - args.length; for (const q of body.slice(0, -1)) code.push(moved(q, r)); code.push(['move', d, r(body.at(-1)[1])]);
+  };
+  for (const s of f.code) { at.push(code.length); const l = answered(s, n); if (l.length === 1) { const q = put(s); if (q) own.add(q); } else { const over = []; for (const x of l) { const q = put(x); if (x[0] === 'branch') over.push(q); } for (const q of over) q[2] = code.length; } }
+  at.push(code.length); for (const s of own) if (s[0] === 'jump') s[1] = at[s[1]]; else if (s[0] === 'branch') s[2] = at[s[2]];
+  return { ...f, code, tries: (f.tries ?? []).map(([a, b, c, r]) => [at[a], at[b], at[c], r]) };
 }

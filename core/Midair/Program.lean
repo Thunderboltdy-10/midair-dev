@@ -20,6 +20,8 @@ inductive Ins where
   | move (d a : Nat)
   /-- Works something out from values alone, and from what is in the objects among them. It changes nothing and cannot notice anything else. -/
   | work (d t : Nat) (args : List Nat)
+  /-- The same, where what is in the objects has nothing to do with it: whether two are the same one, or whether there is one at all. -/
+  | test (d t : Nat) (args : List Nat)
   /-- The same, but what comes out can be one of the objects that went in, or have in it what they have, like two lists one after the other. -/
   | mix (d t : Nat) (args : List Nat)
   /-- Makes an object. `t` says what the developer calls it. -/
@@ -45,6 +47,11 @@ inductive Ins where
   | fail (a : Nat)
   /-- Others may run before the next step. -/
   | wait
+  /-- Says what stays from one time to the next of something that is shown or put together again and again. The arguments with a name are parts of it, and each of them only
+  counts if something that stays is in it. Without one, and without `itself`, nothing stays, and then it does not matter what it was given. -/
+  | tie (d t : Nat) (itself : Bool) (args : List Arg)
+  /-- The same, where it is known to be none of ours that is no function (1), to be no function (0), to come from outside (2), to be one of ours (3), or not to be of the class that is in the variable with this number less 4. -/
+  | sift (d a : Nat) (which : Nat)
 deriving Repr, Inhabited, BEq
 
 structure Fn where
@@ -63,11 +70,17 @@ structure Fn where
   quiet : Bool
   /-- The compiler has made sure that things are what they are taken for. Where no object is known, there is none, and not one that was lost. -/
   typed : Bool
+  /-- It is what something outside does, such as a library that is not part of the program, written down by us. Whoever it calls is called from outside. -/
+  foreign : Bool
+  /-- It only does something with what comes from outside, which it is given last. -/
+  asked : Bool := false
   /-- What the parameters are called, for callers that say it, and then what it holds on to. -/
   names : List Nat
   code : Array Ins
   /-- From, to, where it goes on after something failed, and the register with what it was. -/
   tries : List (Nat × Nat × Nat × Nat)
+  /-- For each step, functions of a library that this step has a copy of: the function and the copy. What goes through one of them has nothing to do with what goes through another. -/
+  copies : Array (List (Nat × Nat)) := #[]
 deriving Repr, Inhabited
 
 /-- What is known about something outside: a call of the system or of a library that is not part of the program. Without this, it may do anything. -/
@@ -115,37 +128,42 @@ def Ins.read? : Val → Option Ins
   | .list (.num 13 :: .num d :: .num o :: .num t :: l) => (l.mapM Arg.read?).map (.send d o t)
   | .list (.num 14 :: .num d :: .num a :: l) => (l.mapM Arg.read?).map (.apply d a)
   | .list (.num 15 :: .num d :: .num t :: l) => (l.mapM Arg.read?).map (.ask d t)
+  | .list (.num 23 :: .num d :: .num t :: .num s :: l) => (l.mapM Arg.read?).map (.tie d t (s == 1))
   | .list (.num k :: l) => do
     let l ← l.mapM Val.nat?
     match k, l with
+    | 24, [d, a, k] => some (.sift d a k)
     | 0, [d, t] => some (.const d t) | 1, [d, a] => some (.move d a) | 2, d :: t :: l => some (.work d t l) | 3, [d, t] => some (.make d t)
     | 4, d :: f :: l => some (.func d f l) | 5, [d, i] => some (.held d i) | 6, [d, o, t] => some (.get d o t) | 7, [o, t, a] => some (.put o t a)
     | 8, [d, o, i] => some (.take d o i none) | 22, [d, o, i, t] => some (.take d o i (some t)) | 9, [o, i, a] => some (.fill o i a) | 10, [d, g] => some (.read d g) | 11, [g, a] => some (.write g a)
-    | 16, [c, l] => some (.branch c l) | 17, [l] => some (.jump l) | 18, [a] => some (.ret a) | 19, [a] => some (.fail a) | 20, [] => some .wait | 21, d :: t :: l => some (.mix d t l)
+    | 16, [c, l] => some (.branch c l) | 17, [l] => some (.jump l) | 18, [a] => some (.ret a) | 19, [a] => some (.fail a) | 20, [] => some .wait | 21, d :: t :: l => some (.mix d t l) | 25, d :: t :: l => some (.test d t l)
     | _, _ => none
   | _ => none
 
 /-- The registers that a step looks at. -/
 def Ins.looks : Ins → List Nat
-  | .move _ a => [a] | .work _ _ l | .mix _ _ l => l | .func _ _ l => l | .get _ o _ => [o] | .put o _ a => [o, a] | .take _ o i _ => [o, i] | .fill o i a => [o, i, a]
-  | .write _ a => [a] | .call _ _ l => l.map (·.1) | .send _ o _ l => o :: l.map (·.1) | .apply _ a l => a :: l.map (·.1) | .ask _ _ l => l.map (·.1) | .branch c _ => [c] | .ret a => [a] | .fail a => [a] | _ => []
+  | .move _ a | .sift _ a _ => [a] | .work _ _ l | .test _ _ l | .mix _ _ l => l | .func _ _ l => l | .get _ o _ => [o] | .put o _ a => [o, a] | .take _ o i _ => [o, i] | .fill o i a => [o, i, a]
+  | .write _ a => [a] | .call _ _ l => l.map (·.1) | .send _ o _ l => o :: l.map (·.1) | .apply _ a l => a :: l.map (·.1) | .ask _ _ l | .tie _ _ _ l => l.map (·.1) | .branch c _ => [c] | .ret a => [a] | .fail a => [a] | _ => []
 /-- The register that a step fills. -/
 def Ins.gives : Ins → Option Nat
-  | .const d _ | .move d _ | .work d _ _ | .mix d _ _ | .make d _ | .func d _ _ | .held d _ | .get d _ _ | .take d _ _ _ | .read d _ | .call d _ _ | .send d _ _ _ | .apply d _ _ | .ask d _ _ => some d
+  | .const d _ | .move d _ | .work d _ _ | .mix d _ _ | .make d _ | .func d _ _ | .held d _ | .get d _ _ | .take d _ _ _ | .read d _ | .call d _ _ | .send d _ _ _ | .apply d _ _ | .ask d _ _ | .tie d _ _ _ | .sift d _ _ | .test d _ _ => some d
   | _ => none
 def Ins.fits (fns vars texts size : Nat) : Ins → Bool
-  | .const _ t | .work _ t _ | .mix _ t _ | .make _ t | .get _ _ t | .put _ t _ | .send _ _ t _ | .ask _ t _ => t < texts
+  | .const _ t | .work _ t _ | .test _ t _ | .mix _ t _ | .make _ t | .get _ _ t | .put _ t _ | .send _ _ t _ | .ask _ t _ | .tie _ t _ _ => t < texts
   | .func _ f _ | .call _ f _ => f < fns
   | .read _ g | .write g _ => g < vars
+  | .sift _ _ k => k < 4 + vars
   | .branch _ l | .jump l => l < size
   | _ => true
 
 def Fn.read? : Val → Option Fn
-  | .list [.num name, .num role, .num params, .num marks, .list names, .list code, .list tries] => do
+  | .list [.num name, .num role, .num params, .num marks, .list names, .list code, .list tries, .list own] => do
     let names ← names.mapM Val.nat?
     let code ← code.mapM Ins.read?
     let tries ← tries.mapM fun | .list [.num a, .num b, .num c, .num d] => some (a, b, c, d) | _ => none
-    some { name, role, params, root := marks % 2 == 1, start := marks / 2 % 2 == 1, this := marks / 4 % 2 == 1, endless := marks / 8 % 2 == 1, quiet := marks / 16 % 2 == 1, typed := marks / 32 % 2 == 1, names, code := code.toArray, tries }
+    let own ← own.mapM fun | .list [.num i, .num g, .num h] => some (i, g, h) | _ => none
+    some { name, role, params, root := marks % 2 == 1, start := marks / 2 % 2 == 1, this := marks / 4 % 2 == 1, endless := marks / 8 % 2 == 1, quiet := marks / 16 % 2 == 1, typed := marks / 32 % 2 == 1, foreign := marks / 64 % 2 == 1, asked := marks / 128 % 2 == 1, names, code := code.toArray, tries,
+           copies := if own.isEmpty then #[] else own.foldl (fun a (i, g, h) => a.modify i ((g, h) :: ·)) (Array.replicate code.length []) }
   | _ => none
 
 def Ask.read? : Val → Option Ask
@@ -160,7 +178,7 @@ def Program.read? : Val → Option Program
     let vars ← vars.mapM fun | .list [.num n, .num r, .num f] => some (n, r, f) | _ => none
     let asks ← asks.mapM Ask.read?
     let p : Program := { app, build, roles, texts := texts.toArray, fns := fns.toArray, vars := vars.toArray, asks := asks.toArray }
-    guard (fns.all fun f => f.name < p.texts.size && f.role < roles.length && f.code.all (Ins.fits p.fns.size p.vars.size p.texts.size f.code.size) && f.tries.all fun t => t.2.2.1 < f.code.size)
+    guard (fns.all fun f => f.name < p.texts.size && f.role < roles.length && f.code.all (Ins.fits p.fns.size p.vars.size p.texts.size f.code.size) && (f.tries.all fun t => t.2.2.1 < f.code.size) && f.copies.all fun l => l.all fun (_, h) => h < p.fns.size)
     guard (vars.all fun v => v.1 < p.texts.size && v.2.1 < roles.length && v.2.2 < p.texts.size)
     guard (asks.all fun a => a.text < p.texts.size && a.role < roles.length && (a.reads ++ a.writes).all (· < p.texts.size))
     some p

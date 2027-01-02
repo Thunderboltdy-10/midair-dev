@@ -1,6 +1,6 @@
 // A program with the real React in it, and a page to show things in. It is updated while a text is half written and things are open.
 import test from 'node:test'; import assert from 'node:assert/strict'; import esbuild from 'esbuild'; import { JSDOM } from 'jsdom';
-import { describe } from '../../js/build/map.js'; import { images } from '../../js/build/image.js'; import { library } from '../../js/build/library.js'; import { react, again } from '../../js/libraries/react.js'; import { loadCore } from '../../js/load-node.js'; import { readPlan } from '../../js/core.js'; import { Coordinator } from '../../js/coordinator.js';
+import { builds } from '../../languages/js/build.js'; import { library } from '../../js/build/library.js'; import { react, again } from '../../js/libraries/react.js'; import { loadCore } from '../../js/load-node.js'; import { readPlan } from '../../js/core.js'; import { Coordinator } from '../../js/coordinator.js';
 const core = loadCore(), lib = await library({ names: react, again, from: '.' }), ROLE = 'window';
 const agentText = (await esbuild.build({ stdin: { contents: "import { Agent } from './js/agent.js'; globalThis.Agent = Agent;", resolveDir: process.cwd() }, bundle: true, write: false, format: 'iife' })).outputFiles[0].text;
 const source = `
@@ -15,11 +15,11 @@ function App() {
 }
 createRoot(document.getElementById('root')).render(<App />);
 `;
-const build = async (text, name) => { const js = (await esbuild.build({ stdin: { contents: text, loader: 'jsx' }, bundle: true, plugins: [lib.plugin], format: 'esm', write: false, jsx: 'automatic', target: 'es2022' })).outputFiles[0].text, d = describe([{ role: ROLE, text: js }], { app: 'todo', build: name, libraries: lib.libraries }); return { name, d, map: core.map(d.raw), names: new Set(d.parts.keys()), images: images(d, ROLE) }; };
+const build = async (text, name) => { const js = (await esbuild.build({ stdin: { contents: text, loader: 'jsx' }, bundle: true, plugins: [lib.plugin], format: 'esm', write: false, jsx: 'automatic', target: 'es2022' })).outputFiles[0].text, b = builds({ app: 'todo', files: [{ role: ROLE, name: 'window.js', text: js, html: '<div id="root"></div>' }], libraries: lib.libraries }), { raw } = b; raw[2] = name; return { name, b, map: core.map(raw), names: new Set(raw[5].map((x) => x[0])), code: b.files[0].bytes }; };
 const fromMemory = { name: 'memory', setup(b) { b.onResolve({ filter: /\.js$/ }, (a) => ({ path: a.path.split('/').at(-1), namespace: 'memory' })); b.onLoad({ filter: /.*/, namespace: 'memory' }, (a) => ({ contents: lib.files.find((f) => f.name === 'lib/' + a.path).bytes })); } };
 
 async function open(text) {
-  const a = await build(text, 'A'), code = (await esbuild.build({ stdin: { contents: a.images.image() }, bundle: true, plugins: [fromMemory], format: 'iife', write: false })).outputFiles[0].text, errors = [], results = [], patches = new Map(); let running = a, disk;
+  const a = await build(text, 'A'), code = (await esbuild.build({ stdin: { contents: a.code }, bundle: true, plugins: [fromMemory], format: 'iife', write: false })).outputFiles[0].text, errors = [], results = [], patches = new Map(); let running = a, disk;
   const dom = new JSDOM('<div id="root"></div>', { runScripts: 'outside-only', pretendToBeVisual: true }), w = dom.window; w.reportError = (e) => errors.push(e); w.console.error = (...e) => errors.push(e); Object.assign(w, { queueMicrotask, TextEncoder, TextDecoder }); w.eval(agentText);
   const coord = new Coordinator(core.another(), { version: 'A', patience: 300, send: (_, order) => setImmediate(() => agent.order(order)), store: async (v) => { disk = v; return true; }, look: async () => disk, admit: () => {}, result: (r) => results.push(r.result) });
   const agent = new w.Agent(core.another(), { me: 0, version: 'A', patient: false, tell: (r) => setImmediate(() => coord.report(0, r)), load: async (t) => { w.eval(patches.get(t)); }, hold: () => { throw new Error('has to wait'); }, trouble: (t) => errors.push(t) }); agent.install(); w[Symbol.for('midair')] = agent; coord.join(0); w.eval(code);
@@ -27,7 +27,7 @@ async function open(text) {
   const type = (x) => { const i = $('input'); Object.getOwnPropertyDescriptor(w.HTMLInputElement.prototype, 'value').set.call(i, i.value + x); i.dispatchEvent(new w.Event('input', { bubbles: true })); };
   await until('the first view', () => $('h1'));
   return { $, w, until, type, errors, agent, click: (e) => e.dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true })), send: () => $('form').dispatchEvent(new w.Event('submit', { bubbles: true, cancelable: true })),
-    offer: async (t, name) => { const b = await build(t, name), r = core.plan(running.map, b.map); if (r.reasons) return r.reasons; const p = readPlan(r.plan); patches.set(name, b.images.patch(p.swaps, p.runs, running.names)); running = b; coord.offer(name, p.waits); const n = results.length; await until('the update', () => results.slice(n).includes('complete')); return null; }, close: () => { coord.stop(); w.close(); } };
+    offer: async (t, name) => { const b = await build(t, name), r = core.plan(running.map, b.map); if (r.reasons) return r.reasons; const p = readPlan(r.plan); patches.set(name, b.b.step(p, { names: running.names, files: [{ role: ROLE, bytes: () => running.code }] })[0].bytes); running = b; coord.offer(name, p.waits); const n = results.length; await until('the update', () => results.slice(n).includes('complete')); return null; }, close: () => { coord.stop(); w.close(); } };
 }
 
 test('everything stays where it is, and the new words are there at once', async () => {

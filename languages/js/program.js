@@ -3,13 +3,13 @@
 // It reads the built file of one process and runs nothing. What it cannot follow it says with a step `lost`, and then nothing that could be reached from there is
 // changed while the application runs. What belongs to the language and to Node is written down in library.json, as data.
 import fs from 'node:fs';
-import { inside, read } from '../../js/build/scope.js'; import * as PAGE from './page.js';
+import { inside, read } from '../../js/build/scope.js'; import * as PAGE from './page.js'; import { asks as VIEW, parts, survey } from './parts.js';
 /** What belongs to the language can change what it is given, and what such things have in them. It sees nothing of a page, a file or a connection. */
 const MEMORY = { reads: ['memory'], writes: ['memory'] };
 const NODE = JSON.parse(fs.readFileSync(new URL('library.json', import.meta.url), 'utf8')), LANGUAGE = new Set(NODE.language); for (const k of NODE.memory) NODE.asks[k] ??= MEMORY;
 const there = (l, get) => Object.fromEntries(Object.entries(l).map(([k, t]) => [(get ? 'look at ' : 'change ') + k, { looks: 1, calm: 1, there: 1, [get ? 'reads' : 'writes']: t.filter((x) => x !== '*') }]));
 /** What is known where this runs: the language, and what Node does or what a page does. */
-const about = (page, text, html) => { const gets = page ? { ...PAGE.gets, ...PAGE.pieces.some((k) => text.includes(k)) ? PAGE.pieceGets : {}, ...PAGE.loose.test(text) ? PAGE.looseGets : {}, 'document.title': ['title'], ...html === undefined || PAGE.filled.test(html + text) && !PAGE.watched(text, html) ? PAGE.filledGets : {} } : {}, sets = page ? { ...PAGE.sets, ...PAGE.loose.test(text) ? PAGE.looseSets : {} } : {}; const asks = page ? { ...NODE.asks, ...PAGE.asks, ...PAGE.stirred.test(text) ? PAGE.stirs : {}, ...there(gets, true), ...there(sets, false), ...Object.fromEntries(PAGE.shown.map((k) => ['change ' + k, { looks: 1, calm: 1, there: 1, shown: 1, writes: PAGE.sets[k] }])), empty: { looks: 1, calm: 1, there: 1, writes: ['tree'] }, ...Object.fromEntries(PAGE.texts.map((k) => ['[' + k, { looks: 1, calm: 1, plain: 1, there: 1 }])) } : NODE.asks; return { lib: { ...NODE, asks }, names: new Set([...Object.values(CLASSES).flatMap((c) => Object.keys(c)), ...Object.keys(asks), ...NODE.plain]), gets, sets }; };
+const about = (page, text, html) => { const filled = page && (html === undefined || PAGE.filled.test(html + text) && !PAGE.watched(text, html)), put = (l) => filled ? Object.fromEntries(Object.entries(l).map(([k, a]) => [k, PAGE.withPut(a)])) : l; const gets = page ? put({ ...PAGE.gets, ...PAGE.pieces.some((k) => text.includes(k)) ? PAGE.pieceGets : {}, ...PAGE.loose.test(text) ? PAGE.looseGets : {}, 'document.title': ['title'] }) : {}, sets = page ? { ...PAGE.sets, ...PAGE.loose.test(text) ? PAGE.looseSets : {} } : {}; const asks = page ? put({ ...NODE.asks, ...PAGE.asks, ...PAGE.stirred.test(text) ? PAGE.stirs : {}, ...there(gets, true), ...there(sets, false), ...Object.fromEntries(PAGE.shown.map((k) => ['change ' + k, { looks: 1, calm: 1, there: 1, shown: 1, writes: PAGE.sets[k] }])), empty: { looks: 1, calm: 1, there: 1, writes: ['tree'] }, ...Object.fromEntries(PAGE.texts.map((k) => ['[' + k, { looks: 1, calm: 1, plain: 1, there: 1 }])) }) : NODE.asks; return { lib: { ...NODE, asks }, names: new Set([...Object.values(CLASSES).flatMap((c) => Object.keys(c)), ...Object.keys(asks), ...NODE.plain]), gets, sets }; };
 let LIB = NODE, KNOWN, GETS, SETS;
 const CLASSES = { ...LIB.classes, data: Object.assign({}, ...LIB.data.map((c) => LIB.classes[c]), { '(items)': undefined }) }, LISTS = new Set(LIB.lists);
 /** How many things a function can be given where that is not written. */
@@ -28,8 +28,9 @@ const way = (n) => { const c = n.type === 'CallExpression' && n.callee, to = c &
 class Program {
   fns = []; vars = new Map(); names = new Set(); asks = { ...LIB.asks }; units = new Map(); fields = new Map();
   /** @param {{role: string, heard: Set<string>}} about `heard` are the processes that have a way to this one */
-  constructor(text, file, { role, heard }) {
+  constructor(text, file, { role, heard, libraries = new Map() }) {
     this.role = role; this.heard = heard; this.ports = new Set();
+    this.more = []; this.keeps = []; this.copying = null; if (libraries.size) Object.assign(this.asks, VIEW);
     for (const n of LIB.plain) this.asks[n] = { looks: 1, calm: 1, ...this.asks[n], plain: 1 };
     this.prog = read(text, file); this.text = text; const all = [this.prog.ast], top = this.prog.top;
     this.says = new Set(); this.mine = new Set(); this.gets = new Set(); this.sets = new Set(); this.symbols = new Set(); this.news = new Set();
@@ -43,7 +44,7 @@ class Program {
       if (n.type === 'PropertyDefinition' && n.value) for (const l = [n.value]; l.length;) { const x = l.pop(); if (x.ref) x.ref.inner = true; l.push(...inside(x)); } // it runs in the constructor
     }
     for (const v of top.vars) if (v.scope === top.scope && v.kind !== 'import') this.vars.set(v, this.varName(v.name));
-    new Fn(this, null, '(program)', top).whole();
+    const all_ = new Fn(this, null, '(program)', top); this.view = libraries.size ? survey(this.prog, libraries, (n) => all_.dotted(n)) : null; all_.whole();
   }
   varName(n) { let k = n, i = 1; while ([...this.vars.values()].includes(k)) k = `${n}#${++i}`; return k; }
   /** Is this function only called, and given to those who do not wait for it? */
@@ -108,13 +109,16 @@ class Fn {
     const u = this.unit, n = u.node, ps = n.params, names = ['this', ...ps.map((p, i) => p.type === 'Identifier' ? p.name : String(i))]; if (ps.at(-1)?.type === 'RestElement') names.push(...range(MANY - 1).map((i) => 'more ' + i)); this.n = names.length;
     if (u.args || u.generator) this.lost(n); const a = this.code.length;
     for (const v of u.vars) if (v.kind === 'param' || v.kind === 'var') this.declare(v);
-    for (const v of u.vars) if (v.kind === 'self') { this.declare(v); this.store(v, this.lost(n)); }
+    for (const v of u.vars) if (v.kind === 'self' && this.says(v)) { this.declare(v); this.store(v, this.lost(n)); }
     for (const [i, p] of ps.entries()) { if (p.type === 'RestElement') { const l = this.made('array'); for (let k = i + 1; k < names.length; k++) this.do('fill', l, this.const(k - i), k); this.assign(p.argument, l); } else if (p.type === 'Identifier' && !p.ref.inner) this.regs.set(p.ref, i + 1); else this.assign(p, i + 1); }
     const f = this.p.fields.get(u); if (f?.alone) this.fields(f.list);
+    if (this.p.view?.hooks.has(u)) { this.p.keeps.push([this.id, this.p.view.hooks.get(u)]); if (this.p.view.keeps(u)) this.stays = this.copy(this.p.view.library, 'keeper', []); }
     if (n.body.type === 'BlockStatement') this.block(n.body.body); else this.ret(this.expr(n.body));
     this.finish(names, a);
   }
-  ret(r) { if (this.unit.async) r = this.lib('later', 'promise.later', r); for (const c of [...this.cleanups].reverse()) c(); this.do('ret', r); }
+  /** Is it named anywhere in this function? */
+  says(v) { const l = [this.unit.node.body, ...this.unit.node.params]; for (let n; (n = l.pop());) { if (n.ref === v) return true; l.push(...inside(n)); } return false; }
+  ret(r) { if (this.stays !== undefined) r = this.either(r, this.stays); if (this.unit.async) r = this.lib('later', 'promise.later', r); for (const c of [...this.cleanups].reverse()) c(); this.do('ret', r); }
   finish(names, a) {
     this.ret(this.const('undefined'));
     if (this.unit.async) { const e = this.reg(); this.tries.push([a, this.code.length, this.code.length, e]); this.do('ret', this.lib('failed', 'promise.failed', e)); }
@@ -166,11 +170,14 @@ class Fn {
 
   // ---- What is in objects -------------------------------------------------------------------------------------------------------------------
   /** Names that something of the language has as well are there twice: for those who call it, and for those who go through everything. */
-  put(o, k, v) { this.do('put', o, '[' + k, v); if (KNOWN.has(k) || SAYS.includes(k) || k === 'constructor') this.do('put', o, k, v); }
-  get(o, k) { const r = this.give('get', o, '[' + k); if (this.p.gets.has(k)) this.unless(r, () => this.do('send', r, o, 'get ' + k)); return Object.hasOwn(GETS, k) ? this.say(r, this.give('ask', 'look at ' + k, o), GETS[k].includes('*')) : r; }
+  put(o, k, v) { if (this.p.copying && k[0] === '$') { this.do('put', o, `(${k.slice(1)})`, v); return; } this.do('put', o, '[' + k, v); if (KNOWN.has(k) || SAYS.includes(k) || k === 'constructor') this.do('put', o, k, v); }
+  get(o, k) { if (this.p.copying) return this.give('get', o, k[0] === '$' ? `(${k.slice(1)})` : '[' + k); const r = this.give('get', o, '[' + k); if (this.p.gets.has(k)) this.unless(r, () => this.do('send', r, o, 'get ' + k)); return Object.hasOwn(GETS, k) ? this.say(r, this.give('ask', 'look at ' + k, o), GETS[k].includes('*')) : r; }
   /** What something outside says by itself is added to what the program put there. `any`: it depends on everything that was ever put anywhere. */
-  say(r, x, any) { return any ? this.give('mix', 'says', r, x, this.give('take', x, this.const('any'))) : this.give('mix', 'says', r, x); }
+  say(r, x, any) { return any ? this.give('mix', 'says', r, x, this.give('take', x, this.const('any'))) : this.either(r, x); }
+  /** One of several, and nobody knows which. */
+  either(r, ...l) { const d = this.reg(); this.do('move', d, r); for (const x of l) this.when(this.give('test', 'or', x), () => this.do('move', d, x)); return d; }
   drop(o, k, v, d) {
+    if (this.p.copying) { this.put(o, k, v); return; }
     if (d === 'document.title' && SETS.title) { this.give('ask', 'change document.title', o, this.give('work', 'text', v)); return; } // the title of the window, and not one of something that came from elsewhere. Who looks at it asks for it
     if (typeof k === 'string') { if (this.p.sets.has(k)) this.give('send', o, 'set ' + k, v); if (k === 'length') this.give('lib', 'change', 'array.length', o, v); this.put(o, k, v); if (Object.hasOwn(SETS, k)) { this.give('ask', 'change ' + k, o, v); if (PAGE.empties.includes(k)) this.give('ask', 'empty', o); } } else this.fill(o, k, v); }
   /** The name is worked out, and can be one that the language itself calls. */
@@ -182,7 +189,7 @@ class Fn {
   /** Puts something where a name, a field or a pattern says. */
   assign(t, v) {
     switch (t.type) {
-      case 'Identifier': if (t.ref) this.store(t.ref, v); else this.put(this.outside('globalThis'), t.name, v); break;
+      case 'Identifier': if (this.p.copying && !t.ref && t.name === 'own') this.do('write', this.own(), v); else if (t.ref) this.store(t.ref, v); else this.put(this.outside('globalThis'), t.name, v); break;
       case 'MemberExpression': { const o = this.expr(t.object); this.drop(o, this.keyOf(t), v, this.dotted(t)); break; }
       case 'AssignmentPattern': { const r = this.reg(); this.do('move', r, v); this.when(this.give('work', 'is missing', v), () => this.do('move', r, this.expr(t.right))); this.assign(t.left, r); break; }
       case 'ArrayPattern': for (const [i, x] of t.elements.entries()) { if (!x) continue; if (x.type === 'RestElement') this.assign(x.argument, this.lib('copy#', 'array.rest', v, this.const(i))); else this.assign(x, this.give('get', v, '[' + i)); } break;
@@ -254,7 +261,7 @@ class Fn {
     if (LIB.asks[d]?.timer && args.length > 2) { this.p.asks[d + ' with'] = { ...LIB.asks[d], timer: 0 }; d += ' with'; } return this.give('ask', d, ...args); }
   expr(n) { const f = this['e' + n.type]; return f ? f.call(this, n) : this.lost(n); }
   eLiteral(n) { return n.regex ? this.const(`/${n.regex.pattern}/${n.regex.flags}`) : this.const(n.value); }
-  eIdentifier(n) { if (n.ref) return n.ref.kind !== 'import' ? this.load(n.ref) : this.outside(this.dotted(n)); const d = n.name; return LIB.values.includes(d) || LIB.asks[d] || LIB.calls[d] || LIB.news[d] || /^(globalThis|window|self)$/.test(d) ? this.outside(d) : this.get(this.outside('globalThis'), d); }
+  eIdentifier(n) { if (this.p.copying && !n.ref && n.name === 'own') return this.give('read', this.own()); if (n.ref) return n.ref.kind !== 'import' ? this.load(n.ref) : this.outside(this.dotted(n)); const d = n.name; return LIB.values.includes(d) || LIB.asks[d] || LIB.calls[d] || LIB.news[d] || /^(globalThis|window|self)$/.test(d) ? this.outside(d) : this.get(this.outside('globalThis'), d); }
   eThisExpression() { return this.me(); }
   eTemplateLiteral(n) { return this.work('text ' + JSON.stringify(n.quasis.map((q) => q.value.cooked)), ...n.expressions.map((x) => this.expr(x))); }
   eMetaProperty() { return this.const('import.meta'); }
@@ -292,7 +299,7 @@ class Fn {
   there(r) { const at = this.do('branch', this.give('work', 'is there', r), 0); this.chains.at(-1).push(this.do('jump', 0)); this.here(at); }
   eMemberExpression(n) {
     const d = this.dotted(n); if (d !== null && (LIB.values.includes(d) || LIB.asks[d] || LIB.calls[d])) return LIB.calls[d] ? this.itself(d) : this.outside(d);
-    if (n.object.type === 'Super') return this.get(this.behind(n), key(n) ?? '?'); const o = this.expr(n.object); if (n.optional) this.there(o); if (d === 'document.title' && GETS[d]) return this.give('ask', 'look at ' + d, o); return this.fetch(o, this.keyOf(n));
+    if (n.object.type === 'Super') return this.get(this.behind(n), key(n) ?? '?'); const o = this.expr(n.object); if (n.optional) this.there(o); if (d === 'document.title' && GETS[d]) return this.give('ask', 'look at ' + d, o); const r = key(n) === 'target' && n.parent.type === 'MemberExpression' && n.parent.object === n ? this.give('get', o, '[target') : this.fetch(o, this.keyOf(n)); /* something in the page, and not the name of a window that a link has */ return PAGE.written.test(key(n) ?? '') && PAGE.target.test(n.object.property?.name ?? '') ? this.give('work', 'what it says', r) : r;
   }
   /** Where the class behind the one that `n` is in has its methods. */
   behind(n) { while (n && !isClass(n)) n = n.parent; if (!n?.superClass || n.superClass.type === 'Identifier' && !n.superClass.ref) return this.lost(n); return this.get(this.expr(n.superClass), 'prototype'); }
@@ -314,7 +321,8 @@ class Fn {
   eCallExpression(n) {
     if (n.callee.type === 'MemberExpression' && /^(then|catch|finally)$/.test(key(n.callee))) n.later = true; // who begins this is waited for
     const c = n.callee, d = this.dotted(c); if (c.type === 'Super') { this.up(n, this.args(n.arguments)); const f = this.p.fields.get(this.unit); if (f) this.fields(f.list); return this.const('undefined'); }
-    if (d !== null) return this.known(d, n);
+    if (this.p.copying && c.type === 'Identifier') { if (!c.ref && c.name[0] === '$') return this.step(c.name, n); if (c.ref?.kind === 'function' && this.p.copying.m.fns.get(c.name) === c.ref.decl) return this.copy(this.p.copying.l, c.name, n.arguments.map((a) => this.expr(a))); }
+    if (d !== null) { const x = this.p.view?.find(d); return x ? this.modelled(x, n) : this.known(d, n); }
     if (c.type === 'MemberExpression') {
       if (c.object.type === 'Super') return this.give('apply', this.get(this.behind(n), key(c) ?? '?'), ['this', this.me()], ...this.args(n.arguments));
       const o = this.expr(c.object); if (c.optional) this.there(o); let k = this.keyOf(c);
@@ -328,6 +336,8 @@ class Fn {
   }
   send(o, k, a, from) {
     const m = CLASSES.data[k + ':' + a.length] || CLASSES.promise[k + ':' + a.length] ? `${k}:${a.length}` : k, many = [CLASSES.data[m], CLASSES.set[m]].find((x) => /\/9$/.test(x ?? '')); if (many && a.length > 8) return this.lost(from[0]);
+    const most = Math.max(0, ...Object.values(CLASSES).map((c) => Number(c[m]?.split?.('/')[1] ?? 0))); if (most && a.length >= most && !this.p.mine.has(k)) return this.lost(from[0].parent); // such as what `this` is to be in what `map` calls
+   
     const func = /^replace(All)?$/.test(k) && from[1] && !/^(Literal|TemplateLiteral)$/.test(from[1].type), r = func ? this.ask('replace(f)', [o, ...a]) : this.give('send', o, m, ...a); if (m !== k) this.p.asks[m] ??= this.p.asks[k] ?? { looks: 1, calm: 1, plain: 1 };
     if (LIB.asks[k]?.any) return this.say(r, r, true); if (LISTS.has(k)) { const l = this.made('array'); this.do('put', l, '[0', r); this.unless(r, () => this.do('move', r, l)); } return r;
   }
@@ -348,12 +358,13 @@ class Fn {
     return this.ask(d, a, n.arguments);
   }
 }
+Object.assign(Fn.prototype, parts(Fn));
 const range = (n) => Array.from({ length: n }, (_, i) => i);
 
 /** @param {{text: string, file?: string, role?: string, html?: string}} f the built file of one process. `html` is what the page begins with. */
-export function program({ text, file = 'app.js', role = 'server', html }, heard = new Set()) {
-  ({ lib: LIB, names: KNOWN, gets: GETS, sets: SETS } = about(role === 'window', text, html)); const p = new Program(text, file, { role, heard });
-  return { role, fields: role === 'window' && PAGE.watched(text, html), ports: p.ports, fns: p.fns, vars: [...p.vars.values(), ...[...p.ports].map((to) => 'port ' + to)].map((name) => ({ name })), asks: p.asks, classes: CLASSES, numbered: ['array', 'set', 'map', 'data'], kin: { map: ['array', 'array', 'map'], set: ['array', 'array', 'map'], array: ['array', 'array', 'object'], object: ['array', 'array', 'object'], data: ['array', 'array', 'object'], promise: ['array', 'array', 'object'] }, prog: p.prog, units: p.units, names: p.vars };
+export function program({ text, file = 'app.js', role = 'server', html, libraries }, heard = new Set()) {
+  ({ lib: LIB, names: KNOWN, gets: GETS, sets: SETS } = about(role === 'window', text, html)); const p = new Program(text, file, { role, heard, libraries });
+  return { role, keeps: p.keeps, shows: p.view?.shows ?? new Set(), libraries: libraries ?? new Map(), fields: role === 'window' && PAGE.watched(text, html), ports: p.ports, fns: p.fns, vars: [...p.vars.values(), ...[...p.ports].map((to) => 'port ' + to), ...p.more].map((name) => ({ name })), asks: p.asks, classes: CLASSES, numbered: ['array', 'set', 'map', 'data'], kin: { map: ['array', 'array', 'map'], set: ['array', 'array', 'map'], array: ['array', 'array', 'object'], object: ['array', 'array', 'object'], data: ['array', 'array', 'object'], promise: ['array', 'array', 'object'] }, prog: p.prog, units: p.units, names: p.vars };
 }
 /** All processes of an application, which send each other messages. @param {Parameters<typeof program>[0][]} files */
 export function programs(files) {

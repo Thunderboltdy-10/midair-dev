@@ -137,7 +137,7 @@ def answer (c : Core) (op : Nat) (v : Val) : Core × Val :=
   -- 10: the map of a program in the form that every language is brought into. 11: what it is made from, for people.
   | 10, v => (c, match Form.Program.read? v with
     | none => fault "program"
-    | some p => match Describe.describe p false with | some a => .list [.num 1, a.val p] | none => fault "too large")
+    | some p => match Describe.describe p false with | some a => .list [.num 1, a.val p, .list (a.entered.map .text)] | none => fault "too large")
   | 11, v => (c, match (Form.Program.read? v).bind (Describe.describe · true) with
     | none => fault "program"
     | some a => .list (a.shown.map fun (a, b, t) => .list [.text a, .text b, .text t]))

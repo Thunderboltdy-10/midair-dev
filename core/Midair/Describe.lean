@@ -67,7 +67,8 @@ def given_ (l : Look) : Array Bool := Id.run do
   for f in [0:l.p.fns.size] do if !own (l.p.fn f) then for e in ((l.effs[f]?).getD #[]) do for g in e.gives do a := a.set! g false
   return a
 
-def cells (l : Look) (sites : Array Name) (given_ : Array Bool) : Array Cell := Id.run do
+/-- The cells, and which objects can be found from something that is kept. -/
+def cells (l : Look) (sites : Array Name) (given_ : Array Bool) : Array Cell × Array Bool := Id.run do
   let p := l.p
   let s := l.s
   -- Who looks at something while the program starts, and never again, has looked at it before anything else could happen.
@@ -110,7 +111,14 @@ def cells (l : Look) (sites : Array Name) (given_ : Array Bool) : Array Cell := 
   for t in sorted again do
     let r := (l.topics.findIdx? (·.contains (t - s.has.size))).getD 0
     out := out.push { place := t, name := role r (str "outside " ++ (if t == l.any then str "anything" else p.text (t - s.has.size))), role := r, form := [] }
-  return out
+  return (out, keeps.mapIdx fun o k => k || s.isOut o)
+
+/-- Functions that somebody calls of whom only we have written down what they do. -/
+def entered (l : Look) : List Nat := Id.run do
+  let p := l.p
+  let own := fun f => ((l.effs[f]?).getD #[]).toList.flatMap (·.own)
+  let inner := l.reach (fun e => e.own.filter fun g => (p.fn g).quiet || (p.fn g).foreign) (l.effs.foldl (fun n a => n + a.foldl (fun n e => n + e.own.length) 1) 2 + p.fns.size) ((List.range p.fns.size).filter fun f => (p.fn f).foreign) []
+  return (sorted (inner.flatMap own)).filter fun g => !((p.fn g).quiet || (p.fn g).foreign)
 
 def whole (l : Look) (names : Named) (f : Nat) : Name :=
   l.print names { need := Array.replicate l.places true, on := Array.replicate l.total true, acts := #[], more := false } f
@@ -120,6 +128,8 @@ structure Answer where
   texts : Array Name
   /-- For people who look at it: who, what, and the steps. -/
   shown : List (Name × Name × Name)
+  /-- Functions that are called from outside, by something of which it is written down what it does. -/
+  entered : List Name
 
 def describe (given : Program) (show_ : Bool) : Option Answer := do
   let p := given.split
@@ -127,9 +137,9 @@ def describe (given : Program) (show_ : Bool) : Option Answer := do
   let l := prepare p s
   let sites := siteNames p s
   let role := fun (r : Nat) (n : Name) => (p.roles[r]?).getD [] ++ [58] ++ n
-  let names : Named := { sites, fns := p.fns.map fun f => role f.role (p.text f.name ++ str "()") }
   let library := given_ l
-  let cs := cells l sites library
+  let (cs, kept) := cells l sites library
+  let names : Named := { sites, kept, fns := p.fns.map fun f => role f.role (p.text f.name ++ str "()") }
   some <| Id.run do
     let mut texts : Array Name := #[]
     let mut ids : Std.HashMap (List Nat) Nat := {}
@@ -216,7 +226,7 @@ def describe (given : Program) (show_ : Bool) : Option Answer := do
           if !(p.fn f).quiet && (e.lost && !(p.fn f).typed || e.strange) then
             let all : State := { need := Array.replicate l.places true, on := #[], acts := #[], more := false }
             shown := ((names.fns[f]?).getD [], str (if e.lost then "cannot be followed" else "nothing is known of"), digits i ++ [32] ++ (l.write names all f i []).1 ++ [10]) :: shown
-    return { parts, texts, shown := shown.reverse }
+    return { parts, texts, shown := shown.reverse, entered := (entered l).map fun f => (names.fns[f]?).getD [] }
 
 /-- What a build tool gives to `Map.make`. -/
 def Answer.val (p : Program) (a : Answer) : Val :=

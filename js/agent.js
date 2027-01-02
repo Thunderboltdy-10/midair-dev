@@ -4,7 +4,7 @@ import { DEED, ORDER } from './core.js';
 const NAME = Symbol.for('midair'), SHOWN = Symbol.for('midair.shown'); // what shows everything once more, and hears who shows something, if a library can do that
 
 export class Agent {
-  #core; #host; #slots = new Map(); #next = null; #loaded = null; #listeners = new Map(); #channels = new Map(); #early = new Map(); #late = []; #unheard = []; #began = false;
+  #stale = false; #core; #host; #slots = new Map(); #next = null; #loaded = null; #listeners = new Map(); #channels = new Map(); #early = new Map(); #late = []; #unheard = []; #began = false;
   /** What the variables at the top of the program are called, and how to get to them. */
   g = Object.create(null);
   /** Files next to the code that are the same in every version. */
@@ -104,7 +104,7 @@ export class Agent {
     for (const a of this.#core.ask(4, e)) switch (a[0]) {
       case 0: this.#host.tell([a[1], a[2]]); break; case 1: this.#do(a[1], DEED[a[2]], a[2]); break; case 2: say.job = a[1]; break; case 3: say.wait = true; break; case 4: say.ticket = a[1]; break;
       case 5: for (const c of this.#channels.values()) if (c.to === a[1]) c.post([1, a[2], this.#host.me]); break;
-      case 6: if (this.#late.length) setTimeout(() => this.#letIn()); break; case 8: this.#host.mourn?.(a[1]); break; default: throw new Error('midair: work was counted wrongly');
+      case 6: if (this.#stale) { this.#stale = false; queueMicrotask(() => { for (const s of globalThis[SHOWN] ?? []) try { s.again(); } catch (e) { report(e); } }); } if (this.#late.length) setTimeout(() => this.#letIn()); break; case 8: this.#host.mourn?.(a[1]); break; default: throw new Error('midair: work was counted wrongly');
     }
     return say;
   }
@@ -116,8 +116,8 @@ export class Agent {
     }
     if (deed === 'convert') return did(!!run() && !this.strange.size);
     // From here on there is only one way. It changes which code is found, and nothing else.
-    if (deed === 'switch') { let ok = true; try { run()(); this.version = next.target; } catch (e) { ok = false; report(e); } return did(ok); }
-    if (deed === 'retire') { this.#next = this.#loaded = null; queueMicrotask(() => { for (const s of globalThis[SHOWN] ?? []) try { s.again(); } catch (e) { report(e); } }); return did(true); } if (deed === 'drop' && next?.attempt === attempt) { this.#next = null; this.#host.drop?.(next.target); }
+    if (deed === 'switch') { let ok = true; try { run()(); this.version = next.target; this.#stale = true; } catch (e) { ok = false; report(e); } return did(ok); }
+    if (deed === 'retire') { this.#next = this.#loaded = null; return did(true); } if (deed === 'drop' && next?.attempt === attempt) { this.#next = null; this.#host.drop?.(next.target); }
   }
 }
 const report = (e) => { if (typeof reportError === 'function') reportError(e); else queueMicrotask(() => { throw e; }); };

@@ -10,11 +10,12 @@ namespace Midair.Form
 def Ins.renamed (i : Ins) (give : Nat → Nat) (look : Nat → Nat) : Ins :=
   let args := fun (l : List Arg) => l.map fun (r, n) => (look r, n)
   match i with
-  | .const d t => .const (give d) t | .move d a => .move (give d) (look a) | .work d t l => .work (give d) t (l.map look) | .mix d t l => .mix (give d) t (l.map look) | .make d t => .make (give d) t
+  | .const d t => .const (give d) t | .move d a => .move (give d) (look a) | .work d t l => .work (give d) t (l.map look) | .test d t l => .test (give d) t (l.map look) | .mix d t l => .mix (give d) t (l.map look) | .make d t => .make (give d) t
   | .func d f l => .func (give d) f (l.map look) | .held d j => .held (give d) j | .get d o t => .get (give d) (look o) t | .put o t a => .put (look o) t (look a)
   | .take d o j t => .take (give d) (look o) (look j) t | .fill o j a => .fill (look o) (look j) (look a) | .read d g => .read (give d) g | .write g a => .write g (look a)
   | .call d f l => .call (give d) f (args l) | .send d o t l => .send (give d) (look o) t (args l) | .apply d a l => .apply (give d) (look a) (args l)
-  | .ask d t l => .ask (give d) t (args l) | .branch c l => .branch (look c) l | .ret a => .ret (look a) | .fail a => .fail (look a) | .jump l => .jump l | .wait => .wait
+  | .sift d a k => .sift (give d) (look a) k
+  | .ask d t l => .ask (give d) t (args l) | .tie d t s l => .tie (give d) t s (args l) | .branch c l => .branch (look c) l | .ret a => .ret (look a) | .fail a => .fail (look a) | .jump l => .jump l | .wait => .wait
 
 /-- Where the steps of a function can go on, without failures. -/
 def Fn.after (f : Fn) (i : Nat) : List Nat := match (f.code[i]?).getD (.ret 0) with
