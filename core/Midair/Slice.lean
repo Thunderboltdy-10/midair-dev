@@ -30,6 +30,10 @@ structure Eff where
   own : List Nat := []
   /-- It can fail by itself, as far as a program expects that. -/
   risky : Bool := false
+  /-- It fails by itself with some of what it is given, such as with a place that is not there. -/
+  breaks : Bool := false
+  /-- Functions whose failures come back to here. What is kept outside fails there. -/
+  hurts : List Nat := []
   /-- Something is put where nobody knows, or something is called that nobody knows. -/
   lost : Bool := false
   /-- Somebody outside is asked about whom nothing is known. -/
@@ -143,10 +147,11 @@ def effect (p : Program) (s : Flow) (known : Array (Option Ask)) (topics seen_ :
     -- And nobody outside of one process calls a function that is in another one.
     let runs := ((if any then os ++ (List.range s.objs.size).filter s.isOut else if later then [] else os).filterMap fun o => ((s.objs[o]?).bind (·.is))).filter fun g => !(p.fn g).quiet && (p.fn g).role == (p.fn f).role
     let (fs, ts) := if (k.map (·.timer)).getD false then l.partition (fun a => !(s.at' (r a)).isEmpty) else (l, [])
-    { e with out := true, times := ts.map r, strange := k.isNone, shown := (k.map (·.shown)).getD false, keeps := (match k with | some k => if k.later then k.writes.map topic else [] | none => []), gos := sorted (e.gos ++ runs), risky := !(k.map (·.calm)).getD false,
+    { e with out := true, times := ts.map r, strange := k.isNone, shown := (k.map (·.shown)).getD false, keeps := (match k with | some k => if k.later then k.writes.map topic else [] | none => []), gos := sorted (e.gos ++ runs), hurts := if ((k.map (·.looks)).getD true) then sorted (e.gos ++ runs) else e.gos, risky := !(k.map (·.calm)).getD false,
              needs := e.needs ++ fs.map r ++ ps ++ (match k with | some k => if k.reads.any (fun t => (p.text t) == "*".toUTF8.toList) then most else k.reads.map topic | none => every),
              gives := e.gives ++ (match k with | some k => (if k.writes.any (fun t => (p.text t) == "*".toUTF8.toList) then most else k.writes.map topic) ++ (if k.looks then [] else ps) | none => every ++ ps) }
-  let base : Eff := { gives := (ins.gives.map r).toList, needs := ins.looks.map r, dst := ins.gives.map r, own := gos }
+  let fragile := fun (t : Nat) => match p.text t with | 33 :: _ => true | _ => false
+  let base : Eff := { gives := (ins.gives.map r).toList, needs := ins.looks.map r, dst := ins.gives.map r, own := gos, hurts := gos }
   match ins with
   | .func _ g holds =>
     let o := (s.maker[f * 1048576 + i]?).getD 0
@@ -159,11 +164,12 @@ def effect (p : Program) (s : Flow) (known : Array (Option Ask)) (topics seen_ :
     let l := places p s (s.at' (r o)) (Flow.keyOf p t)
     { base with needs := base.needs ++ if (t.map fun t => things p (Flow.key p t)).getD false then l.filter fun n => !(s.at' n).isEmpty else l }
   | .tie d _ _ l => { base with needs := if (s.at' (r d)).isEmpty then [] else (l.filter fun (a, name) => name == 0 || !(s.at' (r a)).isEmpty).map (r ·.1) }
-  | .work _ _ l | .mix _ _ l =>
+  | .work _ t l | .mix _ t l =>
     let os := union (l.map fun a => s.at' (r a))
     -- What comes from outside can be anything that got there.
     let os := if os.contains 0 then os ++ (List.range s.objs.size).filter (s.outIn (p.fn f).role) else os
-    { base with needs := base.needs ++ (contents p s true false (fuel s) os (Array.replicate s.objs.size false) [] []).1 }
+    -- `!` is before what can fail by itself, such as a place that is not there.
+    { base with breaks := fragile t, needs := base.needs ++ (contents p s true false (fuel s) os (Array.replicate s.objs.size false) [] []).1 }
   | .put o t _ => { base with gives := targets p s (p.fn f).role (s.at' (r o)) (Flow.key p t), lost := (s.at' (r o)).isEmpty }
   | .fill o _ _ => { base with gives := targets p s (p.fn f).role (s.at' (r o)) anyKey, lost := (s.at' (r o)).isEmpty }
   | .read _ g => { base with needs := [s.varAt + g] }
@@ -173,6 +179,7 @@ def effect (p : Program) (s : Flow) (known : Array (Option Ask)) (topics seen_ :
     outside { base with lost := gos.isEmpty && !out || odd l, needs := if gos.length == 1 && !out then [] else [r a], gos, binds := args l none ++ args l (some a) } p.texts.size (a :: l.map (·.1))
   | .send _ o t l =>
     outside { base with lost := gos.isEmpty && !out && !(((known[p.askAt f t]?).getD none).map (·.plain)).getD false || odd l, needs := if gos.length == 1 && !out then [] else r o :: (if gos.isEmpty then l.map (r ·.1) else []) ++ places p s (s.at' (r o)) (Flow.key p t), gos, binds := args l none ++ args l (some o) } t (o :: l.map (·.1))
+  | .test _ t _ => { base with breaks := fragile t }
   | .ask _ t l => outside { base with needs := [], gos } t (l.map (·.1))
   | _ => base
 
@@ -214,9 +221,9 @@ def prepare_ (p : Program) (s : Flow) : Look := Id.run do
   let l : Look := { p, s, effs, from_, total, topics, places := s.has.size + p.texts.size + 1 + p.fns.size, fails := #[], asks := #[] }
   -- A failure spreads to whoever calls, where nobody catches it.
   let open_ := fun f => ((List.range (p.fn f).code.size).filter fun i => (l.caught f i).isNone)
-  let own := (List.range p.fns.size).map fun f => (open_ f).any fun i => match ((p.fn f).code[i]?) with | some (.fail _) => true | _ => false
+  let own := (List.range p.fns.size).map fun f => (open_ f).any fun i => match ((p.fn f).code[i]?) with | some (.fail _) => true | _ => (l.eff f i).breaks
   let risk := (List.range p.fns.size).map fun f => (open_ f).any fun i => (l.eff f i).risky
-  let calls := ((List.range p.fns.size).map fun f => sorted ((open_ f).flatMap fun i => (l.eff f i).gos)).toArray
+  let calls := ((List.range p.fns.size).map fun f => sorted ((open_ f).flatMap fun i => (l.eff f i).hurts)).toArray
   let wait := (List.range p.fns.size).map fun f => (p.fn f).code.any fun | .wait => true | _ => false
   let itself := ((List.range p.fns.size).map fun f => sorted (((l.effs[f]?).getD #[]).toList.flatMap (·.own))).toArray
   return { l with stalls := spread p.fns.size (fun f => (itself[f]?).getD []) wait.toArray p.fns.size, fails := spread p.fns.size (fun f => (calls[f]?).getD []) own.toArray p.fns.size, asks := spread p.fns.size (fun f => (calls[f]?).getD []) risk.toArray p.fns.size }
@@ -254,7 +261,7 @@ def Look.failure (l : Look) (f i : Nat) : Option Nat :=
   let c := l.caught f i
   match ((l.p.fn f).code[i]?) with
   | some (.fail _) => some (c.getD (size + 1))
-  | _ => if e.gos.any (fun g => (l.fails[g]?).getD false) then some (c.getD (size + 1)) else if c.isSome && (e.risky || e.gos.any fun g => (l.asks[g]?).getD false) then c else none
+  | _ => if e.breaks || e.hurts.any (fun g => (l.fails[g]?).getD false) then some (c.getD (size + 1)) else if c.isSome && (e.risky || e.hurts.any fun g => (l.asks[g]?).getD false) then c else none
 
 /-- Where it can go on after this step, as it is written. -/
 def Look.all (l : Look) (f i : Nat) : List Nat :=
@@ -334,7 +341,7 @@ def decide_ (l : Look) (f : Nat) : S Unit := do
       if !on i && (l.next f i).length > 1 && ((a[i]?).getD []).length > 1 then mark f (base + i); split_ i
 where
   split_ (i : Nat) : S Unit := do
-    for g in (l.eff f i).gos do if (l.fails[g]?).getD false then want l [l.failed g]
+    for g in (l.eff f i).hurts do if (l.fails[g]?).getD false then want l [l.failed g]
 
 /-- Looks once at those functions for which something has changed. -/
 def pass (l : Look) (fns : List Nat) : S Unit := do
@@ -366,7 +373,7 @@ def pass (l : Look) (fns : List Nat) : S Unit := do
       -- Whoever looks at what was caught looks at everything that could have been thrown.
       for (a, b, _, r) in fn.tries do
         if a ≤ i && i < b && (← get).has ((l.s.base[f]?).getD 0 + r) && (l.failure f i).isSome then
-          mark f (base + i); want l e.needs; for g in e.gos do if (l.fails[g]?).getD false then want l [l.failed g]
+          mark f (base + i); want l e.needs; for g in e.hurts do if (l.fails[g]?).getD false then want l [l.failed g]
     decide_ l f
 where s0 := l.s.retAt
 

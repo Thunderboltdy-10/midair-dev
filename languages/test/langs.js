@@ -9,9 +9,9 @@ const KOTLIN = ['kotlin-compiler-embeddable-2.0.21.jar', 'kotlin-stdlib-2.0.21.j
 const SCALA = ['scala-compiler-2.13.15.jar', 'scala-library-2.13.15.jar', 'scala-reflect-2.13.15.jar'];
 /** What each compiler for the Java virtual machine writes, and what has to come with it. The rest is the same for all of them. */
 export const JVM = {
-  java: { main: 'Shop', with: [], compile: (file, dir) => clean(file, dir, (out) => execFileSync('javac', ['-d', out, file], quiet)) },
-  kt: { needs: KOTLIN, main: 'ShopKt', with: [tool(KOTLIN[1])], compile: (file, dir) => clean(file, dir, (out) => execFileSync('java', ['-cp', jars(...KOTLIN), 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-no-stdlib', '-no-reflect', '-nowarn', '-cp', tool(KOTLIN[1]), '-d', out, file], quiet)) },
-  scala: { needs: SCALA, main: 'Shop', with: [tool(SCALA[1])], compile: (file, dir) => clean(file, dir, (out) => execFileSync('java', ['-cp', jars(...SCALA), 'scala.tools.nsc.Main', '-cp', tool(SCALA[1]), '-d', out, file], quiet)) },
+  java: { main: 'Shop', with: [], compile: (file, dir) => clean(file, dir, (out) => execFileSync('javac', ['-d', out, ...[].concat(file)], quiet)) },
+  kt: { needs: KOTLIN, main: 'ShopKt', with: [tool(KOTLIN[1])], compile: (file, dir) => clean(file, dir, (out) => execFileSync('java', ['-cp', jars(...KOTLIN), 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-no-stdlib', '-no-reflect', '-nowarn', '-cp', tool(KOTLIN[1]), '-d', out, ...[].concat(file)], quiet)) },
+  scala: { needs: SCALA, main: 'Shop', with: [tool(SCALA[1])], compile: (file, dir) => clean(file, dir, (out) => execFileSync('java', ['-cp', jars(...SCALA), 'scala.tools.nsc.Main', '-cp', tool(SCALA[1]), '-d', out, ...[].concat(file)], quiet)) },
 };
 for (const [k, l] of Object.entries(JVM)) if (l.needs?.some((f) => !fs.existsSync(tool(f)))) delete JVM[k];
 export const LANGS = {
@@ -24,5 +24,5 @@ const raw = (p, build) => loadCore().ask(10, link(p, { app: 'shop', build }))[1]
 export const raws = {
   js: (dir, file, build) => raw(programJs({ text: fs.readFileSync(file, 'utf8') }), build),
   py: async (dir, file, build) => raw(JSON.parse((await promisify(execFile)(process.env.PYTHON ?? 'python3', [here + '../python/program.py', file], { maxBuffer: 1e9 })).stdout), build),
-  ...Object.fromEntries(Object.entries(JVM).map(([k, l]) => [k, async (dir, file, build) => raw(programJvm({ app: l.compile(file, dir), with: l.with, main: l.main }), build)])),
+  ...Object.fromEntries(Object.entries(JVM).map(([k, l]) => [k, async (dir, file, build, app = l.compile(file, dir), main = l.main) => raw(programJvm({ app, with: l.with, main }), build)])),
 };
