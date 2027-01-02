@@ -118,6 +118,8 @@ export const kinds = {
   weed: (n, t) => [['work', n, t], ['take', n + 1, 0, n], ['test', n + 3, 'more', n + 1], ['branch', n + 3, 5], ['ret', n], ['apply', n + 2, n - 1, n + 1, 0], ['work', n + 3, t, n + 2], ['fill', 0, n + 3, n + 3], ['ret', n + 3]],
   /** Everything in it says itself what comes first. */
   ranks: (n, t) => [['work', n, t], ['take', n + 1, 0, n], ['send', n + 2, n + 1, 'compareTo/1', n + 1], ['fill', 0, n + 2, n + 1], ['ret', n + 1]],
+  /** Something that only has an answer to some things. What it does with the others is done by what it is given. */
+  partly: (n, t) => [['work', n, t], ['move', n, 0], ['send', n + 1, 0, 'applyOrElse/2', 1, n], ['ret', n + 1]],
   /** One or the other. */
   sort: (n, t) => n > 1 ? kinds.order(n, t) : kinds.ranks(n, t),
   /** The one that comes first or last, as a function says, or as they say themselves. */
@@ -166,7 +168,7 @@ export function link(p, { app, build }) {
     const step = (s) => { if (s[0] === 'lacks') return [NUM.sift, s[1], s[2], 4 + v(s[3])]; // it is not of this class
       if (s[0] === 'work' && TESTS.has(s[2])) s = ['test', ...s.slice(1)]; const form = OPS[s[0]]; if (form === undefined) missing('step', s[0]); const out = [NUM[s[0]]]; let k = 1; for (const c of form) { if (c === '*') while (k < s.length) out.push(s[k++]); else if (c === '+') while (k < s.length) { const a = s[k++]; out.push(Array.isArray(a) ? [text(a[0]), a[1]] : a); } else { const x = s[k++]; out.push(c === 't' ? text(x) : c === 'f' ? f(x) : c === 'v' ? v(x) : x); } } return out; };
     for (const y of x.fns) list.push([text(y.name), r, y.params, (y.root ? 1 : 0) + (y.start ? 2 : 0) + (y.this ? 4 : 0) + (y.endless ? 8 : 0) + (y.quiet ? 16 : 0) + (y.typed ? 32 : 0) + (y.foreign ? 64 : 0) + (y.asked ? 128 : 0) + (y.strict ? 256 : 0), (y.names ?? []).map(text), y.code.map(step), y.tries ?? [], (y.copies ?? []).map(([i, g, h]) => [i, f(g), f(h)])]);
-    for (const [n, a] of Object.entries(x.asks)) asks.push([text(n), (a.looks ? 1 : 0) + (a.calm || /later/.test(a.gives ?? '') ? 2 : 0) + (a.plain ? 4 : 0) + (a.timer ? 8 : 0) + (a.there ? 16 : 0) + (a.later ? 32 : 0) + (a.shown ? 64 : 0), (a.reads ?? []).map(text), (a.writes ?? []).map(text), r]);
+    for (const [n, a] of Object.entries(x.asks)) asks.push([text(n), (a.looks ? 1 : 0) + (a.calm || /later/.test(a.gives ?? '') ? 2 : 0) + (a.plain ? 4 : 0) + (a.timer ? 8 : 0) + (a.there ? 16 : 0) + (a.later ? 32 : 0) + (a.shown ? 64 : 0) + (a.mine ? 128 : 0), (a.reads ?? []).map(text), (a.writes ?? []).map(text), r]);
     for (const y of x.vars) vs.push([text(y.name), r, text(y.form ?? '')]);
   }
   return [1, app, build, roles, texts, list, vs, asks];
@@ -178,7 +180,7 @@ function whole(p) {
   // With `#` after the kind, what is gone through is a list, of which only the numbered places count.
   const nth = (s) => s[0] === 'take' ? ['nth', ...s.slice(1), '[#'] : s, like = (kind, ...l) => { const sorted = kind.endsWith('^'), k = kind.replace(/[#^]/g, ''); if (!kinds[k]) throw new Error('midair: no kind ' + k); const c = sorted ? ranked(kinds[k](...l), l[0], /^(join|copy)$/.test(k)) : kinds[k](...l); return kind.includes('#') ? c.map(nth) : c; }, quiet = (kind) => kind.endsWith('^') || kind === 'any';
   const shared = new Map(), able = new Map(); // what there is to copy
-  const lib = (kind, name, n) => { const id = `${name}/${kind}/${n}`; if (!fnAt.has(id)) { fnAt.set(id, fns.length); shared.set(id, name); const code = like(kind, n, made.has(kind.replace(/[#^]/g, '')) ? name.split('.')[0] : name, kin(name.split('.')[0]), name.split('.')[0]); fns.push({ name: id, quiet: true, asked: name.includes('.('), typed: quiet(kind), params: n, code, tries: code.tries ?? [] }); } return id; };
+  const lib = (kind, name, n) => { const id = `${name}/${kind}/${n}`; if (!fnAt.has(id)) { fnAt.set(id, fns.length); shared.set(id, name); const code = like(kind, n, made.has(kind.replace(/[#^]/g, '')) ? name.split('.')[0] : name, kin(name.split('.')[0]), name.split('.')[0]); fns.push({ name: id, quiet: true, asked: name.includes('.('), typed: !!p.typed || quiet(kind), params: n, code, tries: code.tries ?? [] }); } return id; };
   const said = new Set(fns.flatMap((x) => x.code.filter((s) => s[0] === 'send').map((s) => s[3])));
   // Classes of the library: what can be called on something that it made. Each is an object that is there from the beginning.
   for (const [name, methods] of Object.entries(p.classes ?? {})) { vars.push({ name }); varAt.set(name, vars.length - 1); const code = [['make', 0, 'class']]; if (methods['(items)']) code.push(['put', 0, '(items)', 0]); for (const [m, what] of Object.entries(methods['(as)'] ? { ...p.classes[methods['(as)']], ...methods } : methods)) { if (!said.has(m) || m[0] === '(' && m !== '(next)') continue; const [kind, n = 1] = what.split('/'); const id = lib(p.numbered?.includes(name) ? kind + '#' : methods['(ranked)'] && +n > 1 && !/^(each|both|redo|weed|length|deep|alike|pick)/.test(kind) ? kind + '^' : kind, `${name}.${m}`, +n); if (!able.has(m)) able.set(m, []); able.get(m).push([name, id]); code.push(['func', 1, id], ['put', 0, m, 1]); } code.push(['write', name, 0], ['ret', 0]); fnAt.set(name + '/start', fns.length); fns.push({ name: name + '/start', params: 0, start: true, quiet: true, code }); }

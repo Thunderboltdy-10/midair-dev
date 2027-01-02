@@ -106,6 +106,8 @@ structure Ask where
   later : Bool
   /-- Somebody reads it, and that is all. What was written while the program started stays until the program writes it again. -/
   shown : Bool
+  /-- Only what belongs to the program itself can do it. When it is called on something that cannot, it is not that which is there. -/
+  mine : Bool
   /-- Names for what lies outside: the files, a table, the answer to somebody. What it gives back depends on `reads`, and it changes `writes`. -/
   reads : List Nat
   writes : List Nat
@@ -169,7 +171,7 @@ def Fn.read? : Val → Option Fn
   | _ => none
 
 def Ask.read? : Val → Option Ask
-  | .list [.num text, .num marks, r, w, .num role] => do some { text, role, looks := marks % 2 == 1, calm := marks / 2 % 2 == 1, plain := marks / 4 % 2 == 1, timer := marks / 8 % 2 == 1, there := marks / 16 % 2 == 1, later := marks / 32 % 2 == 1, shown := marks / 64 % 2 == 1, reads := ← r.many Val.nat?, writes := ← w.many Val.nat? }
+  | .list [.num text, .num marks, r, w, .num role] => do some { text, role, looks := marks % 2 == 1, calm := marks / 2 % 2 == 1, plain := marks / 4 % 2 == 1, timer := marks / 8 % 2 == 1, there := marks / 16 % 2 == 1, later := marks / 32 % 2 == 1, shown := marks / 64 % 2 == 1, mine := marks / 128 % 2 == 1, reads := ← r.many Val.nat?, writes := ← w.many Val.nat? }
   | _ => none
 
 def Program.read? : Val → Option Program
