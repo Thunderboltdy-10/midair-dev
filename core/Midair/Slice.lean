@@ -17,6 +17,8 @@ open Flow Form
 /-- What one step does. Places are those of `Flow`, then one for each name for something outside, then one for each function that says that it failed. -/
 structure Eff where
   gives : List Nat := []
+  /-- What only says when something happens. -/
+  times : List Nat := []
   needs : List Nat := []
   gos : List Nat := []
   /-- The parameters of what is called, and where they come from. -/
@@ -49,6 +51,8 @@ structure Look where
   asks : Array Bool
   /-- For each function that is a start: the steps after which it can only end with a failure. -/
   doomed : Array (Array Bool) := #[]
+  /-- Functions that can let others run before they are done. -/
+  stalls : Array Bool := #[]
   /-- What is asked about is a program whose start did not fail. It is running, so that is known. -/
   lives : Bool := false
 deriving Inhabited
@@ -111,8 +115,9 @@ def effect (p : Program) (s : Flow) (known : Array (Option Ask)) (topics : List 
     let k := (known[t]?).getD none
     let (ps, os) := contents p s false true (fuel s) (union (l.map fun a => s.at' (r a))) (Array.replicate s.objs.size false) [] []
     let runs := (os.filterMap fun o => ((s.objs[o]?).bind (·.is))).filter fun g => !(p.fn g).quiet
-    { e with out := true, strange := k.isNone, gos := sorted (e.gos ++ runs), risky := !(k.map (·.calm)).getD false,
-             needs := e.needs ++ l.map r ++ ps ++ (match k with | some k => if k.reads.any (fun t => (p.text t) == "*".toUTF8.toList) then every else k.reads.map topic | none => every),
+    let (fs, ts) := if (k.map (·.timer)).getD false then l.partition (fun a => !(s.at' (r a)).isEmpty) else (l, [])
+    { e with out := true, times := ts.map r, strange := k.isNone, gos := sorted (e.gos ++ runs), risky := !(k.map (·.calm)).getD false,
+             needs := e.needs ++ fs.map r ++ ps ++ (match k with | some k => if k.reads.any (fun t => (p.text t) == "*".toUTF8.toList) then every else k.reads.map topic | none => every),
              gives := e.gives ++ (match k with | some k => (if k.writes.any (fun t => (p.text t) == "*".toUTF8.toList) then every else k.writes.map topic) ++ (if k.looks then [] else ps) | none => every ++ ps) }
   let base : Eff := { gives := (ins.gives.map r).toList, needs := ins.looks.map r, dst := ins.gives.map r, own := gos }
   match ins with
@@ -177,7 +182,9 @@ def prepare_ (p : Program) (s : Flow) : Look := Id.run do
   let own := (List.range p.fns.size).map fun f => (open_ f).any fun i => match ((p.fn f).code[i]?) with | some (.fail _) => true | _ => false
   let risk := (List.range p.fns.size).map fun f => (open_ f).any fun i => (l.eff f i).risky
   let calls := ((List.range p.fns.size).map fun f => sorted ((open_ f).flatMap fun i => (l.eff f i).gos)).toArray
-  return { l with fails := spread p.fns.size (fun f => (calls[f]?).getD []) own.toArray p.fns.size, asks := spread p.fns.size (fun f => (calls[f]?).getD []) risk.toArray p.fns.size }
+  let wait := (List.range p.fns.size).map fun f => (p.fn f).code.any fun | .wait => true | _ => false
+  let itself := ((List.range p.fns.size).map fun f => sorted (((l.effs[f]?).getD #[]).toList.flatMap (·.own))).toArray
+  return { l with stalls := spread p.fns.size (fun f => (itself[f]?).getD []) wait.toArray p.fns.size, fails := spread p.fns.size (fun f => (calls[f]?).getD []) own.toArray p.fns.size, asks := spread p.fns.size (fun f => (calls[f]?).getD []) risk.toArray p.fns.size }
 
 /-! ## Which steps matter -/
 
@@ -188,6 +195,8 @@ structure State where
   on : Array Bool
   /-- Functions that do something which matters, apart from what they give back. Whoever calls another one without looking at the answer could as well not do it. -/
   acts : Array Bool
+  /-- Functions after whose end something can come that matters. -/
+  follows : Array Bool := #[]
   more : Bool
 deriving Inhabited
 
@@ -197,6 +206,7 @@ def State.is (s : State) (n : Nat) : Bool := (s.on[n]?).getD true
 def want (l : List Nat) : S Unit := for n in l do
   if !(← get).has n then modify fun s => { s with need := s.need.set! n true, more := true }
 def mark (n : Nat) : S Unit := do if !(← get).is n then modify fun s => { s with on := s.on.set! n true, more := true }
+def follow (f : Nat) : S Unit := do if !((← get).follows[f]?).getD true then modify fun s => { s with follows := s.follows.set! f true, more := true }
 def act (f : Nat) : S Unit := do if !((← get).acts[f]?).getD true then modify fun s => { s with acts := s.acts.set! f true, more := true }
 
 /-- Where a failure at this step leads, if it can fail. The end is after the last step, and a failure that is not caught is one further. -/
@@ -281,20 +291,26 @@ def pass (l : Look) (fns : List Nat) : S Unit := do
   for f in fns do
     let fn := l.p.fn f
     let base := (l.from_[f]?).getD 0
+    -- That others may run matters only if something that matters can still come then.
+    let now ← get
+    let rest := if (l.stalls[f]?).getD true then l.ahead f now else #[]
+    let goes := (now.follows[f]?).getD true
     for i in [0:fn.code.size] do
       let e := l.eff f i
       let s ← get
+      let later := (l.stalls[f]?).getD true && (goes || (l.next f i).any fun j => ((rest[j]?).getD []).any (· != fn.code.size))
+      if later then for g in e.own do if (l.stalls[g]?).getD true then follow g
       let on := s.is (base + i)
       let acts := e.gives.any (fun g => g ≥ l.s.varAt && s.has g) || e.gos.any (fun g => (s.acts[g]?).getD false) ||
         (match (fn.code[i]?).getD .wait with
-         | .wait => true
+         | .wait => later
          | .fail _ => s.has (l.failed f)
          | _ => false)
       if acts then act f
       if on || acts || e.gives.any s.has || (match fn.code[i]? with | some (.ret _) => s.has (s0 + f) | _ => false) then
         mark (base + i)
         let plain := match (fn.code[i]?).getD .wait with | .func .. => false | _ => true
-        if plain then want e.needs
+        if plain then want (if l.lives then e.needs else e.times ++ e.needs)
         -- What a function gives back to somebody outside matters only if what they then do does.
         if e.gives.any s.has then want (e.gos.map (s0 + ·))
       for (a, b) in e.binds do if (← get).has a then want [b]
@@ -419,7 +435,7 @@ deriving Inhabited
 
 /-- What matters for these places and these steps, or nothing if no step does. -/
 def Look.slice (l : Look) (names : Named) (fns : List Nat) (need : List Nat) (on : List Nat) : Result := Id.run do
-  let s0 : State := { need := need.foldl (fun a n => a.set! n true) (Array.replicate l.places false), on := on.foldl (fun a n => a.set! n true) (Array.replicate l.total false), acts := ((List.range l.p.fns.size).map fun f => on.any fun n => (l.from_[f]?).getD 0 ≤ n && n < (l.from_[f]?).getD 0 + (l.p.fn f).code.size).toArray, more := true }
+  let s0 : State := { need := need.foldl (fun a n => a.set! n true) (Array.replicate l.places false), on := on.foldl (fun a n => a.set! n true) (Array.replicate l.total false), acts := ((List.range l.p.fns.size).map fun f => on.any fun n => (l.from_[f]?).getD 0 ≤ n && n < (l.from_[f]?).getD 0 + (l.p.fn f).code.size).toArray, follows := Array.replicate l.p.fns.size false, more := true }
   let s := close l fns (l.places + l.total + 2) s0
   let mut out := []
   let mut seen := []

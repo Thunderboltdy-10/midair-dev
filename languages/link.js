@@ -23,8 +23,8 @@ export const kinds = {
   chain: (n, t) => [...kinds.change(n, t).slice(0, -1), ['ret', 0]],
   /** Everything in others is put into it. */
   join: (n, t) => [['work', n, t, ...range(n).slice(1)], ...range(n).slice(1).flatMap((i) => [['take', n + 1, i, n], ['fill', 0, n, n + 1]]), ['ret', n]],
-  /** Calls what it is given last with everything that is in it, and puts what comes back into something new. */
-  each: (n, t) => [['make', n, t], ['read', n + 1, t], ['put', n, '^', n + 1], ['work', n + 2, t], ['branch', n + 2, 9], ['take', n + 3, 0, n + 2], ['apply', n + 4, n - 1, n + 3], ['fill', n, n + 2, n + 4], ['fill', n, n + 2, n + 3], ['ret', n]],
+  /** Calls what it is given last with everything that is in it, where that is, and the thing itself, and puts what comes back into something new. */
+  each: (n, t) => [['make', n, t], ['read', n + 1, t], ['put', n, '^', n + 1], ['work', n + 2, t], ['branch', n + 2, 9], ['take', n + 3, 0, n + 2], ['apply', n + 4, n - 1, n + 3, n + 2, 0], ['fill', n, n + 2, n + 4], ['fill', n, n + 2, n + 3], ['ret', n]],
   /** Puts what is in it in an order, which the function that it is given last says. */
   order: (n, t) => [['work', n, t], ['take', n + 1, 0, n], ['apply', n + 2, n - 1, n + 1, n + 1], ['fill', 0, n + 2, n + 1], ['ret', n]],
   /** Calls what it is given last with each name and what it stands for. */
@@ -62,7 +62,39 @@ export const kinds = {
   /** Something that was made from a text, as deep as it likes. */
   data: (n, t) => [['work', n + 2, 'from', ...range(n)], ['make', n, t], ['read', n + 1, t], ['put', n, '^', n + 1], ['fill', n, n + 2, n + 2], ['fill', n, n + 2, n], ['ret', n]],
   /** How much is in it. */
-  length: (n, t) => [['work', n, t], ['take', n + 1, 0, n], ['work', n, t, n], ['ret', n]],
+  length: (n, t) => [['work', n, t], ['take', n + 1, 0, n], ['work', n, t, n + 1], ['ret', n]],
+  /** Everything that it is given is put into it. */
+  adds: (n, t) => [['work', n, t], ...range(n).slice(1).map((i) => ['fill', 0, n, i]), ['ret', n]],
+  /** Something is put into it and taken out, which is given back in something new. */
+  cut: (n, t, _, own) => [...kinds.change(n, t).slice(0, -1), ['make', n + 2, own], ['read', n + 3, own], ['put', n + 2, '^', n + 3], ['fill', n + 2, n, n + 1], ['ret', n + 2]],
+  /** Something new with those that it is given, or what is in them. */
+  concat: (n, t, _, own) => [['make', n, own], ['read', n + 1, own], ['put', n, '^', n + 1], ['work', n + 2, t], ...range(n).flatMap((i) => [['take', n + 3, i, n + 2], ['fill', n, n + 2, n + 3], ...(i ? [['fill', n, n + 2, i]] : [])]), ['ret', n]],
+  /** Something that depends on everything in it. */
+  deep: (n, t) => [['work', n, t, ...range(n)], ['ret', n]],
+  /** Gives back the one of which the function that it is given last says so. */
+  find: (n, t) => [['work', n, t], ['take', n + 1, 0, n], ['apply', n + 2, n - 1, n + 1, n, 0], ['branch', n + 2, 6], ['jump', 0], ['ret', n], ['ret', n + 1]],
+  /** Calls the function with everything that is in it, and puts what is in those that come back into something new. */
+  every: (n, t, _, own) => [['make', n, own], ['read', n + 1, own], ['put', n, '^', n + 1], ['work', n + 2, t], ['branch', n + 2, 6], ['jump', 11], ['take', n + 3, 0, n + 2], ['apply', n + 4, n - 1, n + 3, n + 2, 0], ['take', n + 5, n + 4, n + 2], ['fill', n, n + 2, n + 5], ['fill', n, n + 2, n + 4], ['ret', n]],
+  /** Goes on with what the function that it is given first makes of what it had and of everything that is in it. */
+  reduce: (n, t) => [['work', n, t], ['take', n + 1, 0, n], ['move', n + 2, n > 2 ? 2 : n + 1], ['branch', n, 5], ['ret', n + 2], ['take', n + 1, 0, n], ['apply', n + 2, 1, n + 2, n + 1, n, 0], ['jump', 3]],
+  /** Something new with the names that are in it, which can be anything. */
+  names: (n, t, [list]) => [['work', n, t], ['take', n + 1, 0, n], ['make', n + 2, list], ['read', n + 3, list], ['put', n + 2, '^', n + 3], ['fill', n + 2, n, n + 1], ['ret', n + 2]],
+  /** One name that is in it, and what it stands for. */
+  duple: (n, t, [, pair]) => [['work', n, t], ['take', n + 1, 0, n], ['make', n + 2, pair], ['read', n + 3, pair], ['put', n + 2, '^', n + 3], ['fill', n + 2, n, n + 1], ['ret', n + 2]],
+  /** Everything in others is put into the first, which is given back. */
+  assign: (n, t) => [...kinds.join(n, t).slice(0, -1), ['ret', 0]],
+  /** Something that is there later: what it is given, or what that is later. */
+  later: (n, t, _, own) => [['make', n, own], ['read', n + 1, own], ['put', n, '^', n + 1], ['get', n + 2, 0, 'value'], ['branch', n + 2, 6], ['move', n + 2, 0], ['put', n, 'value', n + 2], ['get', n + 3, 0, 'error'], ['put', n, 'error', n + 3], ['ret', n]],
+  failed: (n, t, _, own) => [['make', n, own], ['read', n + 1, own], ['put', n, '^', n + 1], ['put', n, 'error', 0], ['ret', n]],
+  /** What it is now that it is there. */
+  now: (n) => [['get', n, 0, 'value'], ['branch', n, 3], ['move', n, 0], ['get', n + 1, 0, 'error'], ['branch', n + 1, 6], ['ret', n], ['fail', n + 1]],
+  /** When it is there, goes on with what the function makes of it, and if it has failed, with what the second one makes of that. */
+  then: (n, t, _, own) => [['wait'], ['get', n, 0, 'value'], ['branch', n, 4], ['move', n, 0], ['make', n + 1, own], ['read', n + 2, own], ['put', n + 1, '^', n + 2], ['get', n + 3, 0, 'error'], ['branch', n + 3, 15], ['apply', n + 4, 1, n], ['get', n + 5, n + 4, 'value'], ['branch', n + 5, 13], ['move', n + 5, n + 4], ['put', n + 1, 'value', n + 5], ['ret', n + 1],
+    ...(n > 2 ? [['apply', n + 4, 2, n + 3], ['get', n + 5, n + 4, 'value'], ['branch', n + 5, 19], ['move', n + 5, n + 4], ['put', n + 1, 'value', n + 5]] : [['put', n + 1, 'error', n + 3]]), ['ret', n + 1]],
+  catch: (n, t, _, own) => [['wait'], ['get', n + 3, 0, 'error'], ['branch', n + 3, 4], ['ret', 0], ['make', n + 1, own], ['read', n + 2, own], ['put', n + 1, '^', n + 2], ['apply', n + 4, 1, n + 3], ['get', n + 5, n + 4, 'value'], ['branch', n + 5, 11], ['move', n + 5, n + 4], ['put', n + 1, 'value', n + 5], ['ret', n + 1]],
+  finally: (n) => [['wait'], ['apply', n, 1], ['ret', 0]],
+  /** When all of them are there. */
+  all: (n, t, [list], own) => [['wait'], ['make', n, own], ['read', n + 1, own], ['put', n, '^', n + 1], ['make', n + 2, list], ['read', n + 1, list], ['put', n + 2, '^', n + 1], ['work', n + 3, t], ['take', n + 4, 0, n + 3], ['get', n + 5, n + 4, 'value'], ['branch', n + 5, 12], ['move', n + 5, n + 4], ['fill', n + 2, n + 3, n + 5], ['get', n + 5, n + 4, 'error'], ['put', n, 'error', n + 5], ['put', n, 'value', n + 2], ['ret', n]],
   /** Gives back the same. */
   same: (n) => [['ret', 0]],
 };
@@ -81,7 +113,7 @@ export function link(p, { app, build }) {
   const missing = (what, n) => { throw new Error(`midair: no ${what} ${n}`); }, v = (n) => varAt.get(n) ?? missing('variable', n), f = (n) => fnAt.get(n) ?? missing('function', n);
   const step = (s) => { const form = OPS[s[0]]; if (form === undefined) missing('step', s[0]); const out = [NUM[s[0]]]; let k = 1; for (const c of form) { if (c === '*') while (k < s.length) out.push(s[k++]); else if (c === '+') while (k < s.length) { const a = s[k++]; out.push(Array.isArray(a) ? [text(a[0]), a[1]] : a); } else { const x = s[k++]; out.push(c === 't' ? text(x) : c === 'f' ? f(x) : c === 'v' ? v(x) : x); } } return out; };
   const list = fns.map((x) => [text(x.name), roles.indexOf(x.role ?? roles[0]), x.params, (x.root ? 1 : 0) + (x.start ? 2 : 0) + (x.this ? 4 : 0) + (x.endless ? 8 : 0) + (x.quiet ? 16 : 0) + (x.typed ? 32 : 0), (x.names ?? []).map(text), x.code.map(step), x.tries ?? []]);
-  const asks = Object.entries(p.asks ?? {}).map(([n, a]) => [text(n), (a.looks ? 1 : 0) + (a.calm ? 2 : 0) + (a.plain ? 4 : 0), (a.reads ?? []).map(text), (a.writes ?? []).map(text)]);
+  const asks = Object.entries(p.asks ?? {}).map(([n, a]) => [text(n), (a.looks ? 1 : 0) + (a.calm ? 2 : 0) + (a.plain ? 4 : 0) + (a.timer ? 8 : 0), (a.reads ?? []).map(text), (a.writes ?? []).map(text)]);
   const vs = vars.map((x) => [text(x.name), roles.indexOf(x.role ?? roles[0]), text(x.form ?? '')]);
   return [1, app, build, roles, texts, list, vs, asks];
 }

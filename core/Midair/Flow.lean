@@ -209,7 +209,10 @@ def step (p : Program) (looks : Array Bool) (own self : Option Key) (f i : Nat) 
       if x == 0 then leave looks f i d t (args.map (·.1)) else
       let (a, b) ← load p [x] (Flow.key p t)
       if a.isEmpty && b.isEmpty && (← get).sure then escape [x]; leave looks f i d t (args.map (·.1))
-      begin_ p looks own self f i d t args a none
+      -- What an object has itself gets the object only if it says that it wants it.
+      let (wants, others) := (← get) |> fun s => a.partition fun y => match ((s.objs[y]?).bind (·.is)) with | some g => (p.fn g).this | none => false
+      begin_ p looks own self f i d t args others none
+      begin_ p looks own self f i d t args wants (some [x])
       begin_ p looks own self f i d t args b (some [x])
   | .ask d t args => leave looks f i d t (args.map (·.1))
   | .ret a => add ((← get).retAt + f) (← look (← reg f a))
