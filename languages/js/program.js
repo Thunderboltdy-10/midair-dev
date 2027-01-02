@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import { inside, read } from '../../js/build/scope.js';
 const LIB = JSON.parse(fs.readFileSync(new URL('library.json', import.meta.url), 'utf8'));
-const CLASSES = { ...LIB.classes, data: Object.assign({}, ...LIB.data.map((c) => LIB.classes[c])) }, KNOWN = new Set([...Object.values(CLASSES).flatMap((c) => Object.keys(c)), ...Object.keys(LIB.asks), ...LIB.plain]), LISTS = new Set(LIB.lists);
+const CLASSES = { ...LIB.classes, data: Object.assign({}, ...LIB.data.map((c) => LIB.classes[c]), { '(items)': undefined }) }, KNOWN = new Set([...Object.values(CLASSES).flatMap((c) => Object.keys(c)), ...Object.keys(LIB.asks), ...LIB.plain]), LISTS = new Set(LIB.lists);
 /** How many things a function can be given where that is not written. */
 const MANY = 6;
 /** What the language calls by itself when something is made into a text or a number. */
@@ -21,10 +21,11 @@ class Program {
   constructor(text, file) {
     for (const n of LIB.plain) this.asks[n] = { looks: 1, calm: 1, ...this.asks[n], plain: 1 };
     this.prog = read(text, file); this.text = text; const all = [this.prog.ast], top = this.prog.top;
-    this.says = new Set(); this.mine = new Set(); this.gets = new Set(); this.sets = new Set(); this.news = new Set();
+    this.says = new Set(); this.mine = new Set(); this.gets = new Set(); this.sets = new Set(); this.symbols = new Set(); this.news = new Set();
     for (let n; (n = all.pop());) {
       for (const x of inside(n)) all.push(x);
       if (n.type === 'MethodDefinition' || n.type === 'PropertyDefinition' || n.type === 'Property' && n.parent.type === 'ObjectExpression') { const k = key(n); if (k === null) continue; if (SAYS.includes(k)) this.says.add(k); this.mine.add(k); if (n.kind === 'get') this.gets.add(k); if (n.kind === 'set') this.sets.add(k); }
+      if (SAYS.includes(fixed(n))) { const k = fixed(n); if (!(n.parent.computed && (n.parent.key === n || n.parent.property === n))) { this.symbols.add(k); this.says.add(k); } }
       if (n.type === 'MemberExpression') { const k = key(n), p = n.parent; if (k !== null && p.type === 'AssignmentExpression' && p.left === n) this.mine.add(k); if (k === 'prototype' && n.object.ref) this.news.add(n.object.ref); }
       if (n.type === 'NewExpression' && n.callee.ref) this.news.add(n.callee.ref);
       if (n.type === 'PropertyDefinition' && n.value) for (const l = [n.value]; l.length;) { const x = l.pop(); if (x.ref) x.ref.inner = true; l.push(...inside(x)); } // it runs in the constructor
@@ -48,7 +49,8 @@ class Fn {
   give(op, ...a) { const r = this.reg(); this.do(op, r, ...a); return r; }
   const(v) { return this.give('const', typeof v === 'string' ? JSON.stringify(v) : String(v)); }
   here(...at) { for (const i of at) { const s = this.code[i]; s[s.length - 1] = this.code.length; } }
-  lost() { const r = this.reg(); this.do('put', r, '?', r); return r; }
+  /** What is not followed is there as it is written, so that it is noticed when it changes. */
+  lost(n) { const a = this.const(n ? this.p.text.slice(n.start, n.end) : 'lost'), r = this.reg(); this.do('put', r, '?', a); return r; }
   /** Does something only if `c` is so, or only if it is not. */
   when(c, f) { const at = this.do('branch', c, 0), end = this.do('jump', 0); this.here(at); f(); this.here(end); }
   unless(c, f) { const at = this.do('branch', c, 0); f(); this.here(at); }
@@ -90,9 +92,9 @@ class Fn {
   }
   function() {
     const u = this.unit, n = u.node, ps = n.params, names = ['this', ...ps.map((p, i) => p.type === 'Identifier' ? p.name : String(i))]; if (ps.at(-1)?.type === 'RestElement') names.push(...range(MANY - 1).map((i) => 'more ' + i)); this.n = names.length;
-    if (u.args || u.generator) this.lost(); const a = this.code.length;
+    if (u.args || u.generator) this.lost(n); const a = this.code.length;
     for (const v of u.vars) if (v.kind === 'param' || v.kind === 'var') this.declare(v);
-    for (const v of u.vars) if (v.kind === 'self') { this.declare(v); this.store(v, this.lost()); }
+    for (const v of u.vars) if (v.kind === 'self') { this.declare(v); this.store(v, this.lost(n)); }
     for (const [i, p] of ps.entries()) { if (p.type === 'RestElement') { const l = this.made('array'); for (let k = i + 1; k < names.length; k++) this.do('fill', l, this.const(k - i), k); this.assign(p.argument, l); } else if (p.type === 'Identifier' && !p.ref.inner) this.regs.set(p.ref, i + 1); else this.assign(p, i + 1); }
     const f = this.p.fields.get(u); if (f?.alone) this.fields(f.list);
     if (n.body.type === 'BlockStatement') this.block(n.body.body); else this.ret(this.expr(n.body));
@@ -112,15 +114,15 @@ class Fn {
   class(n) {
     const c = this.give('make', 'class ' + (n.id?.name ?? this.hint(n))), name = n.id?.name ?? this.hint(n), p = this.give('make', name), base = n.superClass;
     this.put(c, 'prototype', p); let known = null;
-    if (base) { known = base.type === 'Identifier' && !base.ref ? LIB.news[base.name] : null; if (known === 'error') this.do('put', p, '^', this.give('read', 'error')); else if (known) this.lost(); else { const b = this.expr(base); this.do('put', p, '^', this.get(b, 'prototype')); this.do('put', c, '^', b); } }
+    if (base) { known = base.type === 'Identifier' && !base.ref ? LIB.news[base.name] : null; if (known === 'error') this.do('put', p, '^', this.give('read', 'error')); else if (known) this.lost(n); else { const b = this.expr(base); this.do('put', p, '^', this.get(b, 'prototype')); this.do('put', c, '^', b); } }
     else this.do('put', p, '^', this.give('read', 'object'));
     if (n.type === 'ClassExpression' && n.id) { this.declare(n.id.ref); this.store(n.id.ref, c); } else if (n.id) this.store(n.id.ref, c);
     const ctor = n.body.body.find((m) => m.kind === 'constructor'), fields = n.body.body.filter((m) => m.type === 'PropertyDefinition' && !m.static);
     for (const m of n.body.body) {
-      if (m.type === 'StaticBlock') { this.lost(); continue; } const k = key(m); if (k === null && m.type !== 'MethodDefinition') { this.lost(); continue; }
+      if (m.type === 'StaticBlock') { this.lost(m); continue; } const k = key(m); if (k === null && m.type !== 'MethodDefinition') { this.lost(m); continue; }
       if (m.type === 'PropertyDefinition') { if (m.static) this.put(c, k, m.value ? this.expr(m.value) : this.const('undefined')); continue; }
       if (m === ctor && fields.length) this.p.fields.set(m.value.unit, { list: fields, alone: !base });
-      const f = this.fn(m.value), to = m.static ? c : p; if (k === null) { this.do('fill', to, this.expr(m.key), f); continue; } if (m.kind === 'get' || m.kind === 'set') this.do('put', to, `${m.kind} ${k}`, f); else this.put(to, k, f);
+      const f = this.fn(m.value), to = m.static ? c : p; if (k === null) { this.fill(to, this.expr(m.key), f); continue; } if (m.kind === 'get' || m.kind === 'set') this.do('put', to, `${m.kind} ${k}`, f); else this.put(to, k, f);
     }
     if (fields.length && !ctor) { // what fills the fields where no constructor is written
       const u = { up: this.unit, arrow: false, top: false, vars: [], node: n }, f = new Fn(this.p, this, `${this.outer ? this.title + '.' : ''}${name}.constructor`, u); f.n = MANY + 1; if (base) f.up(n, range(MANY).map((i) => i + 1)); f.fields(fields); f.do('ret', 0);
@@ -128,35 +130,39 @@ class Fn {
     } else if (!ctor && !base) this.put(p, 'constructor', this.give('func', this.p.own('(constructor)', { params: 1, this: true, names: ['this'], code: [['ret', 0]] })));
     return c;
   }
-  fields(l) { const o = this.me(); for (const m of l) { const k = key(m); if (k === null) { this.lost(); continue; } this.put(o, k, m.value ? this.expr(m.value) : this.const('undefined')); } }
+  fields(l) { const o = this.me(); for (const m of l) { const k = key(m); if (k === null) { this.lost(m); continue; } this.put(o, k, m.value ? this.expr(m.value) : this.const('undefined')); } }
   /** The constructor of the class that is behind the one that `n` is in. */
   up(n, args) {
-    while (!isClass(n)) n = n.parent; const b = n.superClass; if (b.type === 'Identifier' && !b.ref) { if (LIB.news[b.name] !== 'error') this.lost(); this.put(this.me(), 'message', args[0] ?? this.const('undefined')); return; }
+    while (!isClass(n)) n = n.parent; const b = n.superClass; if (b.type === 'Identifier' && !b.ref) { if (LIB.news[b.name] !== 'error') this.lost(n); this.put(this.me(), 'message', args[0] ?? this.const('undefined')); return; }
     const f = this.get(this.get(this.expr(b), 'prototype'), 'constructor'); this.give('apply', f, ['this', this.me()], ...args);
   }
 
   // ---- What is in objects -------------------------------------------------------------------------------------------------------------------
   /** Names that something of the language has as well are there twice: for those who call it, and for those who go through everything. */
-  put(o, k, v) { this.do('put', o, '[' + k, v); if (KNOWN.has(k) || k === 'constructor') this.do('put', o, k, v); }
+  put(o, k, v) { this.do('put', o, '[' + k, v); if (KNOWN.has(k) || SAYS.includes(k) || k === 'constructor') this.do('put', o, k, v); }
   get(o, k) { const r = this.give('get', o, '[' + k); if (this.p.gets.has(k)) this.unless(r, () => this.do('send', r, o, 'get ' + k)); return r; }
-  drop(o, k, v) { if (typeof k === 'string') { if (this.p.sets.has(k)) this.give('send', o, 'set ' + k, v); if (k === 'length') this.give('lib', 'change', 'array.length', o, v); this.put(o, k, v); } else this.do('fill', o, k, v); }
+  drop(o, k, v) { if (typeof k === 'string') { if (this.p.sets.has(k)) this.give('send', o, 'set ' + k, v); if (k === 'length') this.give('lib', 'change', 'array.length', o, v); this.put(o, k, v); } else this.fill(o, k, v); }
+  /** The name is worked out, and can be one that the language itself calls. */
+  fill(o, k, v) { this.do('fill', o, k, v); for (const s of this.p.symbols) this.do('put', o, s, v); }
   fetch(o, k) { if (typeof k !== 'string') return this.give('take', o, k); if (k !== 'length' && k !== 'size') return this.get(o, k); const l = () => this.lib('length', 'length', o); if (!this.p.mine.has(k)) return l(); const r = this.get(o, k); this.unless(r, () => this.do('move', r, l())); return r; }
+  /** Everything in one is put into another. What is only worked out when somebody looks is worked out then. */
+  spread(to, from) { this.give('lib', 'join', 'object.spread', to, from); for (const k of this.p.gets) this.put(to, k, this.get(from, k)); }
   keyOf(n) { return key(n) ?? this.expr(n.type === 'MemberExpression' ? n.property : n.key); }
   /** Puts something where a name, a field or a pattern says. */
   assign(t, v) {
     switch (t.type) {
-      case 'Identifier': if (t.ref) this.store(t.ref, v); else this.lost(); break;
+      case 'Identifier': if (t.ref) this.store(t.ref, v); else this.put(this.outside('globalThis'), t.name, v); break;
       case 'MemberExpression': { const o = this.expr(t.object); this.drop(o, this.keyOf(t), v); break; }
       case 'AssignmentPattern': { const r = this.reg(); this.do('move', r, v); this.when(this.give('work', 'is missing', v), () => this.do('move', r, this.expr(t.right))); this.assign(t.left, r); break; }
       case 'ArrayPattern': for (const [i, x] of t.elements.entries()) { if (!x) continue; if (x.type === 'RestElement') this.assign(x.argument, this.lib('copy', 'array.rest', v, this.const(i))); else this.assign(x, this.give('get', v, '[' + i)); } break;
       case 'ObjectPattern': for (const x of t.properties) { if (x.type === 'RestElement') this.assign(x.argument, this.lib('copy', 'object.rest', v)); else this.assign(x.value, this.fetch(v, this.keyOf(x))); } break;
-      default: this.lost();
+      default: this.lost(t);
     }
   }
 
   // ---- Statements ---------------------------------------------------------------------------------------------------------------------------
   block(l) { for (const s of l) if (s.type === 'FunctionDeclaration') { this.declare(s.id.ref); } for (const s of l) if (s.type === 'FunctionDeclaration') this.store(s.id.ref, this.fn(s)); for (const s of l) this.stat(s); }
-  stat(s, label = null) { const f = this['s' + s.type]; if (f) f.call(this, s, label); else this.lost(); }
+  stat(s, label = null) { const f = this['s' + s.type]; if (f) f.call(this, s, label); else this.lost(s); }
   sFunctionDeclaration() {} sEmptyStatement() {} sImportDeclaration() {} sDebuggerStatement() {}
   sExportNamedDeclaration(s) { if (s.declaration) { if (isFn(s.declaration)) this.block([s.declaration]); else this.stat(s.declaration); } }
   sExportDefaultDeclaration(s) { if (isFn(s.declaration) && s.declaration.id) this.block([s.declaration]); else if (isClass(s.declaration) && s.declaration.id) this.class(s.declaration); else this.expr(s.declaration); }
@@ -177,7 +183,7 @@ class Fn {
   sWhileStatement(s, l) { this.loop(s, l, { test: s.test }); }
   sDoWhileStatement(s, l) { const e = this.open(l, true), top = this.code.length; this.stat(s.body); this.here(...e.on); this.do('branch', this.expr(s.test), top); this.shut(e); }
   sForStatement(s, l) { if (s.init) { if (s.init.type === 'VariableDeclaration') this.stat(s.init); else this.expr(s.init); } this.loop(s, l, { test: s.test, step: s.update && (() => this.expr(s.update)) }); }
-  sForOfStatement(s, l) { const r = this.expr(s.right); if (s.await) this.lost(); this.through(s, l, r); }
+  sForOfStatement(s, l) { const r = this.expr(s.right); if (s.await) this.lost(s); this.through(s, l, r); }
   sForInStatement(s, l) { this.through(s, l, this.lib('keys', 'array.in', this.expr(s.right))); }
   through(s, l, r) { this.loop(s, l, { first: (e) => { const x = this.give('send', r, '(next)'); const at = this.do('branch', this.give('work', 'is there', x), 0); e.out.push(this.do('jump', 0)); this.here(at); if (s.left.type === 'VariableDeclaration') { const d = s.left.declarations[0].id; if (s.left.kind !== 'var') for (const v of this.in(d)) this.declare(v); this.assign(d, x); } else this.assign(s.left, x); } }); }
   sSwitchStatement(s, l) {
@@ -201,26 +207,28 @@ class Fn {
   /** `http.createServer`, if `http` comes from elsewhere, and names that come with the language. */
   dotted(n) {
     const path = []; while (n.type === 'MemberExpression' && !n.computed && n.property.type === 'Identifier') { path.unshift(n.property.name); n = n.object; } if (n.type === 'MetaProperty') return ['import.meta', ...path].join('.'); if (n.type !== 'Identifier') return null;
-    if (!n.ref) return [...n.name === 'globalThis' && path.length ? [] : [n.name], ...path].join('.'); if (n.ref.kind !== 'import') return null;
+    if (!n.ref) return [...n.name === 'globalThis' || n.name === 'window' ? path.length && (LIB.asks[path.join('.')] || LIB.calls[path.join('.')]) ? [] : [n.name] : [n.name], ...path].join('.'); if (n.ref.kind !== 'import') return null;
     const d = n.ref.decl, from = d.parent.source.value.replace(/^node:/, ''); return [from, ...d.type === 'ImportSpecifier' ? [d.imported.name ?? d.imported.value] : [], ...path].join('.').replace(/^(process|console|buffer|timers|perf_hooks)\.(?=(process|console|Buffer|set|clear|performance))/, '');
   }
   /** Something of another module or of the system. */
-  outside(d) { if (LIB.values.includes(d)) return this.const(d); if (LIB.asks[d]) return this.give('ask', d); this.p.asks['the ' + d] = { looks: 1, calm: 1 }; return this.give('ask', 'the ' + d); }
-  ask(d, args) { return this.give('ask', d, ...args); }
-  expr(n) { const f = this['e' + n.type]; return f ? f.call(this, n) : this.lost(); }
+  outside(d) {
+    if (d === 'window' || d === 'self') d = 'globalThis'; if (LIB.values.includes(d)) return this.const(d); if (LIB.asks[d]) return this.give('ask', d); if (LIB.calls[d] || LIB.news[d]) return this.const('the ' + d);
+    this.p.asks['the ' + d] = { looks: 1, calm: 1 }; return this.give('ask', 'the ' + d); }
+  /** What comes after the time is given to the function, and does not only say when. */
+  ask(d, args) { if (LIB.asks[d]?.timer && args.length > 2) { this.p.asks[d + ' with'] = { ...LIB.asks[d], timer: 0 }; d += ' with'; } return this.give('ask', d, ...args); }
+  expr(n) { const f = this['e' + n.type]; return f ? f.call(this, n) : this.lost(n); }
   eLiteral(n) { return n.regex ? this.const(`/${n.regex.pattern}/${n.regex.flags}`) : this.const(n.value); }
-  eIdentifier(n) { return n.ref && n.ref.kind !== 'import' ? this.load(n.ref) : this.outside(this.dotted(n)); }
+  eIdentifier(n) { if (n.ref) return n.ref.kind !== 'import' ? this.load(n.ref) : this.outside(this.dotted(n)); const d = n.name; return LIB.values.includes(d) || LIB.asks[d] || LIB.calls[d] || LIB.news[d] || /^(globalThis|window|self)$/.test(d) ? this.outside(d) : this.get(this.outside('globalThis'), d); }
   eThisExpression() { return this.me(); }
   eTemplateLiteral(n) { return this.work('text ' + JSON.stringify(n.quasis.map((q) => q.value.cooked)), ...n.expressions.map((x) => this.expr(x))); }
-  eTaggedTemplateExpression() { return this.lost(); } eYieldExpression() { return this.lost(); } eImportExpression() { return this.lost(); }
   eMetaProperty() { return this.const('import.meta'); }
   eFunctionExpression(n) { return this.fn(n); } eArrowFunctionExpression(n) { return this.fn(n); } eClassExpression(n) { return this.class(n); }
   eParenthesizedExpression(n) { return this.expr(n.expression); }
   eSequenceExpression(n) { let r; for (const x of n.expressions) r = this.expr(x); return r; }
   eArrayExpression(n) { const d = this.made('array'); for (const [i, x] of n.elements.entries()) { if (!x) continue; if (x.type === 'SpreadElement') this.give('lib', 'join', 'array.spread', d, this.expr(x.argument)); else if (n.elements.slice(0, i).some((y) => y?.type === 'SpreadElement')) this.do('fill', d, this.const('next'), this.expr(x)); else this.do('put', d, '[' + i, this.expr(x)); } return d; }
   eObjectExpression(n) {
-    const d = this.made('object'); for (const x of n.properties) { if (x.type === 'SpreadElement') { this.give('lib', 'join', 'object.spread', d, this.expr(x.argument)); continue; } const k = this.keyOf(x);
-      if (k === '__proto__') this.do('put', d, '^', this.expr(x.value)); else if (x.kind !== 'init') { const f = this.fn(x.value); if (typeof k === 'string') this.do('put', d, `${x.kind} ${k}`, f); else this.lost(); } else { const v = this.expr(x.value); if (typeof k === 'string') this.put(d, k, v); else this.do('fill', d, k, v); } } return d;
+    const d = this.made('object'); for (const x of n.properties) { if (x.type === 'SpreadElement') { this.spread(d, this.expr(x.argument)); continue; } const k = this.keyOf(x);
+      if (k === '__proto__') this.do('put', d, '^', this.expr(x.value)); else if (x.kind !== 'init') { const f = this.fn(x.value); if (typeof k === 'string') this.do('put', d, `${x.kind} ${k}`, f); else this.lost(x); } else { const v = this.expr(x.value); if (typeof k === 'string') this.put(d, k, v); else this.fill(d, k, v); } } return d;
   }
   eUnaryExpression(n) {
     if (n.operator === 'delete' && n.argument.type === 'MemberExpression') { const o = this.expr(n.argument.object); this.drop(o, this.keyOf(n.argument), this.const('deleted')); return this.const(true); }
@@ -228,7 +236,7 @@ class Fn {
   }
   eBinaryExpression(n) {
     if (n.operator === 'instanceof') { const a = this.expr(n.left), d = this.dotted(n.right); return this.give('work', 'is a', this.give('get', a, '^'), d ? this.const(d) : this.give('get', this.expr(n.right), '[prototype')); }
-    if (n.operator === 'in') { if (n.left.type === 'PrivateIdentifier') return this.lost(); const k = key({ computed: true, key: n.left }) ?? this.expr(n.left), o = this.expr(n.right); return this.give('work', 'is there', typeof k === 'string' ? this.get(o, k) : this.give('take', o, k)); }
+    if (n.operator === 'in') { if (n.left.type === 'PrivateIdentifier') return this.lost(n); const k = key({ computed: true, key: n.left }) ?? this.expr(n.left), o = this.expr(n.right); return this.give('work', 'is there', typeof k === 'string' ? this.get(o, k) : this.give('take', o, k)); }
     const a = this.expr(n.left), b = this.expr(n.right); return /^[!=]==$/.test(n.operator) ? this.same(n.operator, a, b) : this.work(n.operator, a, b);
   }
   /** Whether two are the same has nothing to do with what is in them. */
@@ -242,7 +250,8 @@ class Fn {
   }
   eLogicalExpression(n) { const d = this.reg(); this.do('move', d, this.expr(n.left)); this[n.operator === '&&' ? 'when' : 'unless'](n.operator === '??' ? this.give('work', 'is there', d) : d, () => this.do('move', d, this.expr(n.right))); return d; }
   eConditionalExpression(n) { const d = this.reg(), at = this.do('branch', this.expr(n.test), 0); this.do('move', d, this.expr(n.alternate)); const end = this.do('jump', 0); this.here(at); this.do('move', d, this.expr(n.consequent)); this.here(end); return d; }
-  eAwaitExpression(n) { const r = this.expr(n.argument); this.do('wait'); return this.lib('now', 'promise.now', r); }
+  eTaggedTemplateExpression(n) { const c = n.tag, o = c.type === 'MemberExpression' ? this.expr(c.object) : this.const('undefined'), f = c.type === 'MemberExpression' ? this.fetch(o, this.keyOf(c)) : this.expr(c), l = this.made('array'); this.do('fill', l, this.const('texts'), this.const(JSON.stringify(n.quasi.quasis.map((q) => q.value.raw)))); return this.give('apply', f, ['this', o], l, ...n.quasi.expressions.map((x) => this.expr(x))); }
+  eAwaitExpression(n) { const r = this.expr(n.argument); this.do('wait'); if (this.p.mine.has('then')) this.give('send', r, 'then', this.settle(this.made('promise'), 'value'), this.settle(this.made('promise'), 'error')); return this.lib('now', 'promise.now', r); }
   eChainExpression(n) { const d = this.reg(), out = []; this.chains.push(out); this.do('move', d, this.expr(n.expression)); this.chains.pop(); const end = this.do('jump', 0); this.here(...out); this.do('move', d, this.const('undefined')); this.here(end); return d; }
   there(r) { const at = this.do('branch', this.give('work', 'is there', r), 0); this.chains.at(-1).push(this.do('jump', 0)); this.here(at); }
   eMemberExpression(n) {
@@ -250,23 +259,24 @@ class Fn {
     if (n.object.type === 'Super') return this.get(this.behind(n), key(n) ?? '?'); const o = this.expr(n.object); if (n.optional) this.there(o); return this.fetch(o, this.keyOf(n));
   }
   /** Where the class behind the one that `n` is in has its methods. */
-  behind(n) { while (n && !isClass(n)) n = n.parent; if (!n?.superClass || n.superClass.type === 'Identifier' && !n.superClass.ref) return this.lost(); return this.get(this.expr(n.superClass), 'prototype'); }
+  behind(n) { while (n && !isClass(n)) n = n.parent; if (!n?.superClass || n.superClass.type === 'Identifier' && !n.superClass.ref) return this.lost(n); return this.get(this.expr(n.superClass), 'prototype'); }
 
   args(l) { // what comes after something that is spread out can be at any place
-    const out = []; for (const a of l) { if (a.type !== 'SpreadElement') { out.push(this.expr(a)); continue; } const r = this.expr(a.argument), x = this.give('take', r, this.const('spread')); while (out.length < MANY) out.push(x); if (l.at(-1) !== a) this.lost(); break; } return out;
+    const out = []; for (const a of l) { if (a.type !== 'SpreadElement') { out.push(this.expr(a)); continue; } const r = this.expr(a.argument), x = this.give('take', r, this.const('spread')); while (out.length < MANY) out.push(x); if (l.at(-1) !== a) this.lost(l.at(-1)); break; } return out;
   }
   /** A function from outside gets what may be a function. */
   eNewExpression(n) {
     const c = n.callee, d = this.dotted(c), a = this.args(n.arguments); if (d !== null) {
-      if (d === 'Date') return a.length ? this.work('new Date', ...a) : this.ask('new Date', []); if (d === 'Function') return this.lost();
+      if (d === 'Date') return a.length ? this.work('new Date', ...a) : this.ask('new Date', []); if (d === 'Function') return this.lost(n);
       if (d === 'Promise') { const p = this.made('promise'); this.give('apply', a[0], this.settle(p, 'value'), this.settle(p, 'error')); return p; }
-      const k = LIB.news[d]; if (!k) return this.ask('new ' + d, a); if (k === 'work') return this.work('new ' + d, ...a); if (k === 'error') { const e = this.made('error', d); this.put(e, 'message', a[0] ?? this.const('')); if (a[1] !== undefined) this.give('lib', 'join', 'object.spread', e, a[1]); return e; }
+      const k = LIB.news[d]; if (!k) return this.ask('new ' + d, a); if (k === 'work') return this.work('new ' + d, ...a); if (k === 'error') { const e = this.made('error', d); this.put(e, 'message', a[0] ?? this.const('')); if (a[1] !== undefined) this.spread(e, a[1]); return e; }
       const [kind, cls] = k.split(' '); if (!a.length) return this.made(cls); if (d === 'Map' || d === 'WeakMap' || d === 'Object') { const m = this.made(cls); this.give('lib', 'join', cls + '.new', m, this.lib('flat', 'array.pairs', a[0])); return m; } return this.lib(kind, `${cls}.new`, ...a);
     }
     const f = this.expr(c), o = this.give('make', c.type === 'Identifier' ? c.name : 'new'); this.do('put', o, '^', this.get(f, 'prototype')); this.give('send', o, 'constructor', ...a); return o;
   }
   settle(p, what) { return this.give('func', this.p.own(`(${what})`, { params: 2, this: true, names: ['this', what, 'promise'], code: what === 'value' ? [['held', 2, 0], ['get', 3, 1, 'value'], ['branch', 3, 4], ['move', 3, 1], ['put', 2, 'value', 3], ['get', 3, 1, 'error'], ['put', 2, 'error', 3], ['ret', 0]] : [['held', 2, 0], ['put', 2, 'error', 1], ['ret', 0]] }), p); }
   eCallExpression(n) {
+    if (n.callee.type === 'MemberExpression' && /^(then|catch|finally)$/.test(key(n.callee))) n.later = true; // who begins this is waited for
     const c = n.callee, d = this.dotted(c); if (c.type === 'Super') { this.up(n, this.args(n.arguments)); const f = this.p.fields.get(this.unit); if (f) this.fields(f.list); return this.const('undefined'); }
     if (d !== null) return this.known(d, n);
     if (c.type === 'MemberExpression') {
@@ -281,7 +291,7 @@ class Fn {
     const f = this.expr(c); if (n.optional) this.there(f); return this.give('apply', f, ...this.args(n.arguments));
   }
   send(o, k, a, from) {
-    const m = CLASSES.data[k + ':' + a.length] || CLASSES.promise[k + ':' + a.length] ? `${k}:${a.length}` : k, many = [CLASSES.data[m], CLASSES.set[m]].find((x) => /\/9$/.test(x ?? '')); if (many && a.length > 8) return this.lost();
+    const m = CLASSES.data[k + ':' + a.length] || CLASSES.promise[k + ':' + a.length] ? `${k}:${a.length}` : k, many = [CLASSES.data[m], CLASSES.set[m]].find((x) => /\/9$/.test(x ?? '')); if (many && a.length > 8) return this.lost(from[0]);
     const func = /^replace(All)?$/.test(k) && from[1] && !/^(Literal|TemplateLiteral)$/.test(from[1].type), r = func ? this.ask('replace(f)', [o, ...a]) : this.give('send', o, m, ...a); if (m !== k) this.p.asks[m] ??= this.p.asks[k] ?? { looks: 1, calm: 1, plain: 1 };
     if (LISTS.has(k)) { const l = this.made('array'); this.do('put', l, '[0', r); this.unless(r, () => this.do('move', r, l)); } return r;
   }
@@ -289,8 +299,12 @@ class Fn {
     const n = a.length, name = this.p.own(`(bound ${n})`, { params: MANY + 1, this: true, names: ['this', ...range(MANY).map(String), 'function', 'self', ...a.map((_, i) => 'given ' + i)], code: [...range(n + 2).map((i) => ['held', MANY + 1 + i, i]), ['apply', MANY * 3, MANY + 1, ['this', MANY + 2], ...range(n).map((i) => MANY + 3 + i), ...range(MANY).map((i) => i + 1)], ['ret', MANY * 3]] }); return this.give('func', name, f, t ?? this.const('undefined'), ...a);
   }
   known(d, n) {
-    if (/^(eval|Function|require|import|Object\.(defineProperty|defineProperties|setPrototypeOf)|Reflect\..*|Proxy)$/.test(d)) return this.lost(); const a = this.args(n.arguments), kind = LIB.calls[d];
-    if (d === 'Object.create') { const o = this.give('make', 'object'); this.do('put', o, '^', a[0]); if (a[1] !== undefined) this.lost(); return o; }
+    if (/^(eval|Function|require|import|Object\.(defineProperty|defineProperties|setPrototypeOf)|Reflect\..*|Proxy)$/.test(d)) return this.lost(n); const a = this.args(n.arguments), kind = LIB.calls[d];
+    if (d === 'Object.create') { const o = this.give('make', 'object'); this.do('put', o, '^', a[0]); if (a[1] !== undefined) this.lost(n); return o; }
+    if (d === 'JSON.parse' && a[1] !== undefined) { const r = this.lib('data', 'data.parse', a[0]); this.do('fill', r, this.const('next'), this.give('apply', a[1], ['this', r], this.give('work', 'name', r), this.give('take', r, this.const('next')))); return r; }
+    if (d === 'JSON.stringify' && a[1] !== undefined && !/^(Literal|ArrayExpression)$/.test(n.arguments[1].type)) { const x = this.give('take', a[0], this.const('next')); a[1] = this.give('apply', a[1], ['this', a[0]], this.give('work', 'name', x), x); }
+    if (/^(JSON\.stringify|structuredClone)$/.test(d)) { for (const k of this.p.gets) a.push(this.get(a[0], k)); a.push(this.give('take', a[0], this.const('all'))); }
+    if (d === 'Object.assign') { for (const x of a.slice(1)) this.spread(a[0], x); return a[0]; }
     if (d === 'Array.from' && a[1] !== undefined) return this.lib('each', 'array.from', a[0], a[1]);
     if (kind === 'work') return this.work(d, ...a); if (kind === 'kind') return this.give('work', d, ...a); if (kind) { const [k, c] = kind.split(' '); if (!a.length) return this.made(c); return this.lib(k, `${c}.${d.split('.').pop()}`, ...a); }
     const last = d.slice(d.lastIndexOf('.') + 1); if (!LIB.asks[d] && n.callee.type === 'MemberExpression' && LIB.asks[last] && !/^(http|https|net|fs|crypto|process|os|path|child_process|worker_threads|Object|Array|Symbol|Math)\b/.test(d)) return this.send(this.expr(n.callee.object), last, a, n.arguments);

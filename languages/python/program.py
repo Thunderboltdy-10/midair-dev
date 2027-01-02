@@ -76,7 +76,7 @@ class Function:
     def __init__(self, prog, outer, module, name, node, body, start=False, cls=None):
         self.p, self.outer, self.module, self.node, self.cls = prog, outer, module, node, cls
         self.code, self.tries, self.start = [], [], start
-        self.title = name; self.id = prog.name(name)
+        self.title = name; self.id = prog.name(name); self.now = node
         if not start and hasattr(node, "lineno"): prog.at[self.id] = [module, node.lineno, node.col_offset]
         self.regs, self.n, self.holds, self.ends, self.alias, self.cleanups = {}, 0, [], [], [], []
         self.own = set() if start else bound(node) | set(params(node.args))
@@ -96,7 +96,9 @@ class Function:
     def const(self, v): return self.give("const", repr(v))
     def here(self, *at):
         for i in at: self.code[i][-1] = len(self.code)
-    def lost(self): r = self.reg(); self.do("put", r, "?", r); return r
+    def lost(self):
+        """What is not followed is there as it is written, so that it is noticed when it changes."""
+        a = self.const(ast.unparse(self.now)); r = self.reg(); self.do("put", r, "?", a); return r
 
     def work(self, text, *args):
         r = self.give("mix" if text in ("+", "*", "|", "&", "-", "min", "max", "sum") else "work", text, *args)
@@ -186,6 +188,7 @@ class Function:
     def block(self, l):
         for s in l: self.stat(s)
     def stat(self, s):
+        self.now = s
         m = getattr(self, "s_" + type(s).__name__, None)
         if m: m(s)
         else: self.lost()

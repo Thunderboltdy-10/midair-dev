@@ -60,7 +60,7 @@ export const kinds = {
   /** Something new that always has something in it, which the function that it is given makes. */
   filled: (n, t) => [['make', n, t], ['read', n + 1, t], ['put', n, '^', n + 1], ['work', n + 2, t], ['apply', n + 3, 0], ['fill', n, n + 2, n + 3], ['ret', n]],
   /** Something that was made from a text, as deep as it likes. */
-  data: (n, t) => [['work', n + 2, 'from', ...range(n)], ['make', n, t], ['read', n + 1, t], ['put', n, '^', n + 1], ['fill', n, n + 2, n + 2], ['fill', n, n + 2, n], ['ret', n]],
+  data: (n, t, _, own) => [['work', n + 2, 'from', ...range(n)], ['make', n, own], ['read', n + 1, own], ['put', n, '^', n + 1], ['fill', n, n + 2, n + 2], ['fill', n, n + 2, n], ['ret', n]],
   /** How much is in it. */
   length: (n, t) => [['work', n, t], ['take', n + 1, 0, n], ['work', n, t, n + 1], ['ret', n]],
   /** Everything that it is given is put into it. */
@@ -108,7 +108,7 @@ export function link(p, { app, build }) {
   const lib = (kind, name, n) => { const id = `${name}/${kind}/${n}`; if (!fnAt.has(id)) { if (!kinds[kind]) throw new Error('midair: no kind ' + kind); fnAt.set(id, fns.length); fns.push({ name: id, quiet: true, params: n, code: kinds[kind](n, made.has(kind) ? name.split('.')[0] : name, kin(name.split('.')[0]), name.split('.')[0]) }); } return id; };
   const said = new Set(fns.flatMap((x) => x.code.filter((s) => s[0] === 'send').map((s) => s[3])));
   // Classes of the library: what can be called on something that it made. Each is an object that is there from the beginning.
-  for (const [name, methods] of Object.entries(p.classes ?? {})) { vars.push({ name }); varAt.set(name, vars.length - 1); const code = [['make', 0, 'class']]; for (const [m, what] of Object.entries(methods)) { if (!said.has(m)) continue; const [kind, n = 1] = what.split('/'); code.push(['func', 1, lib(kind, `${name}.${m}`, +n)], ['put', 0, m, 1]); } code.push(['write', name, 0], ['ret', 0]); fnAt.set(name + '/start', fns.length); fns.push({ name: name + '/start', params: 0, start: true, code }); }
+  for (const [name, methods] of Object.entries(p.classes ?? {})) { vars.push({ name }); varAt.set(name, vars.length - 1); const code = [['make', 0, 'class']]; if (methods['(items)']) code.push(['put', 0, '(items)', 0]); for (const [m, what] of Object.entries(methods)) { if (!said.has(m) || m === '(items)') continue; const [kind, n = 1] = what.split('/'); code.push(['func', 1, lib(kind, `${name}.${m}`, +n)], ['put', 0, m, 1]); } code.push(['write', name, 0], ['ret', 0]); fnAt.set(name + '/start', fns.length); fns.push({ name: name + '/start', params: 0, start: true, code }); }
   for (let i = 0; i < fns.length; i++) fns[i] = { ...fns[i], code: fns[i].code.map((s) => s[0] === 'lib' ? ['call', s[1], lib(s[2], s[3], s.length - 4), ...s.slice(4)] : s) };
   const missing = (what, n) => { throw new Error(`midair: no ${what} ${n}`); }, v = (n) => varAt.get(n) ?? missing('variable', n), f = (n) => fnAt.get(n) ?? missing('function', n);
   const step = (s) => { const form = OPS[s[0]]; if (form === undefined) missing('step', s[0]); const out = [NUM[s[0]]]; let k = 1; for (const c of form) { if (c === '*') while (k < s.length) out.push(s[k++]); else if (c === '+') while (k < s.length) { const a = s[k++]; out.push(Array.isArray(a) ? [text(a[0]), a[1]] : a); } else { const x = s[k++]; out.push(c === 't' ? text(x) : c === 'f' ? f(x) : c === 'v' ? v(x) : x); } } return out; };

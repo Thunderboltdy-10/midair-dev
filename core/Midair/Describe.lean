@@ -13,6 +13,7 @@ def siteNames (p : Program) (s : Flow) : Array Name := Id.run do
   let mut out : Array Name := #[]
   let mut seen : List Name := []
   for o in [0:s.objs.size] do
+    if o == 0 then out := out.push (str "outside"); continue
     let x := (s.objs[o]?).getD default
     if let some g := x.is then
       let n := p.text (p.fn g).name
@@ -75,7 +76,7 @@ def cells (l : Look) (sites : Array Name) : Array Cell := Id.run do
       match ((p.fn f).code[i]?).getD .wait with
       | .get .. | .take .. | .send .. => for n in (l.eff f i).needs do if n < s.has.size then looked := looked.set! n true
       | _ => pure ()
-  for o in [1:s.objs.size] do
+  for o in [0:s.objs.size] do
     let known := (s.out[o]?).getD false
     let keep := (keeps[o]?).getD false
     if !known && !keep then continue

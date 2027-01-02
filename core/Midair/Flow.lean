@@ -49,6 +49,8 @@ structure Flow where
   grew : Bool
   /-- Everything that is called by a name has been looked for, so that what is not there can be taken for something outside. -/
   sure : Bool
+  /-- What the class of something says that has nothing in it but things that are put in, such as a list. -/
+  items : Key := 0
 deriving Inhabited
 
 abbrev M := StateM Flow
@@ -85,7 +87,17 @@ def start (p : Program) : Flow := Id.run do
   let retAt := at_ + p.vars.size
   let total := retAt + p.fns.size
   return { objs, maker, base, size, has := (List.replicate total []).toArray, varAt, retAt, fieldAt := {}, fields := (List.replicate objs.size []).toArray,
-           out := (List.replicate objs.size false).toArray.set! 0 true, open_ := p.fns.map (·.root), sites, calls := {}, grew := false, sure := false }
+           out := (List.replicate objs.size false).toArray.set! 0 true, open_ := p.fns.map (·.root), sites, calls := {}, grew := false, sure := false,
+           items := match p.texts.findIdx? (· == "(items)".toUTF8.toList) with | some t => t + 2 | none => 0 }
+
+def Flow.of (s : Flow) (o : Nat) : List (Key × Nat) := (s.fields[o]?).getD []
+def Flow.isOut (s : Flow) (o : Nat) : Bool := (s.out[o]?).getD false
+/-- Is there nothing in this but things that are put in? Then a name that somebody wrote down is none of them, only a number is. -/
+def Flow.isList (s : Flow) (o : Nat) : Bool := s.items != 0 && (s.of o).any fun (j, at_) => j == upKey && ((s.has[at_]?).getD []).any fun c => (s.of c).any (·.1 == s.items)
+def numeric (p : Program) (k : Key) : Bool := match p.text (k - 2) with | _ :: l => !l.isEmpty && l.all fun c => 48 ≤ c && c ≤ 57 | _ => false
+/-- The fields that somebody can mean who has this name and something from outside: what was put there, and everything that got there. -/
+def Flow.beyond (p : Program) (s : Flow) (k : Key) : List (Nat × Key × Nat) :=
+  (List.range s.objs.size).flatMap fun o => if !s.isOut o then [] else ((s.of o).filter fun (j, _) => j == k || same p j k && !(j == anyKey && k != anyKey && s.isList o && !numeric p k)).map fun (j, at_) => (o, j, at_)
 
 def look (n : Nat) : M (List Nat) := do return ((← get).has[n]?).getD []
 def add (n : Nat) (l : List Nat) : M Unit := do
@@ -127,11 +139,12 @@ def load (p : Program) (l : List Nat) (k : Key) : M (List Nat × List Nat) := do
   let (own, behind) ← find p k (s.objs.size + s.objs.size + 2) (l.filter (· != 0)) [] [] false ([], [])
   if l.contains 0 then
     let mut r := both_ [0] own
-    for o in [1:s.objs.size] do
-      if (s.out[o]?).getD false then
-        for (j, at_) in (s.fields[o]?).getD [] do if j == k then r := both_ r (← look at_)
+    for (_, _, at_) in s.beyond p k do r := both_ r (← look at_)
     return (r, behind)
-  if l.any fun o => (s.out[o]?).getD false then return (both_ [0] own, behind)
+  if l.any s.isOut then
+    let mut r := both_ [0] own
+    for (j, at_) in s.of 0 do if same p j k then r := both_ r (← look at_)
+    return (r, behind)
   return (own, behind)
 
 def escape (l : List Nat) : M Unit := do
@@ -206,7 +219,13 @@ def step (p : Program) (looks : Array Bool) (own self : Option Key) (f i : Nat) 
   | .apply d a args => begin_ p looks own self f i d p.texts.size args (← look (← reg f a)) none
   | .send d o t args =>
     for x in ← look (← reg f o) do
-      if x == 0 then leave looks f i d t (args.map (·.1)) else
+      if x == 0 then
+        leave looks f i d t (args.map (·.1))
+        -- It can be something of ours that got there.
+        let mine := (← load p [0] (Flow.key p t)).1
+        let s ← get
+        begin_ p looks own self f i d t args (mine.filter fun y => (((s.objs[y]?).bind (·.is)).isSome)) (some [0])
+      else
       let (a, b) ← load p [x] (Flow.key p t)
       if a.isEmpty && b.isEmpty && (← get).sure then escape [x]; leave looks f i d t (args.map (·.1))
       -- What an object has itself gets the object only if it says that it wants it.
@@ -224,9 +243,8 @@ where
     for x in l do
       if x == 0 then
         escape v
-        let s ← get
-        for o in [1:s.objs.size] do
-          if (s.out[o]?).getD false then for (j, at_) in (s.fields[o]?).getD [] do if j == k then add at_ v
+        add (← field p 0 k) v
+        for (_, _, at_) in (← get).beyond p k do add at_ v
       else add (← field p x k) v
 
 def looksOf (p : Program) : Array Bool := p.asks.foldl (fun a k => a.set! k.text k.looks) (Array.replicate (p.texts.size + 1) false)

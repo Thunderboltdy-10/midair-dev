@@ -1,10 +1,10 @@
 {
   "classes": {
-    "list": { "append": "add/2", "pop": "change/1", "insert": "add/3", "remove": "change/2", "clear": "change/1", "reverse": "change/1", "sort": "change/1", "extend": "join/2", "copy": "copy/1", "index": "look/2", "count": "look/2", "(next)": "look/1" },
-    "dict": { "get": "pick/3", "setdefault": "put/3", "pop": "change/2", "clear": "change/1", "update": "join/2", "copy": "copy/1", "keys": "keys/1", "values": "copy/1", "items": "pairs/1", "(next)": "keys/1" },
-    "set": { "add": "change/2", "discard": "change/2", "remove": "change/2", "pop": "change/1", "clear": "change/1", "update": "join/2", "copy": "copy/1", "union": "copy/2", "intersection": "copy/2", "difference": "copy/2", "(next)": "look/1" },
-    "tuple": { "index": "look/2", "count": "look/2", "(next)": "look/1" },
-    "deque": { "append": "add/2", "appendleft": "add/2", "pop": "change/1", "popleft": "change/1", "clear": "change/1", "extend": "join/2", "(next)": "look/1" }
+    "list": { "(items)": 1, "append": "add/2", "pop": "change/1", "insert": "add/3", "remove": "change/2", "clear": "change/1", "reverse": "change/1", "sort": "change/1", "extend": "join/2", "copy": "copy/1", "index": "look/2", "count": "look/2", "(next)": "look/1" },
+    "dict": { "(items)": 1, "get": "pick/3", "setdefault": "put/3", "pop": "change/2", "clear": "change/1", "update": "join/2", "copy": "copy/1", "keys": "keys/1", "values": "copy/1", "items": "pairs/1", "(next)": "keys/1" },
+    "set": { "(items)": 1, "add": "change/2", "discard": "change/2", "remove": "change/2", "pop": "change/1", "clear": "change/1", "update": "join/2", "copy": "copy/1", "union": "copy/2", "intersection": "copy/2", "difference": "copy/2", "(next)": "look/1" },
+    "tuple": { "(items)": 1, "index": "look/2", "count": "look/2", "(next)": "look/1" },
+    "deque": { "(items)": 1, "append": "add/2", "appendleft": "add/2", "pop": "change/1", "popleft": "change/1", "clear": "change/1", "extend": "join/2", "(next)": "look/1" }
   },
   "calls": {
     "len": "length/1", "str": "work", "int": "work", "float": "work", "bool": "work", "repr": "work", "abs": "work", "round": "work", "min": "work", "max": "work", "sum": "work", "any": "work", "all": "work", "ord": "work", "chr": "work", "hash": "work", "isinstance": "kind", "type": "kind", "format": "work", "bytes": "work", "divmod": "work", "pow": "work",

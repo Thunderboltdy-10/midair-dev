@@ -90,11 +90,11 @@ def found (p : Program) (s : Flow) (k : Key) : Nat → List Nat → List Nat →
 
 def places (p : Program) (s : Flow) (l : List Nat) (k : Key) : List Nat :=
   let own := found p s k (2 * s.objs.size + l.length + 4) l [] []
-  let strange := if l.contains 0 then (List.range s.objs.size).flatMap fun o => if (s.out[o]?).getD false then ((s.fields[o]?).getD []).filterMap fun (j, at_) => if same p j k then some at_ else none else [] else []
+  let strange := if l.contains 0 then (s.beyond p k).map (·.2.2) else if l.any s.isOut then ((s.of 0).filter fun (j, _) => same p j k).map (·.2) else []
   sorted (own ++ strange)
 /-- Where something is put: only in the objects themselves. -/
 def targets (p : Program) (s : Flow) (l : List Nat) (k : Key) : List Nat :=
-  sorted (l.flatMap fun o => if o == 0 then (List.range s.objs.size).flatMap fun o => if (s.out[o]?).getD false then ((s.fields[o]?).getD []).filterMap fun (j, at_) => if j == k then some at_ else none else []
+  sorted (l.flatMap fun o => if o == 0 then (s.beyond p k).map (·.2.2)
     else match s.fieldAt[o * width p + k]? with | some n => [n] | none => [])
 
 def effect (p : Program) (s : Flow) (known : Array (Option Ask)) (topics : List Nat) (f i : Nat) (ins : Ins) : Eff :=
@@ -114,7 +114,7 @@ def effect (p : Program) (s : Flow) (known : Array (Option Ask)) (topics : List 
     if !out then e else
     let k := (known[t]?).getD none
     let (ps, os) := contents p s false true (fuel s) (union (l.map fun a => s.at' (r a))) (Array.replicate s.objs.size false) [] []
-    let runs := (os.filterMap fun o => ((s.objs[o]?).bind (·.is))).filter fun g => !(p.fn g).quiet
+    let runs := ((if k.isNone then os ++ (List.range s.objs.size).filter s.isOut else os).filterMap fun o => ((s.objs[o]?).bind (·.is))).filter fun g => !(p.fn g).quiet
     let (fs, ts) := if (k.map (·.timer)).getD false then l.partition (fun a => !(s.at' (r a)).isEmpty) else (l, [])
     { e with out := true, times := ts.map r, strange := k.isNone, gos := sorted (e.gos ++ runs), risky := !(k.map (·.calm)).getD false,
              needs := e.needs ++ fs.map r ++ ps ++ (match k with | some k => if k.reads.any (fun t => (p.text t) == "*".toUTF8.toList) then every else k.reads.map topic | none => every),
