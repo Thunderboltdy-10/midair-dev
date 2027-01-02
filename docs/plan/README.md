@@ -8,7 +8,7 @@ Keep the shared [protocol](protocol.md) and in-place switch. A build describes t
 
 ## Where it stands
 
-Reviewed at [fa5d0da](https://github.com/Thunderboltdy-10/midair-dev/tree/fa5d0da). The [original plan](https://github.com/Thunderboltdy-10/midair-dev/tree/47db1fe/docs/plan) began with the prototypes at c2157d8. The next agreed task is the [Ruby library experiment](../languages.md#first-experiment-with-ruby).
+Reviewed at [fa5d0da](https://github.com/Thunderboltdy-10/midair-dev/tree/fa5d0da). The [original plan](https://github.com/Thunderboltdy-10/midair-dev/tree/47db1fe/docs/plan) began with the prototypes at c2157d8. The next product milestone is the [standalone package trial](delivery.md#standalone-package-trial). The next language experiment is [shared discovery](../languages.md#discover-by-build-format).
 
 | Area | Evidence | Limit |
 |---|---|---|
@@ -38,22 +38,22 @@ The earlier comparison allowed **18 of 82 changes classified as different** acro
 
 ## Directions
 
-The agreed order from 2027-01-02 stands. These are plans, with the current boundary for each.
+**Finish one useful update through the package before expanding across server frameworks.** Keep the same in-place protocol, automatic safety checks and privacy boundary. The steps below are a recommended sequence. The Ruby experiment can proceed independently of the packaging work.
 
-1. **Ruby library descriptions.** [The shared signature reader](../languages.md#where-tables-will-come-from) accepts a compact notation. Next, import a small slice of RBS and check its effect descriptions. Use published sources for discovery and real calls to find contradictions. Keep existing tables while comparing decisions.
-2. **Ruby host.** Run the same server scenario with counted work, a live change, a safe refusal and the same process. Make the tested Ruby version explicit.
-3. **Shared bytecode translation.** Extract common JVM and Ruby stack operations. Keep instruction meanings, dispatch and runtime capabilities explicit. Test reuse on a compiler targeting an existing runtime with the interface frozen. The number of readers needed for other languages remains unknown.
-4. **Server frameworks, then .NET.** Try a request that starts a callback after the response. Show who owns that work before generalizing across Express, Flask, Django, FastAPI, Spring or Rails. Framework type definitions omit some lifetime rules.
-5. **Further scope.** HTML and styles, multiple server processes, multiple windows, proof of the analysis and distribution signing. Vue, Svelte, Angular, PHP and LLVM or WebAssembly targets remain candidates.
+1. **Keep delivery moving.** Reproduce [a failed load hiding a later fix](protocol.md#keep-valid-releases-pending) with a controlled clock. Separate discovery from activation. [Check available routes at build time](delivery.md#find-a-safe-route-before-publication). Account for required releases across retries, outages and crashes. A next-launch fallback remains a missed live update.
+2. **Prove the package is usable.** [Install a packed dependency](delivery.md#standalone-package-trial) in a clean Electron project. Correct an export and its preview during editing. Verify exactly what the user sees, what the app writes and which build actually runs. Use [short checks for long sessions](verification.md#short-checks-for-long-sessions).
+3. **Measure real coverage.** [Repair the history comparison](verification.md#release-history). Select consecutive releases in advance. Count completed live updates over all selected changes, show the reasons for every miss and track time spent pending. Try the most frequent safe improvement on another app. If styles dominate, test a presentation-only change and a layout read that changes stored state.
+4. **Reduce repeated language work.** In the existing Ruby experiment, [derive instruction inventories](../languages.md#what-can-already-be-extracted) and [import RBS declarations](../languages.md#first-experiment-with-ruby). Share stack translation with the JVM where the rules agree. Use probes to contradict assumptions, and [batch compiler work](verification.md#where-ci-time-goes). Preserve the existing readers until comparisons pass.
+
+### Further scope
+
+Keep the Ruby host and server test, shared translator, framework support and .NET on the roadmap. HTML and styles, multiple windows and server processes, analysis proofs and distribution signing remain open. Start a small proof with each new shared rule. Validate real distribution channels before claiming production support. Use a maintainer’s own release pair to evaluate [adoption](research.md#adoption).
 
 ## What to measure next
 
-**Proposed priority change, pending agreement.** Try the standalone desktop package before expanding across server frameworks. The test would show whether another team can use the protocol without maintaining a private integration.
-
-- **Can another developer embed it?** Install a packed dependency into a clean project outside this repository. The [current package](../../package.json) still exports the original `src/` path. Use only public entry points to build, sign, install and deliver a change. Record application edits, integration time and any private imports. Repeat with a maintainer's own pair of releases before claiming [adoption](research.md#adoption).
-- **How many actual releases reach the running app?** Fix the history comparison, rank the causes of deferral and try the largest safe class on a held-out app. If styles dominate, test a presentation-only change alongside a layout read that changes stored state. Preserve both outcomes.
-- **Does cost stay bounded?** Separate application age, live state size and the number of published versions. Exercise a long-offline client and [bound the signed record](delivery.md#current-evidence-and-open-checks). Track input latency and retained resources with normal runtime settings.
-- **Can we trust the map?** Start with [one small proof obligation](../languages.md#first-experiment-with-ruby) as the new library path takes shape. Keep a counterexample for each assumption that fails.
+- **User outcome.** How many releases actually changed the running app? Which required changes still have no safe route? How long did users wait? Show superseded releases separately from activations.
+- **Developer effort.** How many app edits or new language rules were needed? How quickly did the first relevant check finish?
+- **Cost over time.** Does memory, storage, retry work or [release size](delivery.md#size-check-for-older-builds) grow with session age or publication history when live state stays fixed?
 
 ## Working rules
 

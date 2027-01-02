@@ -13,6 +13,42 @@ The goal is to support a new language through an existing compiler target and ru
 
 All implemented hosts load the same bytes, [`core/out/midair.wasm`](../core/README.md).
 
+## Discover by build format
+
+**Proposed extension.** Start from the files that will run. A Java, Kotlin or Scala build already goes through one JVM reader. A compiler that emits a supported JavaScript bundle can use the JavaScript reader. A new source language can work without a Midair change if its output, dependencies, work boundaries and runtime all fit an existing contract. A new runtime still needs evidence for how it schedules work, retains state and replaces code.
+
+Generate reusable descriptions once per toolchain version. Each build selects the applicable ones from its actual artifacts and locked dependencies. The installed client receives the checked plan and facts bound to those artifacts. Language discovery never runs on a user's machine.
+
+| Build step | Share across formats | Format-specific input |
+|---|---|---|
+| Identify | Inspect the artifact, toolchain version, dependency graph and host capabilities. Support mixed builds role by role. | A reader for each actual format and supported version range. An extension alone is insufficient. |
+| Decode | Validate operands, targets, metadata and unsupported constructs. | Versioned class files, instruction schemas or syntax trees. Use the compiler's own reader where possible. |
+| Translate | Share stack slots, locals, branch joins, loops and exception edges where their rules agree. Emit [the existing form](#the-form). | Stack widths, dispatch, closures, exceptions and implicit calls that differ. |
+| Describe libraries | Resolve reachable calls, instantiate [shared effect rules](#where-tables-will-come-from), cache by content and report unknowns. | Declarations, small function bodies and reviewed evidence for native or dynamic behavior. |
+| Apply | Use the same plan checks, work accounting and release decision. | A host capable of observing and replacing the affected work. |
+
+### What can already be extracted
+
+A throwaway scan of Ruby’s [3.3.0](https://github.com/ruby/ruby/blob/v3_3_0/insns.def) and [3.4.0](https://github.com/ruby/ruby/blob/v3_4_0/insns.def) source used the same rule for each standalone `DEFINE_INSN` header. It read the name, operands, stack inputs and stack outputs. This counts source declarations, including optimized variants. A particular compiler configuration can emit a different subset.
+
+| Ruby source | Headers read | Explicit input and output lists | Lists containing `...` |
+|---|---:|---:|---:|
+| 3.3.0 | 96 of 96 | 78 | 18 |
+| 3.4.0 | 104 of 104 | 83 | 21 |
+
+Comparing names and fields found nine additions, one removal and a changed header for `opt_newarray_send`. This small scan cannot detect a behavior change behind an unchanged header. Track implementation and dependency digests too. [`dup`](https://github.com/ruby/ruby/blob/v3_3_0/insns.def#L589-L601) declares one value in and two out. Its body explains that both refer to the same value. [`send`](https://github.com/ruby/ruby/blob/v3_3_0/insns.def#L805-L821) needs dispatch, argument and block rules. Neither the stack count nor an API name settles those questions.
+
+Python already publishes [its syntax tree schema](https://github.com/python/cpython/blob/v3.13.0/Parser/Python.asdl) and [instruction definitions](https://github.com/python/cpython/blob/v3.13.0/Python/bytecodes.c). Use the schema to check the existing Python source reader first. Preserve the [factory's interpreter analysis](factory.md) as a possible source of missing facts where the runtime publishes less.
+
+### Smallest useful experiment
+
+1. Generate a versioned inventory from Ruby’s own definitions. Compare it with the instructions emitted under [the actual compiler flags](../languages/ruby/read.rb). Produce an explicit list of unsupported or changed operations. Keep opcode discovery separate from RBS library discovery.
+2. Run one shared translation of a local load, duplication, conditional branch, join and return against the [Ruby](../languages/ruby/program.js) and [JVM](../languages/jvm/program.js) readers. Exercise a stored alias and a changed unit. Preserve exceptions and reject inconsistent stack shapes. Leave dispatch outside the shared subset until its effects are covered.
+3. Compare emitted dependencies and release decisions with the current path. Investigate every newly accepted update. An unsupported instruction must widen the affected dependencies or stop translation. Keep existing decisions in force during this comparison.
+4. Freeze the interface. Try a previously unused compiler targeting one supported format. Measure manual rules added, time to regenerate, unknown operations, safe refusals and an actual live update. Record whether compiler-specific code was necessary.
+
+Avoid a new intermediate language or an entire second analyzer. Add shared mechanisms only where two readers demonstrate reuse.
+
 ## The form
 
 [`core/Midair/Program.lean`](../core/Midair/Program.lean) is the whole of it: functions as lists of small steps, such as `get`, `put`, `call`, `send`, `branch` and `wait`. There are 27 kinds. Values are in registers, in variables of the program and in fields of objects. An object may have another one behind it (`^`), where what it does not have itself is looked for. That is enough for classes, prototypes and modules.

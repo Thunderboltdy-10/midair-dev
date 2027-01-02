@@ -93,3 +93,32 @@ Each control message carries the attempt identity, expected generation, phase, r
 - **Active** means all required members are serving the target. **Complete** additionally requires verified postconditions, safe retirement and a durable offline launch path. Downloaded, verified, active and complete are distinct states.
 
 An automatic retry cannot repeat a business effect. A crash that destroyed application memory needs the app's own recovery. Report that interruption separately from live success. A later bad release needs a newly authorized forward correction unless a checked inverse and compatible external state exist.
+
+## Keep valid releases pending
+
+**Design goal.** Every required change in a valid release should reach the running application automatically as soon as a safe path exists. A download, an endless retry or a next-launch fallback cannot satisfy that goal. The current [release judge](../../core/Midair/Release.lean) checks a single offer. The policy below for handling multiple offers is proposed.
+
+### A deferred update can hide a later fix
+
+At fa5d0da [the single-process host](../../js/alone.js) skips discovery while an offer is pending. [Electron](../../js/electron/main.js) and [the native engine](../../engine/src/engine.rs) have similar guards. The [coordinator](../../js/coordinator.js) can keep retrying a deferred offer. A permanent failure to stage B can therefore prevent discovery of C.
+
+A throwaway check ran the compiled core and the single-process JavaScript host with simulated discovery and loading. A was running. B was offered on the first poll, and a working C was available on the second. With a 15 ms poll setting, a 480 ms observation gave the following results.
+
+| B outcome | Discovery calls | B load attempts | C activations | Running at the end |
+|---|---:|---:|---:|---|
+| No live plan | 33 | 0 | 1 | C |
+| Plan available, loading repeatedly failed | 1 | 4 | 0 | A |
+
+Retry timing varies. The regression should check that the host discovers C while B remains blocked. Only the single-process path was exercised here. This experiment used synthetic offers and an activation callback, without network, signing or an installer.
+
+### Proposed shared rules
+
+1. **Keep looking.** Separate scheduled metadata refresh from the one activation in flight. Back off transient failures with jitter. Wake on reconnect, resume or relevant work finishing. A newer release cannot reset a healthy attempt forever. Keep retry cost bounded.
+2. **Remember the obligation.** For an installation, persist the accepted release identity, pending target, required intermediate steps, reason and next retry condition. Keep a bounded record with references to authenticated metadata. Track the running build separately from the highest accepted release sequence. Recover pending work after a stop. Store no activity or user content.
+3. **Account for releases between polls.** [The publisher](../../js/publish.js) currently advertises one latest target. A sequence gap alone cannot say what was missed. Bind required predecessors and any permitted replacement to signed metadata. Resolve missing links automatically. A later release may cover an earlier one only with explicit publisher authorization, a checked path from the actual base and every required migration accounted for. A newer version number alone grants no permission.
+4. **Switch only at a safe boundary.** If B cannot proceed, keep polling. Before a decision, complete a checked abort and discard the old attempt's work before offering a valid alternative. Ignore stale timers and replies by attempt identity. If the decision might already be durable, resolve it first. After committing B, finish or recover B before starting C.
+5. **Keep outcomes honest.** Record separately an activation, a required step completed, an explicitly covered earlier release, an invalid release and a pending reason. Never mark B as activated if C covered it directly. Invalid signatures, corrupted downloads and wrong targets must leave pending valid work intact. Re-fetch damaged bytes from a trusted path when possible.
+
+**What to prove next.** No required step disappears without completion or a checked replacement. Only one attempt can commit from a given running base. For a stable valid target, prove eventual activation assuming fair scheduling, reachable artifacts, working storage, supported capabilities and a safe point that lasts long enough. A busy loop that never reaches a safe point or a data change whose meaning is ambiguous can prevent progress indefinitely. Surface those cases to the developer before publication where possible.
+
+**First tests.** With a controlled clock, exercise B failing to stage while C becomes available, C that requires B, C that explicitly covers B, an invalid C, a crash while B is pending and C arriving on either side of B's durable decision. Repeat the useful case through the [installed package](delivery.md#standalone-package-trial). Keep typing and saving throughout. Verify the actual new behavior and exact saved contents, one decision per attempt and no duplicated save.

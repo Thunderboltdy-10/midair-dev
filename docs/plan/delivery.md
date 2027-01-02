@@ -25,6 +25,34 @@ A synthetic serialization check at fa5d0da used [`write` and `readRecord`](../..
 
 This measures the format only. It does not mean that an application failed after 3,000 updates. The limit depends on the number of compatible builds, roles, files and sizes. A small first guard is to check the client limit before signing. Then compare a bounded signed index with separate authenticated entries for the exact running build. Keep the complete next-launch image independently reachable. Test the oldest supported build skipping an incompatible release, a missing entry and an interrupted download. Never substitute a plan from a neighboring version.
 
+## Standalone package trial
+
+**Next product milestone.** A separate Electron project installs one local package tarball, produces an installer and publishes a useful change while an installed copy stays open. Use the existing [publisher](../../js/publish.js), [packager](../../js/electron/pack.js), [host](../../js/electron/main.js) and core where they meet this contract. No public registry publication is needed for the trial.
+
+At the review checkout, `npm pack --dry-run --ignore-scripts --offline` selected 642 files, including 196 under `test/` and 36 under `trials/`. The [public exports](../../package.json) still point to `src/`. Keep the older implementation available for comparison. Give the new package an explicit file list and a separate public entry point so existing users of the prototype keep their current behavior.
+
+| Consumer action | Package obligation |
+|---|---|
+| Add the dependency and integrate once | Provide a documented build hook and startup integration. Keep language discovery, analysis and publishing tools on the build side. Include only the loader, required workers, runtime, checker, public trust material and application artifacts on the device. |
+| Build a candidate | From ordinary build output, produce the full image and a report for each supported base. Name the missing fact or host capability when a live plan cannot be emitted. Show the difference between a temporary wait and an unsupported change. Never request an answer during publication. |
+| Publish | Sign immutable artifacts and required transitions. Verify each promised live route can actually be packaged. Retain the complete image for installation and recovery. No release secrets in the consumer application. |
+| Run normally | Discover, verify and [keep track of pending updates](protocol.md#keep-valid-releases-pending). Report running, pending and completed versions separately through a small local status interface. No prompts, restart command or user activity log. |
+
+**First useful change.** Correct an export formatter in the background process and the corresponding preview in the window. Keep the saved document format and editing state unchanged. Hold one export in flight while typing. The old export must finish exactly once with the old format. The next export and preview must agree on the new format, including an escaped quote and a line break. Compare the synthetic bytes externally. Check focus, selection, undo, connection and process identity. Repeat with a release that cannot load followed by a valid correction.
+
+**Pass condition.** Start in a clean directory with the packed dependency and the app’s own source. No imports from a Midair checkout, fixture rewrites, development server, special launcher or manual per-release mapping. Install, publish, activate and reopen offline. Record integration time, app edits, package contents, interruption and pending reasons. Then repeat with consecutive upstream changes in a second project. Keep the authored scenario and real release outcomes separate.
+
+### Find a safe route before publication
+
+This is a proposal for increasing live coverage. The current [publisher](../../js/publish.js) tries direct plans from earlier builds. Extend the build check in this order.
+
+1. Try a verified direct transition from each supported base to the target. For every miss, identify the first blocking state, effect or host capability.
+2. If a direct change is unsafe, look for a short path through already authorized intermediate builds. Respect mandatory migrations, withdrawals, release ordering and platform requirements. Verify every edge from its exact base. Bound the search and recheck actual state and capabilities on the device.
+3. For a common failure class, consider generating a separate compatibility release at build time. For example, introduce a field with a uniquely determined default while both old and new representations are accepted. Preserve object identity, convert existing records exactly once, then switch readers. Require evidence for each intermediate state, failure boundary and final behavior before signing. Ambiguous conversions remain pending.
+4. Test coverage on the resulting signed releases. An app still running A cannot count as updated just because B is on disk. A machine that reaches only an intermediate build still owes the final change.
+
+Never have the client invent a partial release by mixing selected files. Keep the existing application usable while an uncommitted update waits. A valid release may require a newer host or information no longer available, so automatic delivery cannot promise universal live activation.
+
 ## Developer and user paths
 
 The developer adds a build integration once. Generate the runtime metadata, compare builds, check the plan, sign it and publish immutable artifacts before the metadata that advertises them. The install package includes the trust root, fixed loader, checker and initial application image. A user opens the app as usual. Never require a wrapper command or an attached debugger.

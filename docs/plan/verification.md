@@ -71,6 +71,8 @@ node --test --test-name-pattern='when a button can be used' test/binding/view.te
 
 The [2a65be0 language run](https://github.com/Thunderboltdy-10/midair-dev/actions/runs/53287243639) spent 12–76 seconds per machine on table probes and 127–513 seconds per machine on the shared core and shop comparisons. These are individual step durations on six parallel machines. In [one Linux job at fa5d0da](https://github.com/Thunderboltdy-10/midair-dev/actions/runs/53290051748/job/165032345762), Kotlin took about 100 seconds and Scala 68 seconds in the shop suite. Ruby took 2 seconds. [The ARM64 job](https://github.com/Thunderboltdy-10/midair-dev/actions/runs/53290051748/job/165032345607) omitted Ruby. Both reported zero skips.
 
+**Development targets.** Aim for a first relevant answer in 30 seconds locally and a focused integration result within three minutes on a warm runner. Measure queue time separately. For a delivery change, run the [pending-release schedule](protocol.md#keep-valid-releases-pending) first, then one clean package consumer. For a language change, start with the changed descriptions and their dependents. These checks are the plan for faster feedback. The existing workflows still run wider matrices.
+
 **Proposed changes to [language CI](../../.github/workflows/languages.yml)**
 
 1. Print the expected and actual tool versions and language list. Fail a job that silently omits a required compiler. Pin Ruby 3.3 or later for the RBS experiment and require an explicit Ruby result.
@@ -83,7 +85,18 @@ The [2a65be0 language run](https://github.com/Thunderboltdy-10/midair-dev/action
 
 Measure the same app with and without Midair. Report activation time, network time, CPU, peak memory, disk and download sizes, retained generations, longest affected pause and p50/p95/p99/worst input delay. Use constant live state and vary age and update count independently. Inspect module caches, callbacks and timers. Use synthetic data with no production tracing of inputs or hashes of user content.
 
-Initial targets on named hardware are below one 60 Hz frame of extra p99 input delay and no updater-induced UI stall above 50 ms. Complement [the 200-update memory test](../../test/binding/many.test.js) with normal optimizations, sleep and resume, a long idle interval, a connection that stays open and [a client many releases behind](delivery.md#size-check-for-older-builds). Keep routine checks short. Report actual elapsed uptime separately from accelerated counts. A claim of weeks of continuity needs direct evidence over that period.
+Initial targets on named hardware are below one 60 Hz frame of extra p99 input delay and no updater-induced UI stall above 50 ms.
+
+### Short checks for long sessions
+
+No two-week run is planned. Vary elapsed time, release count and live state independently. Keep the following cases deterministic and repeatable in minutes.
+
+- Advance a controlled clock across long idle periods, expiry, retry deadlines, sleep and resume. Distinguish wall time for signed expiry from elapsed time for scheduling. Check reconnect after several missed releases and refresh expired metadata before accepting an update.
+- Keep a save in flight and one connection open. Advance the retry clock while B is blocked and C becomes available. Verify discovery, bounded retry work, exact contents, eventual activation when safe and no duplicate effect.
+- Complement [the 200-update memory test](../../test/binding/many.test.js) with a short run under normal optimizations. Hold document size constant. Compare heap, open handles, timer count, cached builds, disk use and input latency after warm-up and after many updates.
+- Generate [many prior versions](delivery.md#size-check-for-older-builds) without running each for a day. Check discovery and direct delivery from the oldest supported base, then a case with a mandatory intermediate step.
+
+Report simulated time, real elapsed time and update count separately. Advancing clocks cannot reproduce every runtime leak, device sleep behavior or operating system failure over weeks.
 
 ## Release history
 
