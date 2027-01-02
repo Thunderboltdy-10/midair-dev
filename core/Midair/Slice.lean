@@ -46,7 +46,8 @@ structure Look where
   /-- Where the steps of each function begin, in one long list. -/
   from_ : Array Nat
   total : Nat
-  topics : List Nat
+  /-- What is outside of each process. -/
+  topics : Array (List Nat)
   places : Nat
   /-- It can end with a failure that the program itself makes. -/
   fails : Array Bool
@@ -116,13 +117,14 @@ def effect (p : Program) (s : Flow) (known : Array (Option Ask)) (topics seen_ :
       (j, match fn.names.findIdx? (· + 1 == name) with | some k => (base + k, r a) :: out | none => out)) (first, [])).2
   let outside := fun (e : Eff) (t : Nat) (l : List Nat) =>
     if !out then e else
-    let k := (known[t]?).getD none
+    let k := (known[p.askAt f t]?).getD none
     let later := (k.map (·.later)).getD false
     let fn := fun o => later && (((s.objs[o]?).bind (·.is)).isSome)
     let (ps, os) := contents p s false true (fuel s) ((union (l.map fun a => s.at' (r a))).filter fun o => !fn o) (Array.replicate s.objs.size false) [] []
     -- Whoever can do anything can also be what something of ours waits for, such as a click that the program itself makes.
     let any := match k with | none => true | some k => k.reads.any (fun t => (p.text t) == "*".toUTF8.toList)
-    let runs := ((if any then os ++ (List.range s.objs.size).filter s.isOut else if later then [] else os).filterMap fun o => ((s.objs[o]?).bind (·.is))).filter fun g => !(p.fn g).quiet
+    -- And nobody outside of one process calls a function that is in another one.
+    let runs := ((if any then os ++ (List.range s.objs.size).filter s.isOut else if later then [] else os).filterMap fun o => ((s.objs[o]?).bind (·.is))).filter fun g => !(p.fn g).quiet && (p.fn g).role == (p.fn f).role
     let (fs, ts) := if (k.map (·.timer)).getD false then l.partition (fun a => !(s.at' (r a)).isEmpty) else (l, [])
     { e with out := true, times := ts.map r, strange := k.isNone, shown := (k.map (·.shown)).getD false, keeps := (match k with | some k => if k.later then k.writes.map topic else [] | none => []), gos := sorted (e.gos ++ runs), risky := !(k.map (·.calm)).getD false,
              needs := e.needs ++ fs.map r ++ ps ++ (match k with | some k => if k.reads.any (fun t => (p.text t) == "*".toUTF8.toList) then every else k.reads.map topic | none => every),
@@ -146,7 +148,7 @@ def effect (p : Program) (s : Flow) (known : Array (Option Ask)) (topics seen_ :
   | .apply _ a l =>
     outside { base with lost := gos.isEmpty && !out, needs := if gos.length == 1 && !out then [] else [r a], gos, binds := args l none ++ args l (some a) } p.texts.size (a :: l.map (·.1))
   | .send _ o t l =>
-    outside { base with lost := gos.isEmpty && !out && !(((known[t]?).getD none).map (·.plain)).getD false, needs := if gos.length == 1 && !out then [] else r o :: (if gos.isEmpty then l.map (r ·.1) else []) ++ places p s (s.at' (r o)) (Flow.key p t), gos, binds := args l none ++ args l (some o) } t (o :: l.map (·.1))
+    outside { base with lost := gos.isEmpty && !out && !(((known[p.askAt f t]?).getD none).map (·.plain)).getD false, needs := if gos.length == 1 && !out then [] else r o :: (if gos.isEmpty then l.map (r ·.1) else []) ++ places p s (s.at' (r o)) (Flow.key p t), gos, binds := args l none ++ args l (some o) } t (o :: l.map (·.1))
   | .ask _ t l => outside { base with needs := [], gos } t (l.map (·.1))
   | _ => base
 
@@ -167,25 +169,25 @@ def alive (f : Fn) : Nat → List Nat → Array Bool → Array Bool
     alive f n (((f.tries.filter fun (x, y, _, _) => x ≤ i && i < y).map (·.2.2.1)) ++ f.after i ++ l) (a.set! i true)
 
 def prepare_ (p : Program) (s : Flow) : Look := Id.run do
-  let mut known : Array (Option Ask) := Array.replicate (p.texts.size + 1) none
-  let mut topics := []
-  for k in p.asks do
-    known := known.set! k.text (some k)
-    topics := (k.reads ++ k.writes) ++ topics
-  let ts := sorted topics
-  let seen_ := sorted (((p.asks.toList.filter (·.shown)).flatMap (·.writes)))
+  let known : Array (Option Ask) := p.table none some
+  -- What only one process can get at, such as the page that is shown, is nothing that an unknown call in another one can change.
+  let mine := fun r => p.asks.toList.filter (·.role == r)
+  let topics := ((List.range p.roles.length).map fun r => sorted ((mine r).flatMap fun k => k.reads ++ k.writes)).toArray
+  let shows := ((List.range p.roles.length).map fun r => sorted (((mine r).filter (·.shown)).flatMap (·.writes))).toArray
   let mut effs := #[]
   let mut from_ := #[]
   let mut total := 0
   for f in [0:p.fns.size] do
     let code := (p.fn f).code
+    let ts := (topics[(p.fn f).role]?).getD []
+    let seen_ := (shows[(p.fn f).role]?).getD []
     let mut l := #[]
     let live := alive (p.fn f) (code.size * ((p.fn f).tries.length + 3) + 2) [0] (Array.replicate code.size false)
     for i in [0:code.size] do l := l.push (if (live[i]?).getD false then effect p s known ts seen_ f i ((code[i]?).getD .wait) else {})
     effs := effs.push l
     from_ := from_.push total
     total := total + code.size
-  let l : Look := { p, s, effs, from_, total, topics := ts, places := s.has.size + p.texts.size + 1 + p.fns.size, fails := #[], asks := #[] }
+  let l : Look := { p, s, effs, from_, total, topics, places := s.has.size + p.texts.size + 1 + p.fns.size, fails := #[], asks := #[] }
   -- A failure spreads to whoever calls, where nobody catches it.
   let open_ := fun f => ((List.range (p.fn f).code.size).filter fun i => (l.caught f i).isNone)
   let own := (List.range p.fns.size).map fun f => (open_ f).any fun i => match ((p.fn f).code[i]?) with | some (.fail _) => true | _ => false

@@ -73,6 +73,8 @@ deriving Repr, Inhabited
 /-- What is known about something outside: a call of the system or of a library that is not part of the program. Without this, it may do anything. -/
 structure Ask where
   text : Nat
+  /-- The process for which this is so. The same name can mean something else in another one. -/
+  role : Nat
   /-- It keeps nothing of what it is given, and changes nothing in it. -/
   looks : Bool
   /-- It does not fail in ordinary use. -/
@@ -147,7 +149,7 @@ def Fn.read? : Val → Option Fn
   | _ => none
 
 def Ask.read? : Val → Option Ask
-  | .list [.num text, .num marks, r, w] => do some { text, looks := marks % 2 == 1, calm := marks / 2 % 2 == 1, plain := marks / 4 % 2 == 1, timer := marks / 8 % 2 == 1, there := marks / 16 % 2 == 1, later := marks / 32 % 2 == 1, shown := marks / 64 % 2 == 1, reads := ← r.many Val.nat?, writes := ← w.many Val.nat? }
+  | .list [.num text, .num marks, r, w, .num role] => do some { text, role, looks := marks % 2 == 1, calm := marks / 2 % 2 == 1, plain := marks / 4 % 2 == 1, timer := marks / 8 % 2 == 1, there := marks / 16 % 2 == 1, later := marks / 32 % 2 == 1, shown := marks / 64 % 2 == 1, reads := ← r.many Val.nat?, writes := ← w.many Val.nat? }
   | _ => none
 
 def Program.read? : Val → Option Program
@@ -160,12 +162,16 @@ def Program.read? : Val → Option Program
     let p : Program := { app, build, roles, texts := texts.toArray, fns := fns.toArray, vars := vars.toArray, asks := asks.toArray }
     guard (fns.all fun f => f.name < p.texts.size && f.role < roles.length && f.code.all (Ins.fits p.fns.size p.vars.size p.texts.size f.code.size) && f.tries.all fun t => t.2.2.1 < f.code.size)
     guard (vars.all fun v => v.1 < p.texts.size && v.2.1 < roles.length && v.2.2 < p.texts.size)
-    guard (asks.all fun a => a.text < p.texts.size && (a.reads ++ a.writes).all (· < p.texts.size))
+    guard (asks.all fun a => a.text < p.texts.size && a.role < roles.length && (a.reads ++ a.writes).all (· < p.texts.size))
     some p
   | _ => none
 
 def Program.text (p : Program) (t : Nat) : Name := (p.texts[t]?).getD []
 def Program.fn (p : Program) (f : Nat) : Fn := (p.fns[f]?).getD default
+/-- Where in a table of everything outside something is that a function asks. -/
+def Program.askAt (p : Program) (f t : Nat) : Nat := (p.fn f).role * (p.texts.size + 1) + t
+def Program.table {α : Type} (p : Program) (none_ : α) (of : Ask → α) : Array α :=
+  p.asks.foldl (fun a k => a.set! (k.role * (p.texts.size + 1) + k.text) (of k)) (Array.replicate (p.roles.length * (p.texts.size + 1)) none_)
 
 /-! ## Sets of numbers, in order -/
 

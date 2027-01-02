@@ -58,7 +58,16 @@ structure Out where
   holds : List Nat := []
 deriving Inhabited
 
-def cells (l : Look) (sites : Array Name) : Array Cell := Id.run do
+/-- What a library of the language puts somewhere while the program starts, and nobody else does. It is the same in every version, and is no more kept than the code is.
+What the functions in it do is part of whatever calls them. -/
+def given_ (l : Look) : Array Bool := Id.run do
+  let own := fun (f : Fn) => f.quiet && f.start
+  let mut a := Array.replicate l.places false
+  for f in [0:l.p.fns.size] do if own (l.p.fn f) then for e in ((l.effs[f]?).getD #[]) do for g in e.gives do if l.s.varAt ≤ g then a := a.set! g true
+  for f in [0:l.p.fns.size] do if !own (l.p.fn f) then for e in ((l.effs[f]?).getD #[]) do for g in e.gives do a := a.set! g false
+  return a
+
+def cells (l : Look) (sites : Array Name) (given_ : Array Bool) : Array Cell := Id.run do
   let p := l.p
   let s := l.s
   -- Who looks at something while the program starts, and never again, has looked at it before anything else could happen.
@@ -69,6 +78,7 @@ def cells (l : Look) (sites : Array Name) : Array Cell := Id.run do
   let mut out : Array Cell := #[]
   for g in [0:p.vars.size] do
     let (n, r, f) := (p.vars[g]?).getD default
+    if (given_[s.varAt + g]?).getD false then continue
     out := out.push { place := s.varAt + g, name := role r (p.text n), role := r, form := p.text f }
   -- What can be found from a variable, or from a function that somebody outside holds on to.
   let held := (List.range s.objs.size).filter fun o => match ((s.objs[o]?).bind (·.is)) with | some g => (s.open_[g]?).getD false | none => false
@@ -86,7 +96,7 @@ def cells (l : Look) (sites : Array Name) : Array Cell := Id.run do
     let keep := (keeps[o]?).getD false
     if !known && !keep then continue
     for (k, at_) in (s.fields[o]?).getD [] do
-      if !keep && !(looked[at_]?).getD false then continue
+      if !keep && !(looked[at_]?).getD false || (given_[at_]?).getD false then continue
       let r := (p.fn ((s.objs[o]?).getD default).fn).role
       out := out.push { place := at_, name := role r ((sites[o]?).getD [] ++ [46] ++ keyName p s o k), role := r, form := [] }
   -- What lies outside is kept as well, if the program looks at it again.
@@ -98,7 +108,8 @@ def cells (l : Look) (sites : Array Name) : Array Cell := Id.run do
       if !(again_[f]?).getD true then continue
       if e.out then again := e.needs.filter (fun n => s.has.size ≤ n && n < s.has.size + p.texts.size + 1) ++ again
   for t in sorted again do
-    out := out.push { place := t, name := role 0 (str "outside " ++ (if t == l.any then str "anything" else p.text (t - s.has.size))), role := 0, form := [] }
+    let r := (l.topics.findIdx? (·.contains (t - s.has.size))).getD 0
+    out := out.push { place := t, name := role r (str "outside " ++ (if t == l.any then str "anything" else p.text (t - s.has.size))), role := r, form := [] }
   return out
 
 def whole (l : Look) (names : Named) (f : Nat) : Name :=
@@ -117,7 +128,8 @@ def describe (given : Program) (show_ : Bool) : Option Answer := do
   let sites := siteNames p s
   let role := fun (r : Nat) (n : Name) => (p.roles[r]?).getD [] ++ [58] ++ n
   let names : Named := { sites, fns := p.fns.map fun f => role f.role (p.text f.name ++ str "()") }
-  let cs := cells l sites
+  let library := given_ l
+  let cs := cells l sites library
   some <| Id.run do
     let mut texts : Array Name := #[]
     let mut ids : Std.HashMap (List Nat) Nat := {}
@@ -132,6 +144,9 @@ def describe (given : Program) (show_ : Bool) : Option Answer := do
       if (p.fn x).start || (s.open_[x]?).getD true then for f in l.reachOf x do reached := reached.set! f true
     for f in [0:n] do
       let fn := p.fn f
+      if fn.quiet && fn.start then
+        parts := parts.push { name := role fn.role (p.text fn.name ++ str "()"), role := fn.role, kind := .start, digest := str "library", marks := 16 }
+        continue
       let effs := ((l.effs[f]?).getD #[]).toList
       let touched := effs.flatMap fun e => (e.needs ++ e.gives).filter (· ≥ s.varAt)
       let made := fn.code.toList.filterMap fun | .func _ g _ => some g | _ => none
@@ -163,14 +178,14 @@ def describe (given : Program) (show_ : Bool) : Option Answer := do
         if r.text.isEmpty then continue
         if show_ then shown := (role fn.role (p.text fn.name ++ str "()"), cell.name, r.text) :: shown
         begun := begun.modify c ((x, r) :: ·)
-      if fn.start then
+      if fn.start && !fn.quiet then
         let r := l.slice names fns [] asks
         if show_ then shown := (role fn.role (p.text fn.name ++ str "()"), str "what it does outside", r.text) :: shown
         parts := parts.modify x fun o => { o with digest := Hash.short r.text, marks := o.marks + (if r.text.isEmpty then 16 else 0) }
     -- A value that only the start gives, and always the same one, belongs to the cell.
-    let mut settled := Array.replicate l.places false
+    let mut settled := library
     for t in [s.varAt:l.places] do
-      if ((whereCell[t]?).getD []).isEmpty then settled := settled.set! t false
+      if ((whereCell[t]?).getD []).isEmpty && !(library[t]?).getD false then settled := settled.set! t false
     for _ in [0:cs.size + 1] do
       let mut more := false
       for c in [0:cs.size] do

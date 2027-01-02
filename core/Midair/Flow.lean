@@ -50,7 +50,7 @@ structure Flow where
   /-- Everything that is called by a name has been looked for, so that what is not there can be taken for something outside. -/
   sure : Bool
   /-- Fields that only ever have a text outside. -/
-  said : List Key := []
+  said : List (Nat × Key) := []
   /-- What the class of something says that has nothing in it but things that are put in, such as a list. -/
   items : Key := 0
 deriving Inhabited
@@ -62,8 +62,11 @@ def Flow.key (p : Program) (t : Nat) : Key := if p.text t == "^".toUTF8.toList t
 def closed (p : Program) (k : Key) : Bool := k ≥ 2 && match p.text (k - 2) with | 46 :: _ => true | _ => false
 /-- Names that begin with `[` are for what is in something, like the entries of a list, and can be worked out. Others are written in the program. -/
 def item (p : Program) (k : Key) : Bool := k == anyKey || k ≥ 2 && match p.text (k - 2) with | 91 :: _ => true | _ => false
+/-- `[0`, `[1` and so on, which are the places in a list, or `[#`, which a step says that looks at all of them and at nothing else. -/
+def numeric (p : Program) (k : Key) : Bool := match p.text (k - 2) with | _ :: l => !l.isEmpty && l.all fun c => 48 ≤ c && c ≤ 57 || c == 35 | _ => false
+def numbers (p : Program) (k : Key) : Bool := k ≥ 2 && p.text (k - 2) == [91, 35]
 /-- Can these two mean the same field? -/
-def same (p : Program) (j k : Key) : Bool := j == k || j == anyKey && item p k || k == anyKey && item p j
+def same (p : Program) (j k : Key) : Bool := j == k || j == anyKey && item p k || k == anyKey && item p j || numbers p k && j ≥ 2 && item p j && numeric p j
 def Flow.holdKey (p : Program) (i : Nat) : Key := p.texts.size + 2 + i
 def width (p : Program) : Nat := p.texts.size + 2 + 4096
 
@@ -90,14 +93,13 @@ def start (p : Program) : Flow := Id.run do
   let total := retAt + p.fns.size
   return { objs, maker, base, size, has := (List.replicate total []).toArray, varAt, retAt, fieldAt := {}, fields := (List.replicate objs.size []).toArray,
            out := (List.replicate objs.size false).toArray.set! 0 true, open_ := p.fns.map (·.root), sites, calls := {}, grew := false, sure := false,
-           said := (p.asks.toList.filter fun a => a.there && a.plain).map (·.text + 2),
+           said := (p.asks.toList.filter fun a => a.there && a.plain).map fun a => (a.role, a.text + 2),
            items := match p.texts.findIdx? (· == "(items)".toUTF8.toList) with | some t => t + 2 | none => 0 }
 
 def Flow.of (s : Flow) (o : Nat) : List (Key × Nat) := (s.fields[o]?).getD []
 def Flow.isOut (s : Flow) (o : Nat) : Bool := (s.out[o]?).getD false
 /-- Is there nothing in this but things that are put in? Then a name that somebody wrote down is none of them, only a number is. -/
 def Flow.isList (s : Flow) (o : Nat) : Bool := s.items != 0 && (s.of o).any fun (j, at_) => j == upKey && ((s.has[at_]?).getD []).any fun c => (s.of c).any (·.1 == s.items)
-def numeric (p : Program) (k : Key) : Bool := match p.text (k - 2) with | _ :: l => !l.isEmpty && l.all fun c => 48 ≤ c && c ≤ 57 | _ => false
 /-- The fields that somebody can mean who has this name and something from outside: what was put there, and everything that got there. -/
 def Flow.beyond (p : Program) (s : Flow) (k : Key) : List (Nat × Key × Nat) :=
   (List.range s.objs.size).flatMap fun o => if !s.isOut o then [] else ((s.of o).filter fun (j, _) => j == k || same p j k && !(j == anyKey && k != anyKey && s.isList o && !numeric p k)).map fun (j, at_) => (o, j, at_)
@@ -175,8 +177,8 @@ def enter (p : Program) (f at_ d g : Nat) (self : Option (List Nat)) (args : Lis
     | none => { s with calls := s.calls.insert k ([g], false), grew := true }
 
 /-- A step that leads outside: everything it gives can be used there from now on. -/
-def leave (looks : Array Bool) (f at_ d t : Nat) (args : List Nat) : M Unit := do
-  if !(looks[t]?).getD false then for r in args do escape (← look (← reg f r))
+def leave (p : Program) (looks : Array Bool) (f at_ d t : Nat) (args : List Nat) : M Unit := do
+  if !(looks[p.askAt f t]?).getD false then for r in args do escape (← look (← reg f r))
   add (← reg f d) [0]
   let k := f * 1048576 + at_
   modify fun s => match s.calls[k]? with
@@ -190,7 +192,7 @@ def callKey (p : Program) (text : String) : Option Key := (p.texts.findIdx? (· 
 /-- Calls whatever these are. -/
 def begin_ (p : Program) (looks : Array Bool) (own self : Option Key) (f at_ d t : Nat) (args : List Arg) : List Nat → Option (List Nat) → M Unit := fun l me => do
   for x in l do
-    if x == 0 then leave looks f at_ d t (args.map (·.1)) else
+    if x == 0 then leave p looks f at_ d t (args.map (·.1)) else
     match ((← get).objs[x]?).bind (·.is) with
     | some g => enter p f at_ d g me args
     | none =>
@@ -200,7 +202,7 @@ def begin_ (p : Program) (looks : Array Bool) (own self : Option Key) (f at_ d t
         for y in (← load p [x] k).1 do if let some g := ((← get).objs[y]?).bind (·.is) then any := true; enter p f at_ d g none args
       if let some k := self then if !any then
         for y in (← load p [x] k).2 do if let some g := ((← get).objs[y]?).bind (·.is) then any := true; enter p f at_ d g (some [x]) args
-      if !any && (← get).sure then escape [x]; leave looks f at_ d t (args.map (·.1))
+      if !any && (← get).sure then escape [x]; leave p looks f at_ d t (args.map (·.1))
 
 def step (p : Program) (looks theres : Array Bool) (own self : Option Key) (f i : Nat) (ins : Ins) : M Unit := do
   match ins with
@@ -223,23 +225,23 @@ def step (p : Program) (looks theres : Array Bool) (own self : Option Key) (f i 
   | .send d o t args =>
     for x in ← look (← reg f o) do
       if x == 0 then
-        leave looks f i d t (args.map (·.1))
+        leave p looks f i d t (args.map (·.1))
         -- It can be something of ours that got there.
         let mine := (← load p [0] (Flow.key p t)).1
         let s ← get
         begin_ p looks own self f i d t args (mine.filter fun y => (((s.objs[y]?).bind (·.is)).isSome)) (some [0])
       else
       let (a, b) ← load p [x] (Flow.key p t)
-      if a.isEmpty && b.isEmpty && (← get).sure then escape [x]; leave looks f i d t (args.map (·.1))
+      if a.isEmpty && b.isEmpty && (← get).sure then escape [x]; leave p looks f i d t (args.map (·.1))
       -- What an object has itself gets the object only if it says that it wants it.
       let (wants, others) := (← get) |> fun s => a.partition fun y => match ((s.objs[y]?).bind (·.is)) with | some g => (p.fn g).this | none => false
       begin_ p looks own self f i d t args others none
       begin_ p looks own self f i d t args wants (some [x])
       begin_ p looks own self f i d t args b (some [x])
   | .ask d t args =>
-    if (theres[t]?).getD false then
+    if (theres[p.askAt f t]?).getD false then
       if let some (o, _) := args.head? then if !(← look (← reg f o)).contains 0 then return
-    leave looks f i d t (args.map (·.1))
+    leave p looks f i d t (args.map (·.1))
   | .ret a => add ((← get).retAt + f) (← look (← reg f a))
   | .fail a => escape (← look (← reg f a))
   | .mix d _ args => for a in args do add (← reg f d) (← look (← reg f a))
@@ -249,13 +251,13 @@ where
     for x in l do
       if x == 0 then
         let at_ ← field p 0 k
-        if !(← get).said.contains k then escape v; add at_ v
+        if !(← get).said.contains ((p.fn f).role, k) then escape v; add at_ v
         for (_, _, at_) in (← get).beyond p k do add at_ v
       else add (← field p x k) v
 
-def looksOf (p : Program) : Array Bool := p.asks.foldl (fun a k => a.set! k.text k.looks) (Array.replicate (p.texts.size + 1) false)
+def looksOf (p : Program) : Array Bool := p.table false (·.looks)
 
-def theresOf (p : Program) : Array Bool := p.asks.foldl (fun a k => a.set! k.text k.there) (Array.replicate (p.texts.size + 1) false)
+def theresOf (p : Program) : Array Bool := p.table false (·.there)
 
 def round (p : Program) (looks theres : Array Bool) : M Unit := do
   let own := callKey p "()"

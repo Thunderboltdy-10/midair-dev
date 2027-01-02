@@ -17,6 +17,8 @@ export const kinds = {
   look: (n, t) => [['work', n, t, ...range(n).slice(1)], ['take', n + 1, 0, n], ['ret', n + 1]],
   /** Something is put into it or taken out, and perhaps given back. */
   change: (n, t) => [['work', n, t, ...range(n).slice(1)], ['take', n + 1, 0, n], ...(n > 1 ? range(n).slice(1) : [n]).map((i) => ['fill', 0, n, i]), ['ret', n + 1]],
+  /** Something is taken out, and perhaps given back. What says which one is not put into it. */
+  drop: (n, t) => [['work', n, t, ...range(n).slice(1)], ['take', n + 1, 0, n], ['fill', 0, n, n], ['ret', n + 1]],
   /** Something is put into it, at a place that has nothing to do with what it is. */
   add: (n, t) => [['work', n, t, ...range(n).slice(1, -1)], ['fill', 0, n, n - 1], ['ret', n]],
   /** The same, and gives back the thing itself, to go on with. */
@@ -63,6 +65,8 @@ export const kinds = {
   data: (n, t, _, own) => [['work', n + 2, 'from', ...range(n)], ['make', n, own], ['read', n + 1, own], ['put', n, '^', n + 1], ['fill', n, n + 2, n + 2], ['fill', n, n + 2, n], ['ret', n]],
   /** How much is in it. */
   length: (n, t) => [['work', n, t], ['take', n + 1, 0, n], ['work', n, t, n + 1], ['ret', n]],
+  /** How much is in a list, or in something that may be one. Whatever else has a name in it does not matter. */
+  count: (n, t) => [['work', n, t], ['get', n + 1, 0, '[#'], ['work', n, t, n + 1], ['ret', n]],
   /** Everything that it is given is put into it. */
   adds: (n, t) => [['work', n, t], ...range(n).slice(1).map((i) => ['fill', 0, n, i]), ['ret', n]],
   /** Something is put into it and taken out, which is given back in something new. */
@@ -100,20 +104,29 @@ export const kinds = {
 };
 const range = (n) => Array.from({ length: n }, (_, i) => i);
 
-/** @param {{roles?: string[], fns: any[], vars?: any[], asks?: Record<string, any>, classes?: Record<string, Record<string, string>>, entry?: string[]}} p */
+/** @param {{roles?: string[], fns: any[], vars?: any[], asks?: Record<string, any>, classes?: Record<string, Record<string, string>>, entry?: string[], parts?: any[]}} p one process, or `parts` with one for each. A step in one of them can name a variable of another: `role:name`. */
 export function link(p, { app, build }) {
   const texts = [], at = new Map(), text = (t) => { t = String(t); let i = at.get(t); if (i === undefined) { i = texts.length; texts.push(t); at.set(t, i); } return i; }; text('');
-  const roles = p.roles ?? ['server'], fns = [...p.fns], vars = [...p.vars ?? []], fnAt = new Map(fns.map((f, i) => [f.name, i])), varAt = new Map(vars.map((v, i) => [v.name, i]));
+  const parts = (p.parts ?? [p]).map(whole), roles = parts.map((x) => x.role), list = [], vs = [], asks = []; let fs = 0, gs = 0; for (const x of parts) { x.fs = fs; x.gs = gs; fs += x.fns.length; gs += x.vars.length; }
+  const missing = (what, n) => { throw new Error(`midair: no ${what} ${n}`); };
+  for (const [r, x] of parts.entries()) {
+    const far = (n) => { const o = parts.find((y) => n.startsWith(y.role + ':')), i = o?.varAt.get(n.slice(o.role.length + 1)); return i === undefined ? missing('variable', n) : o.gs + i; };
+    const v = (n) => x.varAt.has(n) ? x.gs + x.varAt.get(n) : far(n), f = (n) => x.fnAt.has(n) ? x.fs + x.fnAt.get(n) : missing('function', n);
+    const step = (s) => { const form = OPS[s[0]]; if (form === undefined) missing('step', s[0]); const out = [NUM[s[0]]]; let k = 1; for (const c of form) { if (c === '*') while (k < s.length) out.push(s[k++]); else if (c === '+') while (k < s.length) { const a = s[k++]; out.push(Array.isArray(a) ? [text(a[0]), a[1]] : a); } else { const x = s[k++]; out.push(c === 't' ? text(x) : c === 'f' ? f(x) : c === 'v' ? v(x) : x); } } return out; };
+    for (const y of x.fns) list.push([text(y.name), r, y.params, (y.root ? 1 : 0) + (y.start ? 2 : 0) + (y.this ? 4 : 0) + (y.endless ? 8 : 0) + (y.quiet ? 16 : 0) + (y.typed ? 32 : 0), (y.names ?? []).map(text), y.code.map(step), y.tries ?? []]);
+    for (const [n, a] of Object.entries(x.asks)) asks.push([text(n), (a.looks ? 1 : 0) + (a.calm ? 2 : 0) + (a.plain ? 4 : 0) + (a.timer ? 8 : 0) + (a.there ? 16 : 0) + (a.later ? 32 : 0) + (a.shown ? 64 : 0), (a.reads ?? []).map(text), (a.writes ?? []).map(text), r]);
+    for (const y of x.vars) vs.push([text(y.name), r, text(y.form ?? '')]);
+  }
+  return [1, app, build, roles, texts, list, vs, asks];
+}
+/** One process, with everything from the library that it uses. */
+function whole(p) {
+  const fns = [...p.fns], vars = [...p.vars ?? []], fnAt = new Map(fns.map((f, i) => [f.name, i])), varAt = new Map(vars.map((v, i) => [v.name, i]));
   const made = new Set(['new', 'copy', 'each']), kin = (own) => p.kin?.[own] ?? ['list', p.classes?.pair ? 'pair' : 'list', 'map'];
   const lib = (kind, name, n) => { const id = `${name}/${kind}/${n}`; if (!fnAt.has(id)) { if (!kinds[kind]) throw new Error('midair: no kind ' + kind); fnAt.set(id, fns.length); fns.push({ name: id, quiet: true, params: n, code: kinds[kind](n, made.has(kind) ? name.split('.')[0] : name, kin(name.split('.')[0]), name.split('.')[0]) }); } return id; };
   const said = new Set(fns.flatMap((x) => x.code.filter((s) => s[0] === 'send').map((s) => s[3])));
   // Classes of the library: what can be called on something that it made. Each is an object that is there from the beginning.
-  for (const [name, methods] of Object.entries(p.classes ?? {})) { vars.push({ name }); varAt.set(name, vars.length - 1); const code = [['make', 0, 'class']]; if (methods['(items)']) code.push(['put', 0, '(items)', 0]); for (const [m, what] of Object.entries(methods)) { if (!said.has(m) || m === '(items)') continue; const [kind, n = 1] = what.split('/'); code.push(['func', 1, lib(kind, `${name}.${m}`, +n)], ['put', 0, m, 1]); } code.push(['write', name, 0], ['ret', 0]); fnAt.set(name + '/start', fns.length); fns.push({ name: name + '/start', params: 0, start: true, code }); }
+  for (const [name, methods] of Object.entries(p.classes ?? {})) { vars.push({ name }); varAt.set(name, vars.length - 1); const code = [['make', 0, 'class']]; if (methods['(items)']) code.push(['put', 0, '(items)', 0]); for (const [m, what] of Object.entries(methods)) { if (!said.has(m) || m === '(items)') continue; const [kind, n = 1] = what.split('/'); code.push(['func', 1, lib(kind, `${name}.${m}`, +n)], ['put', 0, m, 1]); } code.push(['write', name, 0], ['ret', 0]); fnAt.set(name + '/start', fns.length); fns.push({ name: name + '/start', params: 0, start: true, quiet: true, code }); }
   for (let i = 0; i < fns.length; i++) fns[i] = { ...fns[i], code: fns[i].code.map((s) => s[0] === 'lib' ? ['call', s[1], lib(s[2], s[3], s.length - 4), ...s.slice(4)] : s) };
-  const missing = (what, n) => { throw new Error(`midair: no ${what} ${n}`); }, v = (n) => varAt.get(n) ?? missing('variable', n), f = (n) => fnAt.get(n) ?? missing('function', n);
-  const step = (s) => { const form = OPS[s[0]]; if (form === undefined) missing('step', s[0]); const out = [NUM[s[0]]]; let k = 1; for (const c of form) { if (c === '*') while (k < s.length) out.push(s[k++]); else if (c === '+') while (k < s.length) { const a = s[k++]; out.push(Array.isArray(a) ? [text(a[0]), a[1]] : a); } else { const x = s[k++]; out.push(c === 't' ? text(x) : c === 'f' ? f(x) : c === 'v' ? v(x) : x); } } return out; };
-  const list = fns.map((x) => [text(x.name), roles.indexOf(x.role ?? roles[0]), x.params, (x.root ? 1 : 0) + (x.start ? 2 : 0) + (x.this ? 4 : 0) + (x.endless ? 8 : 0) + (x.quiet ? 16 : 0) + (x.typed ? 32 : 0), (x.names ?? []).map(text), x.code.map(step), x.tries ?? []]);
-  const asks = Object.entries(p.asks ?? {}).map(([n, a]) => [text(n), (a.looks ? 1 : 0) + (a.calm ? 2 : 0) + (a.plain ? 4 : 0) + (a.timer ? 8 : 0) + (a.there ? 16 : 0) + (a.later ? 32 : 0) + (a.shown ? 64 : 0), (a.reads ?? []).map(text), (a.writes ?? []).map(text)]);
-  const vs = vars.map((x) => [text(x.name), roles.indexOf(x.role ?? roles[0]), text(x.form ?? '')]);
-  return [1, app, build, roles, texts, list, vs, asks];
+  return { role: p.role ?? p.roles?.[0] ?? 'server', fns, vars, fnAt, varAt, asks: p.asks ?? {} };
 }
