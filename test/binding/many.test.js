@@ -14,7 +14,8 @@ test('two hundred updates leave nothing behind', async (t) => {
     t.diagnostic(seen.map((s) => `${s.v}: ${Math.round(s.heap / 1024)} KB, core ${s.core}`).join(' · '));
     await app.until(() => app.told.length === N); assert.equal(new Set(app.told).size, N); assert.equal(app.connections, 1); assert.deepEqual(app.errors, []);
     const [first, last] = [seen[0], seen.at(-1)]; assert.equal(last.core, first.core, 'the core needs more memory');
-    // One measure can be 100 KB off, and five hundred updates have been seen to leave 60 KB in all, so a hundred have to lie between the two. What stays behind is there each time, so the lowest of the later ones is as good a witness, at the time it was taken.
-    const low = seen.filter((s) => s.v > N / 2).sort((a, b) => a.heap - b.heap)[0], each = Math.round((low.heap - first.heap) / (low.v - first.v)); assert.ok(each < 1024, `each update leaves ${each} bytes behind`);
+    // What an application only needs once is there after some forty updates. From then on what stays behind is there each time, so the lowest measure of an earlier stretch and that of a later one tell
+    // it, each at the time when it was taken. A single measure can be 100 KB off.
+    const low = (from, to) => seen.filter((s) => s.v >= from && s.v <= to).sort((a, b) => a.heap - b.heap)[0], early = low(40, N / 2), late = low(N / 2 + 20, N), each = Math.round((late.heap - early.heap) / (late.v - early.v)); assert.ok(each < 1024, `each update leaves ${each} bytes behind`);
   } finally { app.close(); }
 });
