@@ -4,7 +4,7 @@
 
 ## First experiment
 
-Use a throwaway deterministic test with a window role, a background role and a synthetic store. Use explicit gates to control sends, writes and acknowledgments. No real network, sleep-based races or OS matrix required.
+The [initial experiment](../../trials/mixed/README.md) already exposed the mixed result. Keep the following scenario as a regression specification with a window role, a background role and a synthetic store. Use explicit gates to control sends, writes and acknowledgments. No real network, sleep-based races or OS matrix required.
 
 1. In A the window sends 7 seconds. In B it sends 7,000 milliseconds. Each matching background writer stores the same 7,000 milliseconds. The store's unit stays fixed. Choose values safely inside both ranges.
 2. Hold an A message before delivery. Deliberately switch only the writer to B. Verify an independent store assertion catches the wrong value. Reverse the order too. This is a fault injected into the test, not a claim about a shipped program.
@@ -31,14 +31,14 @@ Give every case a stable name, initial state, ordered events and expected observ
 
 ## Lean and runtime correspondence
 
-Start alongside C1–C5. For each theorem name the inputs, trust assumptions, implementation entry point and negative example. Distinguish checked models, executed checks, installation evidence and end-to-end proofs.
+Start with the [current proofs and assumptions](../../core/README.md) and [theorems checked in CI](../../core/Axioms.lean). The cases above and goals below include future work such as state migration and conditional progress. For each theorem name the inputs, trust assumptions, implementation entry point and negative example. Distinguish checked models, executed checks, installation evidence and end-to-end proofs.
 
 1. **Build.** Prove that accepting a plan covers the affected dependency closure and meets conversion and capability obligations relative to the supplied maps. Bind the evidence to both artifacts. Account explicitly for the trusted gap from executable to map.
 2. **Protocol.** Model the transition relation including messages in flight, retries, membership change, precommit abort and postcommit recovery. Prove single-generation work, one durable decision, no premature release and safe retirement. Prove conditional progress under fair delivery, terminating affected work, stable membership and available storage.
 3. **Device.** Check actual runtime facts against the plan, then check observed roles, state invariants, resource ownership and durable selection. Tie each real operation and failure path to allowed transitions. Prefer executing the checked decision procedure directly. Otherwise establish refinement. Differential tests find discrepancies but cannot prove refinement.
 4. **Trust.** List any unverified compiler, observation, loader, transport, verifier, storage and OS assumptions. Prohibit proof placeholders or unreviewed axioms. Keep local evidence bounded and free of user data. A release signature authenticates the publisher. A status flag alone proves no transition.
 
-[Map.lean](../../proofs/Map.lean) covers accepted models. [Promise.lean](../../proofs/Promise.lean) concerns reads under its step rules. Its conversion theorem assumes preserved meaning and its always theorem allows old work to continue indefinitely. [Life.lean](../../proofs/Life.lean) concerns replay. [General validity is undecidable](https://doi.org/10.1109/32.485222) under Gupta and colleagues' model. Prove sufficient rules and measure exclusions.
+Earlier proofs have a separate scope. [Map.lean](../../proofs/Map.lean) covers accepted models. [Promise.lean](../../proofs/Promise.lean) concerns reads under its step rules. Its conversion theorem assumes preserved meaning and its always theorem allows old work to continue indefinitely. [Life.lean](../../proofs/Life.lean) concerns replay. [General validity is undecidable](https://doi.org/10.1109/32.485222) under Gupta and colleagues' model. Prove sufficient rules and measure exclusions.
 
 ## Execution budget
 
@@ -53,18 +53,43 @@ These are working targets. Investigate missed targets and retain necessary check
 
 ### Current entry points
 
-- **The core:** `sh core/build.sh` for the proofs and the shipped bytes, `node --test "test/core/*.test.js"` for the compiled core. [core.yml](../../.github/workflows/core.yml) does both, on three systems.
-- **JavaScript and the desktop:** `node --test "test/binding/*.test.js"`, and `node test/desktop/installed.js` with a real installer. [binding.yml](../../.github/workflows/binding.yml) runs the installed editor on six kinds of machines and keeps pictures of what was on the screen.
+Use Node 22 as in CI and run `npm ci --ignore-scripts` once per dependency change for these checks. Choose the relevant line. The examples use a POSIX shell.
 
-- For the original JS path use Node 22 and `npm ci` once per dependency change. Examples are `node --test test/async.test.js` or `node --test test/releases.test.js test/chain.test.js`. For the model use Lean 4.24.0 and `lean proofs/Promise.lean`. Add a direct command for the new core cases with their first implementation.
-- [test.yml](../../.github/workflows/test.yml) runs a broad suite on pushes to main and pull requests, including replay, interpreter builds and LLVM. [desktop.yml](../../.github/workflows/desktop.yml) covers the development fixture, can run manually and has path filters. The [mac](../../.github/workflows/mac.yml) and [Windows](../../.github/workflows/windows.yml) workflows include replay work. None substitutes for installed acceptance.
-- Batch work into meaningful commits. For fast iteration use local checks or a scoped workflow on a development branch. Plan a focused core job with explicit case selection, timeouts, cache keys and a concise summary when the core exists. Keep required checks intact. Never run untrusted commands with secrets or expose signing keys, traces or private paths in public jobs.
-- While Actions runs, continue independent work. Reuse matching results and avoid duplicate dispatches, tight polling or repeated full suites. Diagnose failures before retrying. Record infrastructure failures and missing access separately. Follow relevant jobs through completion before claiming a pass.
+```sh
+node --test test/core/core.test.js languages/test/core.test.js test/binding/live.test.js test/binding/release.test.js
+ONLY=js node --test languages/test/shop.test.js
+node --test --test-name-pattern='^js$' languages/test/tables.test.js
+node --test --test-name-pattern='when a button can be used' test/binding/view.test.js
+```
+
+- **Core.** The first line passed 40 tests in about 13 seconds on Linux with Node 24 at fa5d0da. It uses the committed WebAssembly. Rebuild changed Lean code with `sh core/build.sh`. [Core CI](../../.github/workflows/core.yml) checks proofs and byte equality on Linux and exercises the compiled core with 3,000 seeds on three systems.
+- **Seed selection.** Keep the default 120 seeds in [the core cases](../../test/core/core.test.js). At fa5d0da, 32 seeds missed the deliberately broken host that ignored a wait. Seed 38 exposed the ignored wait. Seed 5 exposed an unreported send. Turn those schedules into fixed regression cases before reducing randomized work.
+- **Languages.** `ONLY` selects languages for the shop and server suites. The tables suite uses the Node test-name filter. Confirm the named tests ran. [Tool detection](../../languages/test/langs.js) can omit a missing compiler before any test is registered.
+- **Installed and web.** [Binding CI](../../.github/workflows/binding.yml) installs Electron applications on disposable machines. [Web CI](../../.github/workflows/web.yml) provisions Playwright and a pinned React app. Follow those setups for a host change. [The older workflow](../../.github/workflows/test.yml) and root `npm test` cover different paths.
+
+### Where CI time goes
+
+The [2a65be0 language run](https://github.com/Thunderboltdy-10/midair-dev/actions/runs/53287243639) spent 12–76 seconds per machine on table probes and 127–513 seconds per machine on the shared core and shop comparisons. These are individual step durations on six parallel machines. In [one Linux job at fa5d0da](https://github.com/Thunderboltdy-10/midair-dev/actions/runs/53290051748/job/165032345762), Kotlin took about 100 seconds and Scala 68 seconds in the shop suite. Ruby took 2 seconds. [The ARM64 job](https://github.com/Thunderboltdy-10/midair-dev/actions/runs/53290051748/job/165032345607) omitted Ruby. Both reported zero skips.
+
+**Proposed changes to [language CI](../../.github/workflows/languages.yml)**
+
+1. Print the expected and actual tool versions and language list. Fail a job that silently omits a required compiler. Pin Ruby 3.3 or later for the RBS experiment and require an explicit Ruby result.
+2. Generate descriptions from pinned sources. Select tests by the changed descriptions and their dependents. Retain tiny positive and negative examples, including unknown effects. Put new discoveries in the shared regression suite.
+3. [The shop](../../languages/test/shop.test.js) compiles each edit separately. Try one warm compiler per toolchain or batch isolated variants as in [ways](../../languages/test/ways.test.js). Compare output and decisions against independent builds before reusing them. Cache by compiler, flags, sources, libraries and translator version.
+4. Run portable comparisons on one pinned system after confirming platform equivalence. Keep a small real update on each affected runtime and OS. Preserve broad checks for shared protocol changes, drift checks and milestones. Include transitive imports in filters, such as `languages/signature.js` through `languages/link.js` for web builds.
+5. Compare time to first useful failure, total runner minutes and missed regressions on the same revision. Keep required checks intact. While CI runs, continue independent work. Reuse matching results and investigate failures before retrying.
 
 ## Milestone measurements
 
 Measure the same app with and without Midair. Report activation time, network time, CPU, peak memory, disk and download sizes, retained generations, longest affected pause and p50/p95/p99/worst input delay. Use constant live state and vary age and update count independently. Inspect module caches, callbacks and timers. Use synthetic data with no production tracing of inputs or hashes of user content.
 
-Initial targets to evaluate on named hardware are below one 60 Hz frame of extra p99 input delay and no updater-induced UI stall above 50 ms. Try 100 accelerated updates after basic recovery passes. Reserve a 14-day soak for a milestone on a suitable long-lived machine. A short CI job cannot demonstrate weeks of continuity. Continue other work while longer checks run.
+Initial targets on named hardware are below one 60 Hz frame of extra p99 input delay and no updater-induced UI stall above 50 ms. Complement [the 200-update memory test](../../test/binding/many.test.js) with normal optimizations, sleep and resume, a long idle interval, a connection that stays open and [a client many releases behind](delivery.md#size-check-for-older-builds). Keep routine checks short. Report actual elapsed uptime separately from accelerated counts. A claim of weeks of continuity needs direct evidence over that period.
 
-Preselect consecutive historical releases per app. Report completed live changes over **all selected pairs**, with deferrals, build failures, timeouts, crashes, data losses, required app edits and uncertainty. Separate platform, runtime, update class and installation channel. If unsafe behavior appears, preserve the counterexample, narrow the claim and fix it before expanding the supported class.
+## Release history
+
+At [fa5d0da](https://github.com/Thunderboltdy-10/midair-dev/blob/fa5d0da/test/history.js#L11-L26), `node --check test/history.js` fails at an extra closing brace on line 17. Repair the syntax and add a tiny fixture before running another full history. The script selects JavaScript and page changes, compares concatenated scripts, and calls the planner directly. It can miss style changes, count an HTML edit as unchanged, and compare across an unreadable revision.
+
+- Pin each repository and ordered revision list. Select adjacent pairs before building. Keep both pairs touching an unreadable revision visible as unknown. Do not silently bridge them.
+- Use the actual [build](../../languages/js/build.js) and [publisher](../../js/publish.js), including HTML, styles, dependencies and patch generation. Include a CSS-only change, an HTML-only change, an unreadable middle revision and a case where planning passes but patch generation refuses.
+- Report all selected pairs, unchanged builds, unreadable pairs, planner decisions, generated patches and verified live activations separately. Give each deferral a reason. Keep unattempted installations separate from failures. Disclose application edits, timeouts, losses and platform limits.
+- Rank missed updates by cause. Test a new rule on an app outside the sample before broadening it. Preserve any unsafe example and narrow the supported class immediately.

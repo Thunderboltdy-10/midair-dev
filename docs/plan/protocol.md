@@ -2,7 +2,15 @@
 
 [Implementation order](README.md) · [Delivery](delivery.md) · [Verification](verification.md)
 
-**Target semantics, subject to experiments.** [Protocol v1](../../PROTOCOL.md) describes the earlier prototype. Keep its useful program facts, dependency groups, work tracking and conversions. A v1 release or a fleet readiness response alone cannot authorize this transition.
+**This document describes the target contract.** [Current results](README.md#where-it-stands) and [Lean proof assumptions](../../core/README.md) identify what is implemented and verified. [Protocol v1](../../PROTOCOL.md) describes the earlier prototype. A v1 release or a fleet readiness response alone cannot authorize this transition.
+
+The implemented path has three checks. Each answers a different question.
+
+| Question | Current check | Remaining obligation |
+|---|---|---|
+| Can build B follow A? | The [checker](../../core/Midair/Check.lean) validates a plan against both maps. The publisher must also be able to emit the patch. | Show that the translator and library descriptions include the actual program’s relevant effects. |
+| Is this the right release here? | The [updater](../../js/updater.js) verifies repository metadata. The [device](../../js/check.js) checks release identity, the running base and the supplied plan against the maps. | Establish [offline trust](delivery.md#current-evidence-and-open-checks) and distribution policy for each channel. |
+| Did the installation switch? | [`active_is_true`](../../core/Midair/Safe.lean#L1478-L1480) ties an active result to the target on disk and all modeled participants. | The host must track real work and report actual switches and durable writes correctly. The theorem supplies no independent attestation of an arbitrary device. |
 
 ## The promise
 
@@ -13,11 +21,11 @@ Start with one installation, one coordinator, one update at a time, two particip
 ## What building it has shown
 
 - **Being ready at the same time is not enough.** Work that is under way has to be counted across processes, replies included. The core counts as Dijkstra and Scholten do: whoever hands something on is not done before that is done.
-- **The dead have to be mourned.** What a dead process had sent may still arrive. Work that it began counts until nothing of it can come any more. If there never was a line to it, none that turns up later may be listened to.
+- **Account for messages after process death.** What a dead process had sent may still arrive. Work that it began counts until nothing of it can come any more. If there never was a line to it, none that turns up later may be listened to.
 - **The user wins until the decision.** If something begins that would have to wait, and the process cannot make it wait, the attempt is given up. Only for the moment between the promise and the release does it have to wait.
 - **"The same shape" is not enough, and neither is "the same writers".** A number can keep its type and change its unit. The rule is now: what is kept has the value that the same events would have given it in the new version. For that, a map says for each thing that is kept which beginnings change it, and a digest of how.
 - **Display is not state.** If each change of a text on the screen counted as a change of what is kept, almost no release could go in. What the program writes to the page counts only if the program also reads it back.
-- **The decision code is compiled from Lean** instead of being written again in another language. So there is no second version of it that could differ from the one that is proven.
+- **The decision code is compiled from Lean.** Hosts execute the same functions used in the proofs. The compiler, translation to WebAssembly and execution engine remain trusted.
 
 ## Division of work
 

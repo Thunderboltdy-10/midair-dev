@@ -1,8 +1,8 @@
-# Every language
+# Language support
 
-There is one analysis, one planner, one protocol and one updater. A language adds a **translator**, which writes down what a program does in a form that knows no language, and a **host**, which puts new code in place. Neither decides anything.
+The goal is to support a new language through an existing compiler target and runtime wherever possible. A **translator** describes what the build does. A **host** tracks active work and installs the patch. The shared core analyzes dependencies, checks the plan and coordinates the switch. Unknown instructions, library effects or runtime capabilities can rule out a live update.
 
-**Status: experimental.** A small web server in each of Python, Java, Kotlin, Scala and JavaScript gets three signed updates in a row while requests are on their way ([the test](../languages/test/server.test.js)). Ruby has a translator and no host yet. Nobody uses it yet.
+**Experimental.** A small web server in each of Python, Java, Kotlin, Scala and JavaScript gets three signed updates in a row while requests are on their way ([the test](../languages/test/server.test.js)). Ruby has a translator and no host yet. The tests exercise small applications.
 
 | | Translator | Host | Engine |
 |---|---|---|---|
@@ -11,13 +11,13 @@ There is one analysis, one planner, one protocol and one updater. A language add
 | JavaScript on Node, in a browser and in Electron | from what the bundler wrote, one for all three ([program.js](../languages/js/program.js), [javascript.md](javascript.md)) | functions ask whether there is a newer one of them ([image.js](../js/build/image.js)) | [js/](../js), in the page or the process |
 | Ruby | from what Ruby's own compiler writes ([read.rb](../languages/ruby/read.rb), [program.js](../languages/ruby/program.js)) | not written yet | |
 
-All of them load the same bytes, [`core/out/midair.wasm`](../core/README.md).
+All implemented hosts load the same bytes, [`core/out/midair.wasm`](../core/README.md).
 
 ## The form
 
 [`core/Midair/Program.lean`](../core/Midair/Program.lean) is the whole of it: functions as lists of small steps, such as `get`, `put`, `call`, `send`, `branch` and `wait`. There are 27 kinds. Values are in registers, in variables of the program and in fields of objects. An object may have another one behind it (`^`), where what it does not have itself is looked for. That is enough for classes, prototypes and modules.
 
-The core makes the map from it: what follows what (`Flow.lean`), which steps matter for each thing that is kept (`Slice.lean`), and what the parts are called (`Describe.lean`). A variable that got another name, two lines that could as well be in the other order, or a helper that was split in two is the same program. An update can go in live if each thing that is kept would have come out the same.
+The core follows values through the program (`Flow.lean`), identifies which steps can affect each retained value (`Slice.lean`) and describes the parts (`Describe.lean`). The goal is to recognize harmless edits such as renaming a local variable while deferring changes that reinterpret existing state. [The accuracy of this analysis is still unproven](../core/README.md#what-is-not-proven).
 
 Some rules are worth knowing:
 
@@ -30,11 +30,11 @@ Some rules are worth knowing:
 
 ## The library of a language
 
-`list.append`, `ArrayList.add` and `Array.push` are the same thing. [`link.js`](../languages/link.js) has more than 80 kinds of it, each with a few steps in the form, and a language has a table that says which name is which (`"append": "add/2"`). What the system does is a table as well: what it `reads` and `writes`, whether it can fail, and whether it keeps what it is given. A name that is in no table may do anything, so a gap makes updates wait and does not let wrong ones in. A wrong line in a table can.
+Python’s `list.append`, Java’s `ArrayList.add` and JavaScript’s `Array.push` all add to a collection. Their return values differ. [The linker](../languages/link.js) shares operations such as adding an element. Each language supplies a table mapping library calls to those operations, including what they read, write, return, keep or call. A missing entry should lead to conservative behavior. An incorrect entry can cause an unsafe acceptance.
 
 ### Tables are checked against the language
 
-A table is written by hand, and so it can be wrong. [One test](../languages/test/tables.test.js) therefore calls everything that the tables name on real objects, more than 4900 times in JavaScript, Python, Java, Scala and Kotlin, with lists, maps, functions and things that can be recognised. It notes what comes back, whether that is the thing or something that has it, what was put where, what was called with what, what the answer depends on, and whether the answer still belongs to what it came from. All of that has to be in what the kind says. It takes about 20 seconds.
+The current tables are written by hand. [The probe suite](../languages/test/tables.test.js) samples calls on real objects in JavaScript, Python, Java, Scala and Kotlin, using lists, maps, functions and recognizable values. It notes what comes back, whether that is the thing or something that has it, what was put where, what was called with what, what the answer depends on, and whether the answer still belongs to what it came from. Every observed effect should appear in the description. A passing sample leaves other inputs, overloads and runtime versions open.
 
 The first runs found dozens of lines that left something out. One mistake let in an update that should have waited (Kotlin's `maxByOrNull`), and `max` in Python and the first entry of a map in Scala were described as giving back a list. Two cases are left out on purpose: `Collections.shuffle` with a `Random` of the program's own, and `copy.deepcopy` with a memo.
 
@@ -42,22 +42,28 @@ The first runs found dozens of lines that left something out. One mistake let in
 
 ### Where tables will come from
 
-Calling everything finds what a table says wrongly. It is a bad way to find out what there is: each gap means another round, and there is always one more library. Most languages publish what their libraries do in a form that programs can read:
+**As of [fa5d0da](https://github.com/Thunderboltdy-10/midair-dev/commit/fa5d0da)** the shared [signature reader](../languages/signature.js) accepts a short notation such as `(list(E),{E:U})list(U)` for a mapping operation. [The linker](../languages/link.js) can turn it into shared steps. The first examples were written by hand. No library table uses this path yet. Importing published declarations is the next experiment.
 
-| | Published as | What it is good for besides |
+Use published declarations to find names, overloads, parameter types, callbacks and possible return types. **Treat effects as a separate question.** A function of type `(x: T) => T` can return its argument and also save it in a global. TypeScript's [readonly rules](https://www.typescriptlang.org/docs/handbook/2/objects.html#readonly-properties) still allow writes through another reference. A successful call on a frozen object only describes that call. Keep possible writes and later callbacks in the analysis until there is evidence to exclude them.
+
+| Source | Extract automatically | Check separately |
 |---|---|---|
-| Ruby | RBS, which comes with Ruby: about 2000 definitions in the core, and standard libraries | gems publish the same |
-| Python | [typeshed](https://github.com/python/typeshed), and types in packages | says which classes cannot be changed |
-| JavaScript | the definitions that come with TypeScript, for the language and the browser, and those of packages | `ReadonlyArray` and its like say what changes nothing |
-| Java, Kotlin, Scala, .NET | the library itself is bytecode | can be followed where it is small enough |
+| [Ruby RBS](https://github.com/ruby/rbs/tree/v3.9.5/core) | Names, aliases, blocks, overloads and type parameters | Receiver mutation, deferred enumeration, dynamic dispatch and exceptions |
+| [Python typeshed](https://github.com/python/typeshed) and package stubs | Versioned definitions, protocols and overloads | Magic methods, aliasing, native behavior and retained objects |
+| [TypeScript declarations](https://github.com/microsoft/TypeScript/tree/main/src/lib) and package types | Browser and library members, callback arguments and return shapes | Event lifetime, scheduling, external state and reads through other references |
+| JVM and .NET metadata and bytecode | Actual calls and fields in small analyzable bodies | Open dispatch, native calls and code loaded at runtime |
 
-**[`signature.js`](../languages/signature.js) makes steps of the form from a signature**, for every language in the same way. `map` is `(list(E),{E:U})list(U)`: a list with things of some kind, and a function that makes something else of each. Whoever knows nothing of a thing cannot make one, so a `U` that comes back can only come from that function. That is a reason, and not a guess. Whatever a signature leaves open is taken to happen: functions are called as often as somebody likes, every answer depends on everything, and what is changed gets everything that it could hold.
+#### First experiment with Ruby
 
-Two things are not in a signature. **Whether something is changed** comes from classes that cannot be changed (Python, TypeScript) or from calling it on a frozen object (Ruby), and where neither says so, it is taken to be changed. **Whether something outside is touched** is not said anywhere, so that whatever is not plain data counts as outside and can touch everything there.
+[RBS defines `collect` and `collect!`](https://github.com/ruby/rbs/blob/v3.9.5/core/array.rbs#L1250-L1294) and [aliases them to `map` and `map!`](https://github.com/ruby/rbs/blob/v3.9.5/core/array.rbs#L2390-L2420). With a block, one returns a new array and the other changes the receiver. Without a block, both return an enumerator. Collapsing those cases into a single “map” rule loses when work happens and what it can change.
 
-So the tables that are written by hand stay for where it pays to know more, and everything else comes from signatures instead of being refused.
+1. Pin the runtime, RBS revision, parser and generator. Read the declarations with the format's parser. Resolve aliases and overloads. Generate one shared description per reachable variant. Cache by source digest, runtime, generator and effect rules. Invalidate dependent descriptions when those inputs change.
+2. Keep the evidence for each effect alongside its rule. Use the runtime's versioned documentation and implementation to check mutation, returned aliases, stored references, callback arguments and lifetime, exceptions, suspension and outside work. Reuse shared operations such as “writes receiver” across languages. Keep any audited native summaries small.
+3. For each missing fact, include every possible effect the shared form can represent. If that still leaves a gap, mark the operation unknown and defer affected changes. Do the same for unresolved dispatch or a version mismatch. Do not fetch documentation or prompt a user during an update.
+4. Compare generated and existing descriptions **without changing release decisions**. Run small counterexamples for mutation through an alias, later enumeration, a callback that raises and a harmless text change. Check one new library on the same rules. Record the work done by hand, changes in deferrals and time to regenerate after one edit.
+5. Inspect every newly allowed change. A passing probe can miss an effect. Enable a generated rule only when its assumptions are explicit, its effects are covered and the negative cases still defer. Keep the probes for regressions and version drift. Expand to another format once the same effect rules work unchanged.
 
-**State: begun.** `signature.js` reads five signatures of Ruby as it should. No table uses it yet, and nothing reads RBS, typeshed or TypeScript's definitions yet.
+A useful first Lean goal is to show that, for a small subset of the shared steps, every modeled write or callback that can reach retained state appears in the computed dependencies. This leaves the accuracy of declarations, effect rules and translation as separate obligations.
 
 ### Frameworks
 
@@ -75,8 +81,7 @@ A framework is not followed. It is outside, like the system, and a list says wha
 ## To add a language
 
 1. **A translator.** Take the output of a compiler if there is one that keeps classes and fields. An instruction that the translator does not know has to stop it. Compilers have a list of their instructions, so this can be complete. Write `{ roles, fns, vars, asks, … }` as [`link.js`](../languages/link.js) says at the top. Emit `lost` for all that is not done yet, and begin with little.
-2. **A table** for the library.
-   Let the table test call it, with a small probe in the language ([the one for JavaScript](../languages/test/tables/probe.mjs)).
+2. **Library facts.** Start with [published declarations and effect evidence](#where-tables-will-come-from) for reachable operations. Validate a sample with a small probe ([JavaScript example](../languages/test/tables/probe.mjs)).
 3. **The shop.** Write [the small server](../languages/test/shop/shop.js) in the language, and its edits in [`languages/test/edits/`](../languages/test/edits). The same edits exist for each language, and the answers have to be the same: 13 that go in live, and 16 that must not ([cases.js](../languages/test/cases.js)).
 4. **A host** with the four duties that [the engine](../engine/README.md) lists, and an entry in [`langs.js`](../languages/test/langs.js). Then the server test runs. Add the ways in [`languages/test/ways/`](../languages/test/ways) that the language has.
 

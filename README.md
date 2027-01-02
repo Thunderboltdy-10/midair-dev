@@ -2,12 +2,13 @@
 
 Midair aims to deliver signed application updates while people keep working. Developers embed a package at build time. Users open the app normally. Their open window, unsaved edits and connections should survive an update without an input history.
 
-**Status · experimental.** An installed Electron editor takes a signed release while somebody types and saves in it. The window and the background change together, in the same processes, and nothing is lost. This works on Linux, Windows and macOS with a small editor that was written for it. No real application uses Midair yet. [What works, what is proven and what is open](docs/plan/README.md#where-it-stands).
+**Experimental.** An installed Electron editor changes its window and background logic while someone types and saves. A second app, React TodoMVC, takes two test updates, one halfway through a word. Both run in the [desktop tests](docs/plan/README.md#where-it-stands) on Linux, Windows and macOS. These use test keys and one window. Changes that would reinterpret existing state wait for the next launch.
 
-**[Start with the implementation plan](docs/plan/README.md)** · [Shared protocol](docs/plan/protocol.md) · [Verification and test runs](docs/plan/verification.md)
+**[Start with the plan and current evidence](docs/plan/README.md)** · [Shared protocol](docs/plan/protocol.md) · [Verification](docs/plan/verification.md)
 
-- The [shared core](core/README.md) makes every decision. It is written and proven in Lean, and the same code is shipped.
-- [JavaScript and Electron](docs/javascript.md) is the first thing that is connected to it.
+- The [shared core](core/README.md) runs the Lean decision functions compiled to WebAssembly. Safety proofs depend on accurate program descriptions and hosts that track work correctly. Both still need verification.
+- [Language support](docs/languages.md) explains how builds feed one analysis. [JavaScript and Electron](docs/javascript.md) describes the desktop and browser path.
+- The [root package](package.json) still exports the original prototype under `src/`. The installed tests build from this checkout. A standalone package for the new path remains a product milestone.
 - The [original in-place prototype](docs/typescript.md) implements parts of [protocol v1](PROTOCOL.md).
 - The [language factory](docs/factory.md) explores generating runtime facts from interpreters.
 - The [research record](docs/plan/research.md) separates earlier results from what the shipped package needs to establish.

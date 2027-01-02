@@ -2,6 +2,29 @@
 
 [Implementation order](README.md) · [Shared protocol](protocol.md) · [Verification](verification.md)
 
+## Current evidence and open checks
+
+The [desktop harness](../../test/desktop/world.js) builds an installer containing the initial image, loader and public trust root. The [publisher](../../js/publish.js) signs metadata with test keys. [The updater](../../js/updater.js) retrieves the release over local HTTPS in this scenario, checks TUF metadata and fetches objects by digest. [The device check](../../js/check.js) evaluates the release and the plan for the running build. [The store](../../js/store.js) keeps two decision slots for recovery. See [installed results](README.md#where-it-stands).
+
+Three issues to settle before distribution follow. The later sections describe the target contract.
+
+1. **Independent integration.** [The harness](../../test/desktop/world.js) imports the publisher and [packager](../../js/electron/pack.js) from this repository and rewrites the example's entry point. Give a clean consumer project a packed dependency and a documented build hook. Verify that only public imports are needed, that the package includes the core and workers, and that no signing secret, checkout, custom launch command or test certificate is needed on the user's machine.
+2. **Offline trust and recovery.** The store rechecks content digests against a local record and checksums the decision slots. Specify what protects that record after online verification. If the cache is untrusted, retain independently verifiable evidence of the accepted release and its sequence for offline launch. Test interrupted and short writes, absent or empty decision slots after a prior decision, and an unavailable network. Distinguish an initial installation from lost recovery evidence. The [current storage tests](../../test/binding/release.test.js) cover simulated stops and nonempty damaged slots. Physical power loss remains a separate question.
+3. **Older builds.** `releaseOf` examines prior releases and puts one plan reference and patch references per compatible base in a single record. The JS updater refuses a release record over 1,000,000 bytes. More published builds grow both publishing work and client metadata, even if a user never types a key.
+
+### Size check for older builds
+
+A synthetic serialization check at fa5d0da used [`write` and `readRecord`](../../js/release.js) with app `editor`, channel `stable`, loader 1, no platform entries, two files (`window.js` and `background.js`), one map and one plan plus two role patches per distinct base. Each object reference declared 1,024 bytes. These are encoded record sizes, excluding the objects and TUF metadata.
+
+| Compatible bases | Record bytes |
+|---:|---:|
+| 1 | 726 |
+| 200 | 74,158 |
+| 1,000 | 369,358 |
+| 3,000 | 1,107,358 |
+
+This measures the format only. It does not mean that an application failed after 3,000 updates. The limit depends on the number of compatible builds, roles, files and sizes. A small first guard is to check the client limit before signing. Then compare a bounded signed index with separate authenticated entries for the exact running build. Keep the complete next-launch image independently reachable. Test the oldest supported build skipping an incompatible release, a missing entry and an interrupted download. Never substitute a plan from a neighboring version.
+
 ## Developer and user paths
 
 The developer adds a build integration once. Generate the runtime metadata, compare builds, check the plan, sign it and publish immutable artifacts before the metadata that advertises them. The install package includes the trust root, fixed loader, checker and initial application image. A user opens the app as usual. Never require a wrapper command or an attached debugger.
@@ -37,7 +60,7 @@ The publisher keeps private keys outside source and client builds. Separate OS p
 
 ## Installed desktop milestone
 
-Proposed first target is a directly distributed Electron editor. Start with one available standard-user installation, then test direct macOS distribution early. Keep the main coordinator, preload bridge and Electron fixed. Change the window and isolated background application logic. Use the same planner, decision function and checker as the in-memory case.
+The first target is a directly distributed Electron editor. Keep the following acceptance checks for a clean standard-user installation and direct macOS distribution. Keep the main coordinator, preload bridge and Electron fixed. Change the window and isolated background application logic. Use the same planner, decision function and checker as the in-memory case.
 
 - Build version A with a public test key. Install on a clean profile. Open it normally with the sandbox enabled. The installed app must work without a checkout, development server, custom launch flags or private signing key.
 - Deliver version B from a separate HTTPS release origin. Verify the app can start and keep working with the origin unavailable. Confirm neither side independently polls and activates a partial release.

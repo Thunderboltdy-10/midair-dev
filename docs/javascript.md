@@ -1,15 +1,13 @@
 # JavaScript in pages and in Electron
 
-Servers on Node use [what all languages share](languages.md). This page is about windows and pages, which still have an analysis of their own.
-
-What connects the [shared core](../core/README.md) to programs in JavaScript, and to installed Electron applications. It reads what the bundler wrote, so TypeScript, JSX and whatever else becomes JavaScript needs nothing of its own.
+Node, browser pages and Electron use [the same analysis](languages.md). The [JavaScript build](../languages/js/build.js) reads bundled JavaScript, including output from TypeScript and JSX. The core works on a shared description of the program. JavaScript still supplies facts about the page, assets and hooks, and checks that it can actually generate a patch.
 
 **Status: experimental.** It works in an installed editor on several systems ([results](plan/README.md#where-it-stands)). No real application uses it yet.
 
 ## How it works
 
-1. **A map** (`js/build/`). The built files of all processes are read together. The map says which functions there are, where work can begin, what is kept in memory, and which beginnings change it in which way.
-2. **The image**. Every function first looks whether there is a newer version of it. That is the only change to the code. Variables and objects stay where they are.
+1. **A map.** [The translator](../languages/js/program.js) reads the files of all roles together. [The linker](../languages/link.js) adds library behavior. The [core](../core/README.md) traces which actions can change retained state. The build adds window fields, hook order and asset digests to the map.
+2. **The image.** [The code generator](../js/build/image.js) arranges for replaceable functions to look up their current implementation. Existing variables and objects stay where they are. A plan that cannot be turned into a patch has to wait for the next launch.
 3. **A release** (`js/publish.js`) holds the whole new version for the next start, and for each earlier version a plan and the functions that are different. It is signed with [TUF](https://theupdateframework.io) keys that stay with the developer.
 4. **On the computer of the user** (`js/electron/`, `js/updater.js`, `js/store.js`) the release is verified and judged by the core, which also checks the plan again with its own maps. Then the core decides when.
 
