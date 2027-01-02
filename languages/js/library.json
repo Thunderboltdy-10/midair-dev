@@ -29,6 +29,7 @@
     "document.querySelector": { "looks": 1, "calm": 1, "reads": ["page"] }, "querySelector": { "looks": 1, "calm": 1, "reads": ["page"] }, "addEventListener": { "calm": 1, "writes": ["listeners"] }, "window.addEventListener": { "calm": 1, "writes": ["listeners"] },
     "then": { "calm": 1 }, "catch": { "calm": 1 }, "finally": { "calm": 1 }, "(next)": { "looks": 1, "plain": 1, "reads": ["request"] }, "replace(f)": { "calm": 1 }, "fetch": { "looks": 1, "reads": ["others"], "writes": ["others"] }, "json": { "looks": 1, "reads": ["request", "others"] }, "text": { "looks": 1, "reads": ["request", "others"] }
   },
+  "late": ["http.createServer", "https.createServer", "setTimeout", "setInterval", "setImmediate"],
   "plain": ["toLowerCase", "toUpperCase", "trim", "trimStart", "trimEnd", "split", "charAt", "charCodeAt", "codePointAt", "padStart", "padEnd", "startsWith", "endsWith", "toFixed", "substring", "substr", "repeat", "localeCompare", "normalize", "replace", "replaceAll", "match", "matchAll", "search", "test", "exec", "slice", "indexOf", "lastIndexOf", "includes", "concat", "at", "toString", "toLocaleString", "valueOf", "toISOString", "getTime", "getFullYear", "getMonth", "getDate", "getDay", "getHours", "getMinutes", "getSeconds", "toLocaleDateString", "toLocaleTimeString", "toJSON", "format", "get", "has", "hasOwnProperty", "join", "equals"],
   "lists": ["split", "match", "matchAll", "exec"]
 }

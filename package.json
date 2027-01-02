@@ -29,6 +29,7 @@
     "node": ">=22"
   },
   "dependencies": {
+    "@noble/ed25519": "^3.3.0",
     "@tufjs/models": "^5.0.3",
     "acorn": "^8.19.2",
     "esbuild": "^0.28.2",

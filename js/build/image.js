@@ -41,6 +41,10 @@ export function images(d, role) {
   /** What stands between the brackets and braces of a function that can be replaced. */
   const wrapped = (u, here) => {
     if (u.fixed) return [parameters(u, here), root.has(u) && !u.generator ? `const $j = $m.begin(${slot(u)}); try { ${inner(u, here)} } finally { $m.done($j); }` : body(u, here)];
+    if (root.has(u) && u.late && !u.fixed) { const [p, b] = inside_(u, here); return [p, `return $m.gate(${slot(u)}, ${u.async ? 'async ' : ''}() => { ${b} });`]; }
+    return inside_(u, here);
+  };
+  const inside_ = (u, here) => {
     const s = slot(u), direct = !u.arrow && plain(u), lead = []; if (!direct) for (const p of u.node.params) { if (p.type === 'AssignmentPattern' || p.type === 'RestElement') break; lead.push('$' + lead.length + 'a'); }
     const params = direct ? parameters(u, here) : [...lead, '...$r'].join(', '), all = direct ? 'arguments' : lead.length ? `[${lead.join(', ')}, ...$r]` : '$r', own = direct || !u.node.params.length ? '' : `var [${parameters(u, here)}] = ${all}; `;
     const turn = `if (${s}.f) return ${s}.f.call(this, ${given(u, here)}).apply(this, ${all}); `;

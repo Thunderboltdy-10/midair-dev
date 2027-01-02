@@ -34,6 +34,8 @@ class Program {
     new Fn(this, null, '(program)', top).whole();
   }
   varName(n) { let k = n, i = 1; while ([...this.vars.values()].includes(k)) k = `${n}#${++i}`; return k; }
+  /** Is this function only called, and given to those who do not wait for it? */
+  only(v) { const all = [this.prog.ast]; for (let n; (n = all.pop());) { if (n.ref === v && n !== v.decl.id && n.parent.type !== 'CallExpression') return false; if (n.ref === v && n.parent.type === 'CallExpression' && n.parent.callee !== n && !LIB.late.some((l) => l.split('.').pop() === (n.parent.callee.name ?? n.parent.callee.property?.name))) return false; all.push(...inside(n)); } return true; }
   name(n) { let k = n, i = 1; while (this.names.has(k)) k = `${n}+${++i}`; this.names.add(k); return k; }
   /** What the functions of the language itself are made of. They are the same in every program. */
   own(name, fn) { if (!this.names.has(name)) { this.names.add(name); this.fns.push({ name, params: 0, ...fn }); } return name; }
@@ -215,7 +217,9 @@ class Fn {
     if (d === 'window' || d === 'self') d = 'globalThis'; if (LIB.values.includes(d)) return this.const(d); if (LIB.asks[d]) return this.give('ask', d); if (LIB.calls[d] || LIB.news[d]) return this.const('the ' + d);
     this.p.asks['the ' + d] = { looks: 1, calm: 1 }; return this.give('ask', 'the ' + d); }
   /** What comes after the time is given to the function, and does not only say when. */
-  ask(d, args) { if (LIB.asks[d]?.timer && args.length > 2) { this.p.asks[d + ' with'] = { ...LIB.asks[d], timer: 0 }; d += ' with'; } return this.give('ask', d, ...args); }
+  ask(d, args, from = []) {
+    for (const a of LIB.late.includes(d) ? from : []) { const f = isFn(a) ? a : a.ref?.kind === 'function' && this.p.only(a.ref) ? a.ref.decl : null; if (f) f.unit.late = true; }
+    if (LIB.asks[d]?.timer && args.length > 2) { this.p.asks[d + ' with'] = { ...LIB.asks[d], timer: 0 }; d += ' with'; } return this.give('ask', d, ...args); }
   expr(n) { const f = this['e' + n.type]; return f ? f.call(this, n) : this.lost(n); }
   eLiteral(n) { return n.regex ? this.const(`/${n.regex.pattern}/${n.regex.flags}`) : this.const(n.value); }
   eIdentifier(n) { if (n.ref) return n.ref.kind !== 'import' ? this.load(n.ref) : this.outside(this.dotted(n)); const d = n.name; return LIB.values.includes(d) || LIB.asks[d] || LIB.calls[d] || LIB.news[d] || /^(globalThis|window|self)$/.test(d) ? this.outside(d) : this.get(this.outside('globalThis'), d); }
@@ -308,7 +312,7 @@ class Fn {
     if (d === 'Array.from' && a[1] !== undefined) return this.lib('each', 'array.from', a[0], a[1]);
     if (kind === 'work') return this.work(d, ...a); if (kind === 'kind') return this.give('work', d, ...a); if (kind) { const [k, c] = kind.split(' '); if (!a.length) return this.made(c); return this.lib(k, `${c}.${d.split('.').pop()}`, ...a); }
     const last = d.slice(d.lastIndexOf('.') + 1); if (!LIB.asks[d] && n.callee.type === 'MemberExpression' && LIB.asks[last] && !/^(http|https|net|fs|crypto|process|os|path|child_process|worker_threads|Object|Array|Symbol|Math)\b/.test(d)) return this.send(this.expr(n.callee.object), last, a, n.arguments);
-    return this.ask(d, a);
+    return this.ask(d, a, n.arguments);
   }
 }
 const range = (n) => Array.from({ length: n }, (_, i) => i);

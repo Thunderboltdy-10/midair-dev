@@ -1,6 +1,6 @@
 // What a page believes about a release: only what is signed, by those who may, not too old, and never less than it has seen before.
 import test from 'node:test'; import assert from 'node:assert/strict'; import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import crypto from 'node:crypto';
-import { createKeys, signRepository } from '../../js/publish.js'; import { canonical, newest } from '../../js/web/trust.js'; import { sha as quick } from '../../js/web/sha.js'; import { sha } from '../../js/sha.js';
+import { createKeys, signRepository } from '../../js/publish.js'; import { canonical, newest, verify } from '../../js/web/trust.js'; import { sha as quick } from '../../js/web/sha.js'; import { sha } from '../../js/sha.js';
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'midair-')), p = (...x) => path.join(root, ...x); test.after(() => fs.rmSync(root, { recursive: true, force: true })); createKeys(p('keys')); createKeys(p('others'));
 const get = (dir) => async (url) => { const f = path.join(dir, new URL(url).pathname); return fs.existsSync(f) ? new Response(fs.readFileSync(f)) : new Response('', { status: 404 }); }, text = (b) => new TextDecoder().decode(b);
 signRepository(p('a'), p('keys'), Buffer.from('one')); fs.cpSync(p('a'), p('b'), { recursive: true }); signRepository(p('b'), p('keys'), Buffer.from('two')); const first = fs.readFileSync(p('a/metadata/1.root.json'), 'utf8');
@@ -20,3 +20,10 @@ test('other keys, which those before have agreed to', async () => {
 test('two signatures with one key are one', async () => { const m = JSON.parse(first); m.signed.roles.timestamp.threshold = 2; m.signatures = [sign(m, 'keys', 'root').sig]; const at = copy('b', 'f1', (x) => x('timestamp.json', (t) => { t.signatures.push({ ...t.signatures[0] }); return t; })); await assert.rejects(newest({ root: JSON.stringify(m), url: 'http://x', seen: {}, get: get(at) }), /timestamp is not signed/); });
 test('more than there should be', async () => { const big = async (url) => url.endsWith('timestamp.json') ? new Response(new Uint8Array(20000)) : get(p('b'))(url); await assert.rejects(newest({ root: first, url: 'http://x', seen: {}, get: big }), /too large/); });
 test('digests without the help of the system', () => { for (const n of [0, 1, 55, 56, 63, 64, 65, 119, 120, 1000, 70001]) { const b = crypto.randomBytes(n); assert.equal(quick(b), sha(b)); } });
+
+test('a browser that does not know these keys comes to the same answer', async () => {
+  const old = { importKey: async () => { throw Object.assign(new Error('The operation is not supported.'), { name: 'NotSupportedError' }); } }, { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519'), key = new Uint8Array(publicKey.export({ format: 'der', type: 'spki' }).subarray(-32)), text = new TextEncoder().encode('a release'), sig = new Uint8Array(crypto.sign(null, text, privateKey));
+  const turned = (b, i) => { const c = b.slice(); c[i] ^= 1; return c; };
+  for (const subtle of [undefined, old]) { assert.equal(await verify(key, sig, text, subtle), true); for (const [k, s, t] of [[key, turned(sig, 3), text], [key, turned(sig, 40), text], [key, sig, turned(text, 0)], [turned(key, 5), sig, text]]) assert.equal(await verify(k, s, t, subtle).catch(() => false), false); }
+  await assert.rejects(verify(key, sig, text, { importKey: async () => { throw new Error('something else'); } }), /something else/);
+});

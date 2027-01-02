@@ -58,6 +58,7 @@ def play (w : World) : Move → Option World
       | .begin n => some (w.act p p w.wire (m.step (.begin n)))
       | .more j => some (w.act p p w.wire (m.step (.more j)))
       | .less j => some (w.act p p w.wire (m.step (.less j)))
+      | .can b => some (w.act p p w.wire (m.step (.can b)))
       | .take t => if .ticket p t ∈ w.wire ∧ (m.step (.take t)).2 ≠ [.wait] then some (w.act p p (w.wire.erase (.ticket p t)) (m.step (.take t))) else none
       | .hand j to => if to ∈ w.started then some (w.act p to w.wire (m.step (.hand j to))) else none
       | .over j q => if .over q p j ∈ w.wire then some (w.act p p (w.wire.erase (.over q p j)) (m.step (.over j q))) else none
@@ -93,6 +94,7 @@ theorem play_step {w w' : World} {x : Move} (h : play w x = some w') : Step app 
     case begin n => cases h; exact .begin w p m hm n
     case more n => cases h; exact .more w p m hm n
     case less n => cases h; exact .less w p m hm n
+    case can b => cases h; exact .can w p m hm b
     all_goals split at h <;> cases h
     · rename_i t c; exact .take w p m hm t c.1 c.2
     · rename_i j to c; exact .hand w p m hm j to c

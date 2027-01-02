@@ -1,5 +1,6 @@
 // Finds the newest release that the developer has signed, as The Update Framework says (https://theupdateframework.github.io/specification, 5.3 to 5.7), in
 // what a browser brings along. Only the parts that are used: no delegations, and keys for Ed25519.
+import { verifyAsync } from '@noble/ed25519';
 const MAX = { root: 512e3, timestamp: 16e3, snapshot: 2e6, targets: 5e6 }, dec = new TextDecoder('utf-8', { fatal: true }), enc = new TextEncoder(), no = (why) => { throw new Error('midair: ' + why); };
 const hex = (s) => typeof s === 'string' && /^([0-9a-f]{2})+$/.test(s) ? Uint8Array.from(s.match(/../g), (x) => parseInt(x, 16)) : no('this is no signature'), own = (o, k) => o !== null && typeof o === 'object' && Object.hasOwn(o, k) ? o[k] : undefined, whole = (n) => Number.isSafeInteger(n) && n > 0 ? n : no('this is no version');
 /** The bytes that are signed: names in order, and nothing between them (OLPC Canonical JSON). */
@@ -8,11 +9,16 @@ export const canonical = (v) => v === null || typeof v === 'boolean' ? String(v)
 export async function read(url, max, get = fetch) { const r = await get(url, { redirect: 'error', cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(20000) }); if (r.status === 404 || r.status === 403) return null; if (!r.ok || !r.body) no('no answer'); const parts = [], from = r.body.getReader(); let n = 0; for (;;) { const { done, value } = await from.read(); if (done) break; if ((n += value.length) > max) { from.cancel(); no('too large'); } parts.push(value); } const all = new Uint8Array(n); let at = 0; for (const p of parts) { all.set(p, at); at += p.length; } return all; }
 export const digestOf = async (b) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', b)), (x) => x.toString(16).padStart(2, '0')).join('');
 
+/** Browsers that are a few years old do not know these keys, and then it is done here. */
+export async function verify(key, sig, bytes, subtle = crypto.subtle) {
+  let k; try { k = await subtle.importKey('raw', key, 'Ed25519', false, ['verify']); } catch (e) { if (e.name !== 'NotSupportedError') throw e; return verifyAsync(sig, bytes, key, { zip215: false }); }
+  return subtle.verify('Ed25519', k, sig, bytes);
+}
 /** Is it signed by enough of those who may? */
 async function signed(text, type, root) {
   const meta = JSON.parse(text), { signed: s, signatures } = meta, role = own(own(root, 'roles'), type); if (own(s, '_type') !== type || !/^1\./.test(s.spec_version) || !Array.isArray(signatures) || !role) no('this is not ' + type);
   const bytes = enc.encode(canonical(s)), good = new Set(), need = whole(role.threshold), seen = new Set();
-  for (const { keyid, sig } of signatures) { const k = role.keyids.includes(keyid) ? own(root.keys, keyid) : undefined; if (!k || seen.has(keyid) || k.keytype !== 'ed25519' || k.scheme !== 'ed25519') continue; seen.add(keyid); const pub = k.keyval.public; if (sig && await crypto.subtle.verify('Ed25519', await crypto.subtle.importKey('raw', hex(pub), 'Ed25519', false, ['verify']), hex(sig), bytes)) good.add(pub); }
+  for (const { keyid, sig } of signatures) { const k = role.keyids.includes(keyid) ? own(root.keys, keyid) : undefined; if (!k || seen.has(keyid) || k.keytype !== 'ed25519' || k.scheme !== 'ed25519') continue; seen.add(keyid); const pub = k.keyval.public; if (sig && await verify(hex(pub), hex(sig), bytes)) good.add(pub); }
   if (good.size < need) no(type + ' is not signed'); whole(s.version); return s;
 }
 const fresh = (s, now) => { const t = Date.parse(s.expires); if (!(t > now)) no(s._type + ' is too old'); return s; };

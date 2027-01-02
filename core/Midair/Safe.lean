@@ -1237,6 +1237,7 @@ theorem inv_all {P w w'} (i : Inv P w) (s : Step P w w') : Inv P w' := by
   | begin p m h n => exact inv_work (k := none) i h (wk.live h) (calm_enter m n none false) (went_begin p (wk.once h) (wk.old h) (i.fine h).me n) (by simp)
   | take p m h t o now => exact inv_work (k := none) i h (wk.live h) (calm_take m t) (went_take p (wk.once h) (wk.old h) (i.fine h).me o now) (by simp)
   | more p m h j => exact inv_work (k := none) i h (wk.live h) (calm_more m j) (went_more p (wk.once h) (wk.old h) j) (by simp)
+  | can p m h b => exact inv_work (k := none) i h (wk.live h) (calm_rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl) (went_same (wk.once h) (wk.old h) rfl rfl) (by simp)
   | less p m h j => exact inv_work (k := none) i h (wk.live h) (calm_less m j) (went_less p (wk.once h) (wk.old h) j) (by simp)
   | hand p m h j to o => exact inv_work (k := none) i h o (calm_hand m j to) (went_hand to (wk.once h) (wk.old h) (i.fine h).me j) (by simp)
   | over p m h j q o => exact inv_work (k := none) i h (wk.live h) (calm_over m j q) (went_over p (wk.once h) (wk.old h) o) (by simp)
@@ -1411,6 +1412,7 @@ theorem switch_after_all {P v w w' p m m'} (r : Reachable P v w) (s : Step P w w
   | begin p0 m0 h0 n => exact (calm h0 (calm_enter (k := none) m0 n none false) h').elim
   | take p0 m0 h0 t o now => exact (calm h0 (calm_take (k := none) m0 t) h').elim
   | more p0 m0 h0 j => exact (calm h0 (calm_more (k := none) m0 j) h').elim
+  | can p0 m0 h0 b => exact (calm h0 (calm_rfl (k := none) rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl) h').elim
   | less p0 m0 h0 j => exact (calm h0 (calm_less (k := none) m0 j) h').elim
   | hand p0 m0 h0 j to o => exact (calm h0 (calm_hand (k := none) m0 j to) h').elim
   | over p0 m0 h0 j q o => exact (calm h0 (calm_over (k := none) m0 j q) h').elim

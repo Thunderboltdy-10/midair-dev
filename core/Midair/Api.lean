@@ -45,6 +45,7 @@ def Event.of? : Val → Option Event
   | .list [.num 6, .num a, .text t, w, p, l, .num o] => do some (.hear a t (← w.many Val.text?) (← p.many Val.nat?) (← l.many Val.nat?) (← Order.of? o))
   | .list [.num 7, .num a, .num d, .num ok] => do if ok < 2 then some (.did a (← Deed.of? d) (ok == 1)) else none
   | .list [.num 8, .num k] => some (.gone k)
+  | .list [.num 9, .num b] => if b < 2 then some (.can (b == 1)) else none
   | _ => none
 
 def Act.val : Act → Val

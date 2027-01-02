@@ -1,16 +1,17 @@
 // A page that is open in a real browser gets signed releases while somebody writes on it. BROWSERS=chromium,firefox,webkit
 import test from 'node:test'; import assert from 'node:assert/strict'; import fs from 'node:fs'; import http from 'node:http'; import os from 'node:os'; import path from 'node:path'; import { createRequire } from 'node:module';
 import { build } from '../../examples/board/build.js'; import { build as todo } from '../../examples/todo/build.js'; import { createKeys, release } from '../../js/publish.js'; import { packWeb } from '../../js/web/pack.js';
-const playwright = createRequire(import.meta.url)('playwright'), TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript; charset=utf-8', '.wasm': 'application/wasm' }, CSP = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'", wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
+const playwright = createRequire(import.meta.url)('playwright'), TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript; charset=utf-8', '.wasm': 'application/wasm' }, CSP = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'", wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const until = async (what, f, ms = 20000) => { for (const end = Date.now() + ms; ;) { const r = await f(); if (r) return r; if (Date.now() > end) throw new Error('never: ' + what); await wait(25); } };
 const WORDS = [['` by ${note.who}`', '` ${note.who}, ${when(note.at)}`'], ['function title', "function when(t: number) { return new Date(t).toISOString().slice(0, 4); }\nfunction title"], ['Board (${n})', 'Notes: ${n}']], STATUS = [...WORDS, ['Open for ${since} s.', 'Here for ${since} seconds.']];
 
 /** The server of the page: files, a list that everybody has, and a line to each page. */
 async function site(dir) {
-  const notes = [], lines = new Set(), counts = { lines: 0, posts: 0 }, s = http.createServer((q, a) => {
+  const notes = [], lines = new Set(), counts = { lines: 0, posts: 0, open: 0 }, s = http.createServer((q, a) => {
     const name = decodeURIComponent(new URL(q.url, 'http://x').pathname).slice(1) || 'index.html';
     if (name === 'events') { counts.lines++; a.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' }); a.write('\n'); lines.add(a); q.on('close', () => lines.delete(a)); return; }
-    if (q.method === 'POST') { let b = ''; q.on('data', (x) => { b += x; }); q.on('end', () => { counts.posts++; const n = { ...JSON.parse(b), id: notes.length, at: Date.now() }; notes.push(n); for (const l of lines) l.write(`data: ${JSON.stringify(n)}\n\n`); setTimeout(() => a.end('{}'), 30); }); return; }
+    if (name === 'favicon.ico') { a.writeHead(204); return a.end(); }
+    if (q.method === 'POST') { counts.open++; a.on('close', () => counts.open--); let b = ''; q.on('data', (x) => { b += x; }); q.on('end', () => { counts.posts++; const n = { ...JSON.parse(b), id: notes.length, at: Date.now() }; notes.push(n); for (const l of lines) l.write(`data: ${JSON.stringify(n)}\n\n`); setTimeout(() => a.end('{}'), 30); }); return; }
     const f = path.join(dir, name); if (!f.startsWith(dir) || !fs.existsSync(f)) { a.writeHead(404); return a.end(); } a.writeHead(200, { 'content-type': TYPES[path.extname(f)] ?? 'application/octet-stream', 'content-security-policy': CSP, 'cache-control': 'no-store' }); a.end(fs.readFileSync(f));
   }); await new Promise((ok) => s.listen(0, '127.0.0.1', ok)); return { notes, counts, url: `http://localhost:${s.address().port}/`, close: () => { s.close(); s.closeAllConnections(); } };
 }
@@ -39,7 +40,7 @@ for (const name of BROWSERS) test('board, ' + name, { timeout: 120000 }, async (
   await until('it is not taken', async () => (await results()).some((r) => r.result === 'trouble')); assert.equal(await at(), 3); for (const [f, b] of spoilt) fs.writeFileSync(f, b); await until('it is taken when it is whole', async () => await at() === 4, 90000); errors.length = 0;
   const other = await make([['count.sent++', 'count.sent += 2']]); assert.ok(other.reasons); await until('it waits', async () => (await results()).at(-1).result === 'for the next start'); await page.keyboard.type('last'); await page.keyboard.press('Enter'); await until('the last one', async () => await title() === `Spoilt: ${wrote.length + 1}`);
   assert.ok(await page.evaluate(() => document.querySelector('input').mark === mark && document.activeElement === document.querySelector('input'))); assert.equal(web.counts.lines, 1); assert.deepEqual(errors, []);
-  await page.reload(); await is(5); assert.deepEqual(errors, []); t.diagnostic(`${wrote.length + 1} notes, ${web.counts.posts} sent, one line to the server for all versions`);
+  await until('nothing is on its way', () => web.counts.open === 0); await wait(100); await page.reload(); await is(5); assert.deepEqual(errors, []); t.diagnostic(`${wrote.length + 1} notes, ${web.counts.posts} sent, one line to the server for all versions`);
 });
 
 // What others have written, with React (https://github.com/tastejs/todomvc, examples/react). TODO is a folder with it, with its libraries installed.

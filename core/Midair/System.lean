@@ -30,7 +30,7 @@ structure Program where
   uses : Name → Name → Name → Prop
   /-- What this part is in this version. -/
   code : Name → Name → Name
-  /-- Which processes can make others wait. -/
+  /-- Which processes can make others wait when they begin. Any of them can say something else later (`can`). -/
   patient : Nat → Bool
 
 /-- What came in at a place that does not have to wait finds the same in both versions. -/
@@ -123,6 +123,7 @@ inductive Step (P : Program) : World → World → Prop
   | take (w : World) (p : Nat) (m : Member) (h : w.procs p = some m) (t : Ticket) (o : .ticket p t ∈ w.wire) (now : (m.step (.take t)).2 ≠ [.wait]) :
       Step P w (w.act p p (w.wire.erase (.ticket p t)) (m.step (.take t)))
   | more (w : World) (p : Nat) (m : Member) (h : w.procs p = some m) (j : Nat) : Step P w (w.act p p w.wire (m.step (.more j)))
+  | can (w : World) (p : Nat) (m : Member) (h : w.procs p = some m) (b : Bool) : Step P w (w.act p p w.wire (m.step (.can b)))
   | less (w : World) (p : Nat) (m : Member) (h : w.procs p = some m) (j : Nat) : Step P w (w.act p p w.wire (m.step (.less j)))
   | hand (w : World) (p : Nat) (m : Member) (h : w.procs p = some m) (j to : Nat) (o : to ∈ w.started) : Step P w (w.act p to w.wire (m.step (.hand j to)))
   | over (w : World) (p : Nat) (m : Member) (h : w.procs p = some m) (j q : Nat) (o : .over q p j ∈ w.wire) :

@@ -4,7 +4,7 @@ import { DEED, ORDER } from './core.js';
 const NAME = Symbol.for('midair'), SHOWN = Symbol.for('midair.shown'); // what shows everything once more, and hears who shows something, if a library can do that
 
 export class Agent {
-  #core; #host; #slots = new Map(); #next = null; #loaded = null; #listeners = new Map(); #channels = new Map(); #early = new Map(); #unheard = []; #began = false;
+  #core; #host; #slots = new Map(); #next = null; #loaded = null; #listeners = new Map(); #channels = new Map(); #early = new Map(); #late = []; #unheard = []; #began = false;
   /** What the variables at the top of the program are called, and how to get to them. */
   g = Object.create(null);
   /** Files next to the code that are the same in every version. */
@@ -53,7 +53,16 @@ export class Agent {
   ready(target, run) { this.#loaded = { target, run }; }
   start() { this.j = this.#begin('start'); } started() { const j = this.j; this.j = null; this.#at([3, j]); this.#began = true; queueMicrotask(() => this.#catchUp()); }
 
-  #begin(name) { let say; while ((say = this.#at([0, name])).wait) this.order(this.#host.hold()); return say.job; }
+  #begin(name) {
+    let say = this.#at([0, name]); if (!say.wait) return say.job;
+    // Whoever calls needs the answer now. Before anything is promised, the update is given up instead.
+    this.#at([9, 0]); say = this.#at([0, name]); this.#at([9, 1]); if (!say.wait) return say.job; while ((say = this.#at([0, name])).wait) this.order(this.#host.hold()); return say.job; }
+  /** Something that whoever calls does not wait for, such as an answer to a request. While an update is on its way it is put off, and then everything comes in its order. */
+  gate(slot, f) {
+    if (this.j !== null) return f(); let say; if (this.#late.length || (say = this.#at([0, slot.name])).wait) { this.#late.push([slot, f]); return; }
+    this.j = say.job; try { return f(); } finally { this.j = null; this.#at([3, say.job]); }
+  }
+  #letIn() { for (const [slot, f] of this.#late.splice(0)) try { if (this.#late.length) this.#late.push([slot, f]); else this.gate(slot, f); } catch (e) { report(e); } }
   /** Something outside calls. Inside of a piece of work that runs already, it belongs to that. */
   begin(slot) { return this.j === null ? this.j = this.#begin(slot.name) : null; }
   done(j) { if (j !== null) { this.j = null; this.#at([3, j]); } }
@@ -84,7 +93,7 @@ export class Agent {
     for (const a of this.#core.ask(4, e)) switch (a[0]) {
       case 0: this.#host.tell([a[1], a[2]]); break; case 1: this.#do(a[1], DEED[a[2]], a[2]); break; case 2: say.job = a[1]; break; case 3: say.wait = true; break; case 4: say.ticket = a[1]; break;
       case 5: for (const c of this.#channels.values()) if (c.to === a[1]) c.post([1, a[2], this.#host.me]); break;
-      case 6: break; case 8: this.#host.mourn?.(a[1]); break; default: throw new Error('midair: work was counted wrongly');
+      case 6: if (this.#late.length) setTimeout(() => this.#letIn()); break; case 8: this.#host.mourn?.(a[1]); break; default: throw new Error('midair: work was counted wrongly');
     }
     return say;
   }

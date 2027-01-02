@@ -246,6 +246,8 @@ inductive Event where
   | gone (who : Nat)
   | hear (attempt : Nat) (target : Name) (waits : List Name) (peers lost : List Nat) (o : Order)
   | did (attempt : Nat) (d : Deed) (ok : Bool)
+  /-- From now on, whoever brings work here can wait, or cannot. -/
+  | can (b : Bool)
 deriving Repr, DecidableEq, Inhabited
 
 /-- All that can happen to a process. -/
@@ -254,5 +256,6 @@ def Member.step (m : Member) : Event → Member × List Act
   | .gone k => m.gone k
   | .hear a t w p l o => m.hear a t w p l o
   | .did a d ok => m.did a d ok
+  | .can b => ({ m with patient := b }, [])
 
 end Midair

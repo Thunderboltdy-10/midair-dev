@@ -7,7 +7,7 @@ const script = (src, digest) => new Promise((ok, no) => { const s = document.cre
 
 /** @param {{record: string, root: string, url: string, core: string, work: string, code: string, channel: string, every: number}} o all files are named by where this page finds them */
 export async function start(o) {
-  const at = (x) => new URL(x, o.base).href, url = at(o.url), core = new Core(await WebAssembly.compile(await (await fetch(at(o.core))).arrayBuffer())); running = readRecord(bytes(o.record));
+  const at = (x) => new URL(x, o.base).href, url = at(o.url), core = new Core(await WebAssembly.compile(await (await fetch(at(o.core))).arrayBuffer())), running = readRecord(bytes(o.record));
   const { port1, port2 } = new MessageChannel(), turns = []; port1.onmessage = () => turns.shift()();
   const told = [], note = (r) => { told.push(r); if (told.length > 50) told.shift(); dispatchEvent(new CustomEvent('midair', { detail: r })); }; // results, and nothing of what anybody does
   const get = async ({ digest, size }) => { const b = await read(`${url}/objects/${digest}`, size); if (!b || b.length !== size || await digestOf(b) !== digest) throw new Error('midair: what was downloaded is not what was signed'); return b; };
