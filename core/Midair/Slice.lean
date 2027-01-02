@@ -121,6 +121,9 @@ def effect (p : Program) (s : Flow) (known : Array (Option Ask)) (topics seen_ :
     let later := (k.map (·.later)).getD false
     let fn := fun o => later && (((s.objs[o]?).bind (·.is)).isSome)
     let (ps, os) := contents p s false true (fuel s) ((union (l.map fun a => s.at' (r a))).filter fun o => !fn o) (Array.replicate s.objs.size false) [] []
+    -- What belongs to a library of the language is the same for everybody, and nobody outside puts something else there.
+    let fixed := os.flatMap fun o => match s.objs[o]? with | some x => if (p.fn x.fn).quiet && (p.fn x.fn).start then (s.of o).map (·.2) else [] | none => []
+    let ps := if fixed.isEmpty then ps else ps.filter fun n => !fixed.contains n
     -- Whoever can do anything can also be what something of ours waits for, such as a click that the program itself makes.
     let any := match k with | none => true | some k => k.reads.any (fun t => (p.text t) == "*".toUTF8.toList)
     -- And nobody outside of one process calls a function that is in another one.
