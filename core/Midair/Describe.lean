@@ -61,6 +61,10 @@ deriving Inhabited
 def cells (l : Look) (sites : Array Name) : Array Cell := Id.run do
   let p := l.p
   let s := l.s
+  -- Who looks at something while the program starts, and never again, has looked at it before anything else could happen.
+  let mut again_ := Array.replicate p.fns.size false
+  for x in [0:p.fns.size] do
+    if (s.open_[x]?).getD true || (p.fn x).start && (l.stalls[x]?).getD true then for f in l.reachOf x do again_ := again_.set! f true
   let role := fun (r : Nat) (n : Name) => (p.roles[r]?).getD [] ++ [58] ++ n
   let mut out : Array Cell := #[]
   for g in [0:p.vars.size] do
@@ -72,6 +76,7 @@ def cells (l : Look) (sites : Array Name) : Array Cell := Id.run do
   let keeps := kept.foldl (fun a o => a.set! o true) (Array.replicate s.objs.size false)
   let mut looked := Array.replicate s.has.size false
   for f in [0:p.fns.size] do
+    if !(again_[f]?).getD true then continue
     for i in [0:(p.fn f).code.size] do
       match ((p.fn f).code[i]?).getD .wait with
       | .get .. | .take .. | .send .. => for n in (l.eff f i).needs do if n < s.has.size then looked := looked.set! n true
@@ -89,6 +94,8 @@ def cells (l : Look) (sites : Array Name) : Array Cell := Id.run do
   for f in [0:p.fns.size] do
     for i in [0:(p.fn f).code.size] do
       let e := l.eff f i
+      again := e.keeps ++ again
+      if !(again_[f]?).getD true then continue
       if e.out then again := e.needs.filter (fun n => s.has.size ≤ n && n < s.has.size + p.texts.size + 1) ++ again
   for t in sorted again do
     out := out.push { place := t, name := role 0 (str "outside " ++ (if t == l.any then str "anything" else p.text (t - s.has.size))), role := 0, form := [] }
@@ -148,7 +155,7 @@ def describe (given : Program) (show_ : Bool) : Option Answer := do
         for i in [0:(p.fn f).code.size] do
           let e := l.eff f i
           for g in e.gives do fills := fills.set! g true
-          if e.out && itself.contains f then asks := ((l.from_[f]?).getD 0 + i) :: asks
+          if e.out && !e.shown && itself.contains f then asks := ((l.from_[f]?).getD 0 + i) :: asks
       for c in [0:cs.size] do
         let cell := (cs[c]?).getD default
         if !(fills[cell.place]?).getD false then continue

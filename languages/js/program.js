@@ -3,9 +3,12 @@
 // It reads the built file of one process and runs nothing. What it cannot follow it says with a step `lost`, and then nothing that could be reached from there is
 // changed while the application runs. What belongs to the language and to Node is written down in library.json, as data.
 import fs from 'node:fs';
-import { inside, read } from '../../js/build/scope.js';
-const LIB = JSON.parse(fs.readFileSync(new URL('library.json', import.meta.url), 'utf8'));
-const CLASSES = { ...LIB.classes, data: Object.assign({}, ...LIB.data.map((c) => LIB.classes[c]), { '(items)': undefined }) }, KNOWN = new Set([...Object.values(CLASSES).flatMap((c) => Object.keys(c)), ...Object.keys(LIB.asks), ...LIB.plain]), LISTS = new Set(LIB.lists);
+import { inside, read } from '../../js/build/scope.js'; import * as PAGE from './page.js';
+const NODE = JSON.parse(fs.readFileSync(new URL('library.json', import.meta.url), 'utf8')), there = (l, get) => Object.fromEntries(Object.entries(l).map(([k, t]) => [(get ? 'look at ' : 'change ') + k, { looks: 1, calm: 1, there: 1, [get ? 'reads' : 'writes']: t.filter((x) => x !== '*') }]));
+/** What is known where this runs: the language, and what Node does or what a page does. */
+const about = (page, text, html) => { const gets = page ? { ...PAGE.gets, ...PAGE.pieces.some((k) => text.includes(k)) ? PAGE.pieceGets : {}, ...html === undefined || PAGE.filled.test(html + text) ? PAGE.filledGets : {} } : {}; const asks = page ? { ...NODE.asks, ...PAGE.asks, ...PAGE.stirred.test(text) ? PAGE.stirs : {}, ...there(gets, true), ...there(PAGE.sets, false), ...Object.fromEntries(PAGE.shown.map((k) => ['change ' + k, { looks: 1, calm: 1, there: 1, shown: 1, writes: PAGE.sets[k] }])), empty: { looks: 1, calm: 1, there: 1, writes: ['tree'] }, ...Object.fromEntries(PAGE.texts.map((k) => ['[' + k, { looks: 1, calm: 1, plain: 1, there: 1 }])) } : NODE.asks; return { lib: { ...NODE, asks }, names: new Set([...Object.values(CLASSES).flatMap((c) => Object.keys(c)), ...Object.keys(asks), ...NODE.plain]), gets, sets: page ? PAGE.sets : {} }; };
+let LIB = NODE, KNOWN, GETS, SETS;
+const CLASSES = { ...LIB.classes, data: Object.assign({}, ...LIB.data.map((c) => LIB.classes[c]), { '(items)': undefined }) }, LISTS = new Set(LIB.lists);
 /** How many things a function can be given where that is not written. */
 const MANY = 6;
 /** What the language calls by itself when something is made into a text or a number. */
@@ -142,8 +145,12 @@ class Fn {
   // ---- What is in objects -------------------------------------------------------------------------------------------------------------------
   /** Names that something of the language has as well are there twice: for those who call it, and for those who go through everything. */
   put(o, k, v) { this.do('put', o, '[' + k, v); if (KNOWN.has(k) || SAYS.includes(k) || k === 'constructor') this.do('put', o, k, v); }
-  get(o, k) { const r = this.give('get', o, '[' + k); if (this.p.gets.has(k)) this.unless(r, () => this.do('send', r, o, 'get ' + k)); return r; }
-  drop(o, k, v) { if (typeof k === 'string') { if (this.p.sets.has(k)) this.give('send', o, 'set ' + k, v); if (k === 'length') this.give('lib', 'change', 'array.length', o, v); this.put(o, k, v); } else this.fill(o, k, v); }
+  get(o, k) { const r = this.give('get', o, '[' + k); if (this.p.gets.has(k)) this.unless(r, () => this.do('send', r, o, 'get ' + k)); return Object.hasOwn(GETS, k) ? this.say(r, this.give('ask', 'look at ' + k, o), GETS[k].includes('*')) : r; }
+  /** What something outside says by itself is added to what the program put there. `any`: it depends on everything that was ever put anywhere. */
+  say(r, x, any) { return any ? this.give('mix', 'says', r, x, this.give('take', x, this.const('any'))) : this.give('mix', 'says', r, x); }
+  drop(o, k, v, d) {
+    if (d === 'document.title' && SETS.title) { v = this.give('work', 'text', v); this.put(o, 'title', v); this.give('ask', 'change document.title', o, v); return; } // the title of the window, and not an attribute
+    if (typeof k === 'string') { if (this.p.sets.has(k)) this.give('send', o, 'set ' + k, v); if (k === 'length') this.give('lib', 'change', 'array.length', o, v); this.put(o, k, v); if (Object.hasOwn(SETS, k)) { this.give('ask', 'change ' + k, o, v); if (PAGE.empties.includes(k)) this.give('ask', 'empty', o); } } else this.fill(o, k, v); }
   /** The name is worked out, and can be one that the language itself calls. */
   fill(o, k, v) { this.do('fill', o, k, v); for (const s of this.p.symbols) this.do('put', o, s, v); }
   fetch(o, k) { if (typeof k !== 'string') return this.give('take', o, k); if (k !== 'length' && k !== 'size') return this.get(o, k); const l = () => this.lib('length', 'length', o); if (!this.p.mine.has(k)) return l(); const r = this.get(o, k); this.unless(r, () => this.do('move', r, l())); return r; }
@@ -154,7 +161,7 @@ class Fn {
   assign(t, v) {
     switch (t.type) {
       case 'Identifier': if (t.ref) this.store(t.ref, v); else this.put(this.outside('globalThis'), t.name, v); break;
-      case 'MemberExpression': { const o = this.expr(t.object); this.drop(o, this.keyOf(t), v); break; }
+      case 'MemberExpression': { const o = this.expr(t.object); this.drop(o, this.keyOf(t), v, this.dotted(t)); break; }
       case 'AssignmentPattern': { const r = this.reg(); this.do('move', r, v); this.when(this.give('work', 'is missing', v), () => this.do('move', r, this.expr(t.right))); this.assign(t.left, r); break; }
       case 'ArrayPattern': for (const [i, x] of t.elements.entries()) { if (!x) continue; if (x.type === 'RestElement') this.assign(x.argument, this.lib('copy', 'array.rest', v, this.const(i))); else this.assign(x, this.give('get', v, '[' + i)); } break;
       case 'ObjectPattern': for (const x of t.properties) { if (x.type === 'RestElement') this.assign(x.argument, this.lib('copy', 'object.rest', v)); else this.assign(x.value, this.fetch(v, this.keyOf(x))); } break;
@@ -247,7 +254,7 @@ class Fn {
   same(op, a, b) { return this.give('work', op, a, b); }
   eUpdateExpression(n) { const op = n.operator === '++' ? '+' : '-', one = () => this.const(1); if (n.argument.type === 'Identifier') { const was = this.give('work', '+', this.expr(n.argument)), now = this.give('work', op, was, one()); this.assign(n.argument, now); return n.prefix ? now : was; } const o = this.expr(n.argument.object), k = this.keyOf(n.argument), was = this.give('work', '+', this.fetch(o, k)), now = this.give('work', op, was, one()); this.drop(o, k, now); return n.prefix ? now : was; }
   eAssignmentExpression(n) {
-    const op = n.operator.slice(0, -1), t = n.left; if (!op && t.type !== 'MemberExpression') { const r = this.expr(n.right); this.assign(t, r); return r; } let o, k; if (t.type === 'MemberExpression') { o = this.expr(t.object); k = this.keyOf(t); } const put = (v) => o === undefined ? this.assign(t, v) : this.drop(o, k, v);
+    const op = n.operator.slice(0, -1), t = n.left; if (!op && t.type !== 'MemberExpression') { const r = this.expr(n.right); this.assign(t, r); return r; } let o, k; if (t.type === 'MemberExpression') { o = this.expr(t.object); k = this.keyOf(t); } const put = (v) => o === undefined ? this.assign(t, v) : this.drop(o, k, v, this.dotted(t));
     if (!op) { const r = this.expr(n.right); put(r); return r; } const was = o === undefined ? this.expr(t) : this.fetch(o, k);
     if (/^(\|\||&&|\?\?)$/.test(op)) { const d = this.reg(); this.do('move', d, was); const more = () => { const v = this.expr(n.right); put(v); this.do('move', d, v); }; this[op === '&&' ? 'when' : 'unless'](op === '??' ? this.give('work', 'is there', d) : d, more); return d; }
     const r = this.work(op, was, this.expr(n.right)); put(r); return r;
@@ -297,7 +304,7 @@ class Fn {
   send(o, k, a, from) {
     const m = CLASSES.data[k + ':' + a.length] || CLASSES.promise[k + ':' + a.length] ? `${k}:${a.length}` : k, many = [CLASSES.data[m], CLASSES.set[m]].find((x) => /\/9$/.test(x ?? '')); if (many && a.length > 8) return this.lost(from[0]);
     const func = /^replace(All)?$/.test(k) && from[1] && !/^(Literal|TemplateLiteral)$/.test(from[1].type), r = func ? this.ask('replace(f)', [o, ...a]) : this.give('send', o, m, ...a); if (m !== k) this.p.asks[m] ??= this.p.asks[k] ?? { looks: 1, calm: 1, plain: 1 };
-    if (LISTS.has(k)) { const l = this.made('array'); this.do('put', l, '[0', r); this.unless(r, () => this.do('move', r, l)); } return r;
+    if (LIB.asks[k]?.any) return this.say(r, r, true); if (LISTS.has(k)) { const l = this.made('array'); this.do('put', l, '[0', r); this.unless(r, () => this.do('move', r, l)); } return r;
   }
   bind(f, [t, ...a]) {
     const n = a.length, name = this.p.own(`(bound ${n})`, { params: MANY + 1, this: true, names: ['this', ...range(MANY).map(String), 'function', 'self', ...a.map((_, i) => 'given ' + i)], code: [...range(n + 2).map((i) => ['held', MANY + 1 + i, i]), ['apply', MANY * 3, MANY + 1, ['this', MANY + 2], ...range(n).map((i) => MANY + 3 + i), ...range(MANY).map((i) => i + 1)], ['ret', MANY * 3]] }); return this.give('func', name, f, t ?? this.const('undefined'), ...a);
@@ -317,8 +324,8 @@ class Fn {
 }
 const range = (n) => Array.from({ length: n }, (_, i) => i);
 
-/** @param {{text: string, file?: string, role?: string}} f the built file of one process */
-export function program({ text, file = 'app.js', role = 'server' }) {
-  const p = new Program(text, file);
+/** @param {{text: string, file?: string, role?: string, html?: string}} f the built file of one process. `html` is what the page begins with. */
+export function program({ text, file = 'app.js', role = 'server', html }) {
+  ({ lib: LIB, names: KNOWN, gets: GETS, sets: SETS } = about(role === 'window', text, html)); const p = new Program(text, file);
   return { roles: [role], fns: p.fns, vars: [...p.vars.values()].map((name) => ({ name })), asks: p.asks, classes: CLASSES, kin: { map: ['array', 'array', 'map'], set: ['array', 'array', 'map'], array: ['array', 'array', 'object'], object: ['array', 'array', 'object'], data: ['array', 'array', 'object'], promise: ['array', 'array', 'object'] }, prog: p.prog, units: p.units, names: p.vars };
 }

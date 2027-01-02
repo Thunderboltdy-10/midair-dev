@@ -113,7 +113,7 @@ export function link(p, { app, build }) {
   const missing = (what, n) => { throw new Error(`midair: no ${what} ${n}`); }, v = (n) => varAt.get(n) ?? missing('variable', n), f = (n) => fnAt.get(n) ?? missing('function', n);
   const step = (s) => { const form = OPS[s[0]]; if (form === undefined) missing('step', s[0]); const out = [NUM[s[0]]]; let k = 1; for (const c of form) { if (c === '*') while (k < s.length) out.push(s[k++]); else if (c === '+') while (k < s.length) { const a = s[k++]; out.push(Array.isArray(a) ? [text(a[0]), a[1]] : a); } else { const x = s[k++]; out.push(c === 't' ? text(x) : c === 'f' ? f(x) : c === 'v' ? v(x) : x); } } return out; };
   const list = fns.map((x) => [text(x.name), roles.indexOf(x.role ?? roles[0]), x.params, (x.root ? 1 : 0) + (x.start ? 2 : 0) + (x.this ? 4 : 0) + (x.endless ? 8 : 0) + (x.quiet ? 16 : 0) + (x.typed ? 32 : 0), (x.names ?? []).map(text), x.code.map(step), x.tries ?? []]);
-  const asks = Object.entries(p.asks ?? {}).map(([n, a]) => [text(n), (a.looks ? 1 : 0) + (a.calm ? 2 : 0) + (a.plain ? 4 : 0) + (a.timer ? 8 : 0), (a.reads ?? []).map(text), (a.writes ?? []).map(text)]);
+  const asks = Object.entries(p.asks ?? {}).map(([n, a]) => [text(n), (a.looks ? 1 : 0) + (a.calm ? 2 : 0) + (a.plain ? 4 : 0) + (a.timer ? 8 : 0) + (a.there ? 16 : 0) + (a.later ? 32 : 0) + (a.shown ? 64 : 0), (a.reads ?? []).map(text), (a.writes ?? []).map(text)]);
   const vs = vars.map((x) => [text(x.name), roles.indexOf(x.role ?? roles[0]), text(x.form ?? '')]);
   return [1, app, build, roles, texts, list, vs, asks];
 }

@@ -34,6 +34,9 @@ structure Eff where
   lost : Bool := false
   /-- Somebody outside is asked about whom nothing is known. -/
   strange : Bool := false
+  /-- Names for what calls something of ours from now on. -/
+  keeps : List Nat := []
+  shown : Bool := false
 deriving Inhabited
 
 structure Look where
@@ -97,11 +100,12 @@ def targets (p : Program) (s : Flow) (l : List Nat) (k : Key) : List Nat :=
   sorted (l.flatMap fun o => if o == 0 then (s.beyond p k).map (·.2.2)
     else match s.fieldAt[o * width p + k]? with | some n => [n] | none => [])
 
-def effect (p : Program) (s : Flow) (known : Array (Option Ask)) (topics : List Nat) (f i : Nat) (ins : Ins) : Eff :=
+def effect (p : Program) (s : Flow) (known : Array (Option Ask)) (topics seen_ : List Nat) (f i : Nat) (ins : Ins) : Eff :=
   let r := fun x => (s.base[f]?).getD 0 + x
   let at_ := s.has.size
   let topic := fun t => at_ + t
-  let every := (topics.map topic) ++ [at_ + p.texts.size]
+  -- What is only shown to somebody is not read by what nobody has described.
+  let every := ((topics.filter fun t => !seen_.contains t).map topic) ++ [at_ + p.texts.size]
   let (gos, out) := s.called f i
   let args := fun (l : List Arg) (self : Option Nat) => gos.flatMap fun g =>
     let fn := p.fn g
@@ -113,10 +117,14 @@ def effect (p : Program) (s : Flow) (known : Array (Option Ask)) (topics : List 
   let outside := fun (e : Eff) (t : Nat) (l : List Nat) =>
     if !out then e else
     let k := (known[t]?).getD none
-    let (ps, os) := contents p s false true (fuel s) (union (l.map fun a => s.at' (r a))) (Array.replicate s.objs.size false) [] []
-    let runs := ((if k.isNone then os ++ (List.range s.objs.size).filter s.isOut else os).filterMap fun o => ((s.objs[o]?).bind (·.is))).filter fun g => !(p.fn g).quiet
+    let later := (k.map (·.later)).getD false
+    let fn := fun o => later && (((s.objs[o]?).bind (·.is)).isSome)
+    let (ps, os) := contents p s false true (fuel s) ((union (l.map fun a => s.at' (r a))).filter fun o => !fn o) (Array.replicate s.objs.size false) [] []
+    -- Whoever can do anything can also be what something of ours waits for, such as a click that the program itself makes.
+    let any := match k with | none => true | some k => k.reads.any (fun t => (p.text t) == "*".toUTF8.toList)
+    let runs := ((if any then os ++ (List.range s.objs.size).filter s.isOut else if later then [] else os).filterMap fun o => ((s.objs[o]?).bind (·.is))).filter fun g => !(p.fn g).quiet
     let (fs, ts) := if (k.map (·.timer)).getD false then l.partition (fun a => !(s.at' (r a)).isEmpty) else (l, [])
-    { e with out := true, times := ts.map r, strange := k.isNone, gos := sorted (e.gos ++ runs), risky := !(k.map (·.calm)).getD false,
+    { e with out := true, times := ts.map r, strange := k.isNone, shown := (k.map (·.shown)).getD false, keeps := (match k with | some k => if k.later then k.writes.map topic else [] | none => []), gos := sorted (e.gos ++ runs), risky := !(k.map (·.calm)).getD false,
              needs := e.needs ++ fs.map r ++ ps ++ (match k with | some k => if k.reads.any (fun t => (p.text t) == "*".toUTF8.toList) then every else k.reads.map topic | none => every),
              gives := e.gives ++ (match k with | some k => (if k.writes.any (fun t => (p.text t) == "*".toUTF8.toList) then every else k.writes.map topic) ++ (if k.looks then [] else ps) | none => every ++ ps) }
   let base : Eff := { gives := (ins.gives.map r).toList, needs := ins.looks.map r, dst := ins.gives.map r, own := gos }
@@ -165,6 +173,7 @@ def prepare_ (p : Program) (s : Flow) : Look := Id.run do
     known := known.set! k.text (some k)
     topics := (k.reads ++ k.writes) ++ topics
   let ts := sorted topics
+  let seen_ := sorted (((p.asks.toList.filter (·.shown)).flatMap (·.writes)))
   let mut effs := #[]
   let mut from_ := #[]
   let mut total := 0
@@ -172,7 +181,7 @@ def prepare_ (p : Program) (s : Flow) : Look := Id.run do
     let code := (p.fn f).code
     let mut l := #[]
     let live := alive (p.fn f) (code.size * ((p.fn f).tries.length + 3) + 2) [0] (Array.replicate code.size false)
-    for i in [0:code.size] do l := l.push (if (live[i]?).getD false then effect p s known ts f i ((code[i]?).getD .wait) else {})
+    for i in [0:code.size] do l := l.push (if (live[i]?).getD false then effect p s known ts seen_ f i ((code[i]?).getD .wait) else {})
     effs := effs.push l
     from_ := from_.push total
     total := total + code.size

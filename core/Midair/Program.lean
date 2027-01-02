@@ -81,6 +81,14 @@ structure Ask where
   plain : Bool
   /-- What it is given besides functions only says when they are called. -/
   timer : Bool
+  /-- It is what something outside does by itself when one of its fields is looked at or changed. If the first that it is given can only be ours, nothing happens.
+  Together with `plain`, and with the name of a field: whatever is put there becomes a text outside, and is not kept as what it was. -/
+  there : Bool
+  /-- The functions that it gets are only called after everything that is going on is over, such as what waits for a click. That they will be called is something that is kept,
+  under the names in `writes`. What they look at is kept as well, and has names of its own. -/
+  later : Bool
+  /-- Somebody reads it, and that is all. What was written while the program started stays until the program writes it again. -/
+  shown : Bool
   /-- Names for what lies outside: the files, a table, the answer to somebody. What it gives back depends on `reads`, and it changes `writes`. -/
   reads : List Nat
   writes : List Nat
@@ -139,7 +147,7 @@ def Fn.read? : Val → Option Fn
   | _ => none
 
 def Ask.read? : Val → Option Ask
-  | .list [.num text, .num marks, r, w] => do some { text, looks := marks % 2 == 1, calm := marks / 2 % 2 == 1, plain := marks / 4 % 2 == 1, timer := marks / 8 % 2 == 1, reads := ← r.many Val.nat?, writes := ← w.many Val.nat? }
+  | .list [.num text, .num marks, r, w] => do some { text, looks := marks % 2 == 1, calm := marks / 2 % 2 == 1, plain := marks / 4 % 2 == 1, timer := marks / 8 % 2 == 1, there := marks / 16 % 2 == 1, later := marks / 32 % 2 == 1, shown := marks / 64 % 2 == 1, reads := ← r.many Val.nat?, writes := ← w.many Val.nat? }
   | _ => none
 
 def Program.read? : Val → Option Program

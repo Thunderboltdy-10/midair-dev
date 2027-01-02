@@ -49,6 +49,8 @@ structure Flow where
   grew : Bool
   /-- Everything that is called by a name has been looked for, so that what is not there can be taken for something outside. -/
   sure : Bool
+  /-- Fields that only ever have a text outside. -/
+  said : List Key := []
   /-- What the class of something says that has nothing in it but things that are put in, such as a list. -/
   items : Key := 0
 deriving Inhabited
@@ -88,6 +90,7 @@ def start (p : Program) : Flow := Id.run do
   let total := retAt + p.fns.size
   return { objs, maker, base, size, has := (List.replicate total []).toArray, varAt, retAt, fieldAt := {}, fields := (List.replicate objs.size []).toArray,
            out := (List.replicate objs.size false).toArray.set! 0 true, open_ := p.fns.map (·.root), sites, calls := {}, grew := false, sure := false,
+           said := (p.asks.toList.filter fun a => a.there && a.plain).map (·.text + 2),
            items := match p.texts.findIdx? (· == "(items)".toUTF8.toList) with | some t => t + 2 | none => 0 }
 
 def Flow.of (s : Flow) (o : Nat) : List (Key × Nat) := (s.fields[o]?).getD []
@@ -199,7 +202,7 @@ def begin_ (p : Program) (looks : Array Bool) (own self : Option Key) (f at_ d t
         for y in (← load p [x] k).2 do if let some g := ((← get).objs[y]?).bind (·.is) then any := true; enter p f at_ d g (some [x]) args
       if !any && (← get).sure then escape [x]; leave looks f at_ d t (args.map (·.1))
 
-def step (p : Program) (looks : Array Bool) (own self : Option Key) (f i : Nat) (ins : Ins) : M Unit := do
+def step (p : Program) (looks theres : Array Bool) (own self : Option Key) (f i : Nat) (ins : Ins) : M Unit := do
   match ins with
   | .move d a => add (← reg f d) (← look (← reg f a))
   | .make d _ | .func d _ _ =>
@@ -233,7 +236,10 @@ def step (p : Program) (looks : Array Bool) (own self : Option Key) (f i : Nat) 
       begin_ p looks own self f i d t args others none
       begin_ p looks own self f i d t args wants (some [x])
       begin_ p looks own self f i d t args b (some [x])
-  | .ask d t args => leave looks f i d t (args.map (·.1))
+  | .ask d t args =>
+    if (theres[t]?).getD false then
+      if let some (o, _) := args.head? then if !(← look (← reg f o)).contains 0 then return
+    leave looks f i d t (args.map (·.1))
   | .ret a => add ((← get).retAt + f) (← look (← reg f a))
   | .fail a => escape (← look (← reg f a))
   | .mix d _ args => for a in args do add (← reg f d) (← look (← reg f a))
@@ -242,14 +248,16 @@ where
   store (l : List Nat) (k : Key) (v : List Nat) : M Unit := do
     for x in l do
       if x == 0 then
-        escape v
-        add (← field p 0 k) v
+        let at_ ← field p 0 k
+        if !(← get).said.contains k then escape v; add at_ v
         for (_, _, at_) in (← get).beyond p k do add at_ v
       else add (← field p x k) v
 
 def looksOf (p : Program) : Array Bool := p.asks.foldl (fun a k => a.set! k.text k.looks) (Array.replicate (p.texts.size + 1) false)
 
-def round (p : Program) (looks : Array Bool) : M Unit := do
+def theresOf (p : Program) : Array Bool := p.asks.foldl (fun a k => a.set! k.text k.there) (Array.replicate (p.texts.size + 1) false)
+
+def round (p : Program) (looks theres : Array Bool) : M Unit := do
   let own := callKey p "()"
   let self := callKey p "(self)"
   modify fun s => { s with grew := false }
@@ -259,7 +267,7 @@ def round (p : Program) (looks : Array Bool) : M Unit := do
       for r in [0:fn.params] do add (← reg f r) [0]
       escape (← look ((← get).retAt + f))
     for (_, _, _, r) in fn.tries do add (← reg f r) [0]
-    for i in [0:fn.code.size] do step p looks own self f i ((fn.code[i]?).getD .wait)
+    for i in [0:fn.code.size] do step p looks theres own self f i ((fn.code[i]?).getD .wait)
   -- What is outside can be looked into.
   let s ← get
   for o in [1:s.objs.size] do
@@ -268,12 +276,12 @@ def round (p : Program) (looks : Array Bool) : M Unit := do
       if let some g := (s.objs[o]?).bind (·.is) then
         if !(p.fn g).quiet && !((← get).open_[g]?).getD true then modify fun s => { s with open_ := s.open_.set! g true, grew := true }
 
-def rounds (p : Program) (looks : Array Bool) : Nat → Flow → Option Flow
+def rounds (p : Program) (looks theres : Array Bool) : Nat → Flow → Option Flow
   | 0, _ => none
-  | n + 1, s => let s := (round p looks |>.run s).2; if s.grew then rounds p looks n s else if s.sure then some s else rounds p looks n { s with sure := true }
+  | n + 1, s => let s := (round p looks theres |>.run s).2; if s.grew then rounds p looks theres n s else if s.sure then some s else rounds p looks theres n { s with sure := true }
 
 /-- Goes round until nothing new is found. `none` only if the program is too large. -/
-def flow (p : Program) : Option Flow := rounds p (looksOf p) 10000 (start p)
+def flow (p : Program) : Option Flow := rounds p (looksOf p) (theresOf p) 10000 (start p)
 
 def Flow.at' (s : Flow) (n : Nat) : List Nat := (s.has[n]?).getD []
 def Flow.reg (s : Flow) (f r : Nat) : List Nat := s.at' ((s.base[f]?).getD 0 + r)
