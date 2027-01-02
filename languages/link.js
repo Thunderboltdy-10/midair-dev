@@ -20,6 +20,8 @@ export const kinds = {
   look: (n, t) => [['work', n, t, ...range(n).slice(1)], ['take', n + 1, 0, n], ['ret', n + 1]],
   /** Something is put into it or taken out, and perhaps given back. */
   change: (n, t) => [['work', n, t, ...range(n).slice(1)], ['take', n + 1, 0, n], ...(n > 1 ? range(n).slice(1) : [n]).map((i) => ['fill', 0, n, i]), ['ret', n + 1]],
+  /** Something is taken out as soon as there is something. */
+  await: (n, t) => [['wait'], ...kinds.change(n, t)],
   /** Something is taken out, and perhaps given back. What says which one is not put into it. */
   drop: (n, t) => [['work', n, t, ...range(n).slice(1)], ['take', n + 1, 0, n], ['fill', 0, n, n], ['ret', n + 1]],
   /** Something is put into it, at a place that has nothing to do with what it is. */

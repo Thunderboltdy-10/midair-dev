@@ -154,6 +154,8 @@ class Fn {
     const from = this.p.role, there = this.p.heard.has(to), o = this.made('object', 'port'), ears = this.made('array', 'listeners'), none = ['const', 9, 'undefined'], own = (k, names, code) => this.put(o, k, this.give('func', this.p.own(`port.${k} ${to}`, { params: names.length, this: true, names, code }), ears));
     const on = this.p.heard.on, call = (f) => [['apply', 8, f, 6]]; this.p.asks['a message'] = { calm: 1, later: 1, writes: ['messages'] };
     own('postMessage', ['this', 'message', 'given', 'ears'], [none, ['wait'], ...there ? [['move', 4, 1], ['make', 6, 'message'], ['put', 6, '[data', 4], ['read', 5, `${to}:port ${from}`], ...on ? [['get', 7, 5, '[onmessage'], ['branch', 7, 9], ['jump', 10], ...call(7)] : [], ['get', 7, 5, 'listeners'], ['work', 10, 'each', 7], ['branch', 10, on ? 14 : 10], ['ret', 9], ['nth', 8, 7, 10, '[#'], ...call(8), ['jump', on ? 11 : 7]] : [['ask', 8, 'post', 1]], ['ret', 9]]);
+    // Who listens there is called, and nothing that is no function.
+    this.p.fns.at(-1).typed = true;
     if (there) this.p.fns.at(-1).tries = on ? [[9, 10, 10, 11], [15, 16, 11, 11]] : [[11, 12, 7, 11]];
     own('addEventListener', ['this', 'name', 'listener', 'ears'], [none, ['held', 3, 0], ['work', 4, 'next', 3], ['fill', 3, 4, 2], ['ask', 5, 'a message', 1, 2], ['ret', 9]]);
     own('removeEventListener', ['this', 'name', 'listener', 'ears'], [none, ['held', 3, 0], ['work', 4, 'next', 3], ['fill', 3, 4, 2], ['ask', 5, 'a message', 1, 2], ['ret', 9]]);

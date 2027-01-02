@@ -131,9 +131,25 @@ structure Answer where
   /-- Functions that are called from outside, by something of which it is written down what it does. -/
   entered : List Name
 
+/-- Who is ever begun or called. -/
+def reached (l : Look) : Array Bool := Id.run do
+  let n := l.p.fns.size
+  let mut r := Array.replicate n false
+  for x in [0:n] do
+    if (l.p.fn x).start || (l.s.open_[x]?).getD true then for f in l.reachOf x do r := r.set! f true
+  return r
+/-- Who cannot be followed. -/
+def lost (l : Look) : Array Bool :=
+  let r := reached l
+  Array.ofFn (n := l.p.fns.size) fun f => !(l.p.fn f).typed && (r[f.val]?).getD true && ((l.effs[f.val]?).getD #[]).any (·.lost)
+
 def describe (given : Program) (show_ : Bool) : Option Answer := do
   let p := given.split
   let s ← flow p
+  -- What cannot be followed can call everything that there is, at any time and with anything.
+  let wild := (lost (prepare p s)).any id
+  let p := if wild then { p with fns := p.fns.map fun f => if f.quiet || f.foreign || f.start then f else { f with root := true } } else p
+  let s ← if wild then flow p else some s
   let l := prepare p s
   let sites := siteNames p s
   let role := fun (r : Nat) (n : Name) => (p.roles[r]?).getD [] ++ [58] ++ n
@@ -149,11 +165,8 @@ def describe (given : Program) (show_ : Bool) : Option Answer := do
     let mut parts : Array Out := #[]
     let mut whereCell : Array (List Nat) := Array.replicate l.places []
     for c in [0:cs.size] do whereCell := whereCell.modify ((cs[c]?).getD default).place (fun l => (n + c) :: l)
-    let mut reached := Array.replicate n false
-    for x in [0:n] do
-      if (p.fn x).start || (s.open_[x]?).getD true then for f in l.reachOf x do reached := reached.set! f true
-    -- Who cannot be followed, and who gets there: how often, and with what, is not seen in any cell.
-    let lost := Array.ofFn (n := n) fun f => !(p.fn f).typed && (reached[f.val]?).getD true && ((l.effs[f.val]?).getD #[]).any (·.lost)
+    -- Who gets there as well: how often, and with what, is not seen in any cell.
+    let lost := lost l
     let some_ := lost.any id
     for f in [0:n] do
       let fn := p.fn f
@@ -183,7 +196,8 @@ def describe (given : Program) (show_ : Bool) : Option Answer := do
         for i in [0:(p.fn f).code.size] do
           let e := l.eff f i
           for g in e.gives do fills := fills.set! g true
-          if e.out && !e.shown && itself.contains f then asks := ((l.from_[f]?).getD 0 + i) :: asks
+          -- What cannot be followed in a beginning is done once, and it can have done anything.
+          if (e.out && !e.shown || e.lost && !(p.fn f).typed) && itself.contains f then asks := ((l.from_[f]?).getD 0 + i) :: asks
       for c in [0:cs.size] do
         let cell := (cs[c]?).getD default
         if !(fills[cell.place]?).getD false then continue

@@ -125,6 +125,8 @@ def effect (p : Program) (s : Flow) (known : Array (Option Ask)) (topics seen_ :
     (match self with | some o => if fn.params > 0 then [(base, r o)] else [] | none => []) ++
     (l.foldl (fun (j, out) (a, name) => if name == 0 then (j + 1, if j < fn.params then (base + j, r a) :: out else out) else
       (j, match fn.names.findIdx? (· + 1 == name) with | some k => (base + k, r a) :: out | none => out)) (first, [])).2
+  -- Something of a library that is given what it has no name for does something with it that nobody has described.
+  let odd := fun (l : List Arg) => gos.any fun g => (p.fn g).quiet && l.any fun (_, name) => name != 0 && !(p.fn g).names.any (· + 1 == name)
   let outside := fun (e : Eff) (t : Nat) (l : List Nat) =>
     if !out then e else
     let k := (known[p.askAt f t]?).getD none
@@ -157,16 +159,20 @@ def effect (p : Program) (s : Flow) (known : Array (Option Ask)) (topics seen_ :
     let l := places p s (s.at' (r o)) (Flow.keyOf p t)
     { base with needs := base.needs ++ if (t.map fun t => things p (Flow.key p t)).getD false then l.filter fun n => !(s.at' n).isEmpty else l }
   | .tie d _ _ l => { base with needs := if (s.at' (r d)).isEmpty then [] else (l.filter fun (a, name) => name == 0 || !(s.at' (r a)).isEmpty).map (r ·.1) }
-  | .work _ _ l | .mix _ _ l => { base with needs := base.needs ++ (contents p s true false (fuel s) (union (l.map fun a => s.at' (r a))) (Array.replicate s.objs.size false) [] []).1 }
+  | .work _ _ l | .mix _ _ l =>
+    let os := union (l.map fun a => s.at' (r a))
+    -- What comes from outside can be anything that got there.
+    let os := if os.contains 0 then os ++ (List.range s.objs.size).filter (s.outIn (p.fn f).role) else os
+    { base with needs := base.needs ++ (contents p s true false (fuel s) os (Array.replicate s.objs.size false) [] []).1 }
   | .put o t _ => { base with gives := targets p s (p.fn f).role (s.at' (r o)) (Flow.key p t), lost := (s.at' (r o)).isEmpty }
   | .fill o _ _ => { base with gives := targets p s (p.fn f).role (s.at' (r o)) anyKey, lost := (s.at' (r o)).isEmpty }
   | .read _ g => { base with needs := [s.varAt + g] }
   | .write g _ => { base with gives := [s.varAt + g] }
-  | .call _ _ l => { base with needs := [], gos, binds := args l none }
+  | .call _ _ l => { base with lost := odd l, needs := [], gos, binds := args l none }
   | .apply _ a l =>
-    outside { base with lost := gos.isEmpty && !out, needs := if gos.length == 1 && !out then [] else [r a], gos, binds := args l none ++ args l (some a) } p.texts.size (a :: l.map (·.1))
+    outside { base with lost := gos.isEmpty && !out || odd l, needs := if gos.length == 1 && !out then [] else [r a], gos, binds := args l none ++ args l (some a) } p.texts.size (a :: l.map (·.1))
   | .send _ o t l =>
-    outside { base with lost := gos.isEmpty && !out && !(((known[p.askAt f t]?).getD none).map (·.plain)).getD false, needs := if gos.length == 1 && !out then [] else r o :: (if gos.isEmpty then l.map (r ·.1) else []) ++ places p s (s.at' (r o)) (Flow.key p t), gos, binds := args l none ++ args l (some o) } t (o :: l.map (·.1))
+    outside { base with lost := gos.isEmpty && !out && !(((known[p.askAt f t]?).getD none).map (·.plain)).getD false || odd l, needs := if gos.length == 1 && !out then [] else r o :: (if gos.isEmpty then l.map (r ·.1) else []) ++ places p s (s.at' (r o)) (Flow.key p t), gos, binds := args l none ++ args l (some o) } t (o :: l.map (·.1))
   | .ask _ t l => outside { base with needs := [], gos } t (l.map (·.1))
   | _ => base
 
