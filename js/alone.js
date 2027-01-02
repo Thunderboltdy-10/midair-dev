@@ -2,14 +2,14 @@
 import { Agent } from './agent.js'; import { Coordinator } from './coordinator.js';
 /**
  * @param {{core: import('./core.js').Core, running: ReturnType<typeof import('./release.js').readRecord>, role: string, turn(f: () => void): void, load(patch: {digest: string, size: number}): Promise<void>, decide?(record: any): void, done?(record: any): void, note(what: any): void, every: number,
- *   find(running: any): Promise<any>, missed?(record: any): void}} o
+ *   find(running: any): Promise<any>, missed?(record: any): void, rest?: number}} o
  *   `turn` runs something in a turn of its own, in which nothing else happens. `load` runs code that was looked at. `decide` writes down that this is the version from now on.
  */
 export function alone(o) {
   let running = o.running, next = null, soon = false, last = 0, busy = false, refused = 0, timer; const { core, note } = o, todo = [];
   // Everything that one says to the other is done in one go, in a turn of its own. So nothing else can happen between the old version and the new one.
   const later = (f) => { todo.push(f); if (!soon) { soon = true; o.turn(() => { soon = false; while (todo.length) todo.shift()(); }); } };
-  const coord = new Coordinator(core.another(), { version: running.build, send: (_, order) => later(() => agent.order(order)), look: async () => running.build, admit() {},
+  const coord = new Coordinator(core.another(), { version: running.build, rest: o.rest, send: (_, order) => later(() => agent.order(order)), look: async () => running.build, admit() {},
     store: () => ({ then: (ok) => later(() => { let done = false; try { o.decide?.(next.record); done = true; } catch (e) { note({ result: 'not written', why: String(e.message) }); } ok(done); }) }),
     result: ({ result, more }) => { note({ result, sequence: next?.record.sequence, more }); if (result === 'active' && next) running = next.record; if (result === 'complete') { next = null; o.done?.(running); } } });
   const agent = new Agent(core.another(), { me: 0, version: running.build, patient: true, tell: (r) => later(() => coord.report(0, r)), trouble: (why) => note({ result: 'trouble', why: String(why).slice(0, 300) }), load: (v) => { const p = next?.record.build === v && next.patches.find((p) => p.role === o.role); return p ? o.load(p) : Promise.reject(new Error('midair: there is no such version')); } }).install(); coord.join(0);

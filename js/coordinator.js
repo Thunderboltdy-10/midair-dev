@@ -6,7 +6,7 @@ export class Coordinator {
   #core; #host; #tries = 0; #began = 0; #offer = null; #timers = new Set();
   /**
    * @param {import('./core.js').Core} core
-   * @param {{version: string, send(to: number, order: any[]): void, store(version: string): Promise<boolean | null>, look(): Promise<string>, admit(who: number, version: string): void, result?(r: any): void, patience?: number}} host
+   * @param {{version: string, send(to: number, order: any[]): void, store(version: string): Promise<boolean | null>, look(): Promise<string>, admit(who: number, version: string): void, result?(r: any): void, patience?: number, rest?: number}} host
    *   `store` makes the decision last, and says whether it did, or null if nobody knows.
    */
   constructor(core, host) { this.#core = core; this.#host = host; core.ask(5, host.version); }
@@ -25,8 +25,8 @@ export class Coordinator {
       case 3: this.#host.admit(c[1], c[2]); break; case 4: this.#wait(this.#host.patience ?? 2000, () => this.#on([4, c[1], c[2]])); break;
       case 5: { const [n, ...more] = c[2], result = RESULT[n]; this.#host.result?.({ result, attempt: c[1], more }); if (result === 'complete') this.#offer = null;
         // Somebody was busy, or the disk was full. It is tried again, soon at first and then every few seconds. An attempt that comes to nothing costs next to nothing.
-        // Where others had to wait for it, it takes a pause that is long against that.
-        if (result === 'deferred' && this.#offer) this.#wait(Math.max(20 * (Date.now() - this.#began), Math.min(4000, 50 * 2 ** this.#tries++) * (0.5 + Math.random() / 2)), () => this.#offer && this.#on([0, this.#offer.version, this.#offer.waits])); if (result === 'stuck') this.#wait(1000, () => this.#on([7])); break; }
+        // Where others had to wait for it, such as requests to a server, the pause is long against that (`rest` times as long).
+        if (result === 'deferred' && this.#offer) this.#wait(Math.max((this.#host.rest ?? 0) * (Date.now() - this.#began), Math.min(4000, 50 * 2 ** this.#tries++) * (0.5 + Math.random() / 2)), () => this.#offer && this.#on([0, this.#offer.version, this.#offer.waits])); if (result === 'stuck') this.#wait(1000, () => this.#on([7])); break; }
     }
   }
 }
