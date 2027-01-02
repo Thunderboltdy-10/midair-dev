@@ -40,7 +40,8 @@ for (const name of BROWSERS) test('board, ' + name, { timeout: 120000 }, async (
   await until('it is not taken', async () => (await results()).some((r) => r.result === 'trouble')); assert.equal(await at(), 3); for (const [f, b] of spoilt) fs.writeFileSync(f, b); await until('it is taken when it is whole', async () => await at() === 4, 90000); errors.length = 0;
   const other = await make([['count.sent++', 'count.sent += 2']]); assert.ok(other.reasons); await until('it waits', async () => (await results()).at(-1).result === 'for the next start'); await page.keyboard.type('last'); await page.keyboard.press('Enter'); await until('the last one', async () => await title() === `Spoilt: ${wrote.length + 1}`);
   assert.ok(await page.evaluate(() => document.querySelector('input').mark === mark && document.activeElement === document.querySelector('input'))); assert.equal(web.counts.lines, 1); assert.deepEqual(errors, []);
-  await until('nothing is on its way', () => web.counts.open === 0); await wait(100); await page.reload(); await is(5); assert.deepEqual(errors, []); t.diagnostic(`${wrote.length + 1} notes, ${web.counts.posts} sent, one line to the server for all versions`);
+  await until('nothing is on its way', () => web.counts.open === 0); await wait(100); await page.reload(); await is(5); assert.deepEqual(errors.filter((e) => !/\.midair\/.* due to access control checks/.test(e)), []); // WebKit says this when a page goes away while it is asking for something
+  t.diagnostic(`${wrote.length + 1} notes, ${web.counts.posts} sent, one line to the server for all versions`);
 });
 
 // What others have written, with React (https://github.com/tastejs/todomvc, examples/react). TODO is a folder with it, with its libraries installed.

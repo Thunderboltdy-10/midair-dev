@@ -29,8 +29,8 @@ inductive Ins where
   | held (d i : Nat)
   | get (d o t : Nat)
   | put (o t a : Nat)
-  /-- A field whose name is worked out. It can be any of those whose names begin with `[`. -/
-  | take (d o i : Nat)
+  /-- A field whose name is worked out. It can be any of those whose names begin with `[`. With `nth`, it is a place in a list, and so only one of those with a number. -/
+  | take (d o i : Nat) (nth : Option Nat)
   | fill (o i a : Nat)
   | read (d g : Nat)
   | write (g a : Nat)
@@ -120,18 +120,18 @@ def Ins.read? : Val → Option Ins
     match k, l with
     | 0, [d, t] => some (.const d t) | 1, [d, a] => some (.move d a) | 2, d :: t :: l => some (.work d t l) | 3, [d, t] => some (.make d t)
     | 4, d :: f :: l => some (.func d f l) | 5, [d, i] => some (.held d i) | 6, [d, o, t] => some (.get d o t) | 7, [o, t, a] => some (.put o t a)
-    | 8, [d, o, i] => some (.take d o i) | 9, [o, i, a] => some (.fill o i a) | 10, [d, g] => some (.read d g) | 11, [g, a] => some (.write g a)
+    | 8, [d, o, i] => some (.take d o i none) | 22, [d, o, i, t] => some (.take d o i (some t)) | 9, [o, i, a] => some (.fill o i a) | 10, [d, g] => some (.read d g) | 11, [g, a] => some (.write g a)
     | 16, [c, l] => some (.branch c l) | 17, [l] => some (.jump l) | 18, [a] => some (.ret a) | 19, [a] => some (.fail a) | 20, [] => some .wait | 21, d :: t :: l => some (.mix d t l)
     | _, _ => none
   | _ => none
 
 /-- The registers that a step looks at. -/
 def Ins.looks : Ins → List Nat
-  | .move _ a => [a] | .work _ _ l | .mix _ _ l => l | .func _ _ l => l | .get _ o _ => [o] | .put o _ a => [o, a] | .take _ o i => [o, i] | .fill o i a => [o, i, a]
+  | .move _ a => [a] | .work _ _ l | .mix _ _ l => l | .func _ _ l => l | .get _ o _ => [o] | .put o _ a => [o, a] | .take _ o i _ => [o, i] | .fill o i a => [o, i, a]
   | .write _ a => [a] | .call _ _ l => l.map (·.1) | .send _ o _ l => o :: l.map (·.1) | .apply _ a l => a :: l.map (·.1) | .ask _ _ l => l.map (·.1) | .branch c _ => [c] | .ret a => [a] | .fail a => [a] | _ => []
 /-- The register that a step fills. -/
 def Ins.gives : Ins → Option Nat
-  | .const d _ | .move d _ | .work d _ _ | .mix d _ _ | .make d _ | .func d _ _ | .held d _ | .get d _ _ | .take d _ _ | .read d _ | .call d _ _ | .send d _ _ _ | .apply d _ _ | .ask d _ _ => some d
+  | .const d _ | .move d _ | .work d _ _ | .mix d _ _ | .make d _ | .func d _ _ | .held d _ | .get d _ _ | .take d _ _ _ | .read d _ | .call d _ _ | .send d _ _ _ | .apply d _ _ | .ask d _ _ => some d
   | _ => none
 def Ins.fits (fns vars texts size : Nat) : Ins → Bool
   | .const _ t | .work _ t _ | .mix _ t _ | .make _ t | .get _ _ t | .put _ t _ | .send _ _ t _ | .ask _ t _ => t < texts

@@ -1,12 +1,14 @@
 // One number is kept, and the new version counts it in another unit. That must never go into a running program, whatever way leads from the code to the number.
 // Each way is a program in which AMOUNT is what is added. Next to it, the same program with nothing but another text on the screen, which has to be possible.
-import test from 'node:test'; import assert from 'node:assert/strict'; import { describe } from '../../js/build/map.js'; import { loadCore } from '../../js/load-node.js'; import { program } from '../../languages/js/program.js'; import { link } from '../../languages/link.js';
+import test from 'node:test'; import assert from 'node:assert/strict'; import { describe } from '../../js/build/map.js'; import { loadCore } from '../../js/load-node.js'; import { program, programs } from '../../languages/js/program.js'; import { link } from '../../languages/link.js';
 const core = loadCore();
 /** Found by what was made for JavaScript, and by what is the same for every language. Where the second one knows less than it could, nothing is accepted, and that is written down here. */
 const HOW = {
   '': { map: (text, build) => core.map(describe([{ role: 'window', text }], { app: 'ways', build }).raw), less: new Set() },
   'shared: ': { map: (text, build) => core.map(core.ask(10, link(program({ text, role: 'window' }), { app: 'ways', build }))[1]), less: new Set(['a list that comes back from a global', 'a field with a worked out name, outside', 'put outside under a worked out name', 'an own iterator', 'next of the values of a map', 'a symbol with a name', 'bytes at a place that is worked out', 'outside gives our list back',
-    'outside calls a function of ours, under a name that is worked out', 'getters that are spread', 'outside is called for each of a list', 'outside calls a function of ours, when a list is made', 'in the title, and the name of the field is worked out', 'in something of the page, and the name of the field is worked out', 'in something of the page, and it is read by a name that is worked out', 'what the outside says, before or after it is changed']) },
+    'outside calls a function of ours, under a name that is worked out', 'getters that are spread', 'outside is called for each of a list', 'outside calls a function of ours, when a list is made', 'in the title, and the name of the field is worked out', 'in something of the page, and the name of the field is worked out', 'in something of the page, and it is read by a name that is worked out', 'what the outside says, before or after it is changed',
+    // Here somebody is asked whom nobody has described, and he can read what is on the screen.
+    'this given to outside', 'a proxy', 'setPrototypeOf', 'Promise.withResolvers', 'the amount comes from a message to itself', 'bytes that are shared', 'outside calls a function of ours', 'outside gives a function of ours back', 'outside is called when a promise is kept', 'outside sorts a list', 'outside keeps what a function gives back', 'outside keeps what a function gives back, and the function comes from elsewhere', 'how often outside is asked to call us', 'outside calls a function of ours, with call', 'outside calls a function of ours, with apply', 'outside calls a function of ours, for each of a list', 'outside calls a function of ours, for each of a list, under another name', 'outside calls a function of ours, as a template', 'outside calls a function of ours, as what a promise waits for', 'outside calls a function of ours, bound', 'outside calls a function of ours, made anew', 'outside calls a function of ours, as a method that calls it', 'outside calls a function of ours, which got its name by being worked out', 'outside calls a function of ours, which got there with many others', 'outside calls a function of ours, which got there by Object.assign', 'outside calls a function of ours, whose name was put together', 'outside calls a method of ours, by a name that is worked out', 'how often something from outside is called']) },
 };
 const SHOW = `\nbutton.addEventListener('click', () => { screen.textContent = 'TEXT ' + READ / UNIT; });`, HEAD = `const button = document.querySelector('#b'), screen = document.querySelector('#s');\n`;
 export const WAYS = {
@@ -269,4 +271,28 @@ for (const [name, [before, one, two, read = 'state.n']] of Object.entries(PAIRS)
   const is = (act, text) => map(make([before, act, read], 1, 1, text), act + text);
   test(how + name, () => { const old = is(one, 'Now'); assert.ok(core.plan(old, is(two, 'Now')).reasons, 'IT WAS ACCEPTED'); assert.ok(core.plan(is(two, 'Now'), old).reasons, 'IT WAS ACCEPTED the other way round'); });
   if (!less.has(name) && !read.includes('children') && !/querySelectorAll/.test(one)) test(how + name + ': another text', () => { const r = core.plan(is(one, 'Now'), is(one, 'So far')); assert.equal(r.reasons, undefined, JSON.stringify(r.reasons)); });
+}
+
+/** The same between two processes: what is sent there is a call, and what arrives is a copy. The number is kept in the background, or what it is made of in the window. */
+const BACK = `import fs from 'node:fs'; const window = midair.connect('window');\n`, SAY = `window.postMessage({ kind: 'told', n: state.n / UNIT });`, TOLD = `back.addEventListener('message', ({ data }) => { screen.textContent = 'TEXT ' + data.n; });`, CLICK = (x) => `button.addEventListener('click', () => { ${x} });`;
+export const SENT = {
+  'the number is in the message': [CLICK('back.postMessage({ add: AMOUNT });'), 'const state = { n: 0 };', `state.n += data.add; ${SAY}`],
+  'the message is the number': [CLICK('back.postMessage(AMOUNT);'), 'const state = { n: 0 };', `state.n += data; ${SAY}`],
+  'deep in the message': [CLICK('const m = { in: [] }; m.in.push({ by: AMOUNT }); back.postMessage(m);'), 'const state = { n: 0 };', `for (const x of data.in) state.n += x.by; ${SAY}`],
+  'a map in the message': [CLICK('back.postMessage(new Map([["by", AMOUNT]]));'), 'const state = { n: 0 };', `state.n += data.get('by'); ${SAY}`],
+  'the background has it': [CLICK('back.postMessage({});'), 'const state = { n: 0 };', `state.n += AMOUNT; ${SAY}`],
+  'the message itself is kept': [CLICK('back.postMessage({ n: AMOUNT });'), 'const state = { n: 0, all: [] };', `state.all.push(data); state.n = state.all.reduce((a, x) => a + x.n, 0); ${SAY}`],
+  'who gets it changes it and keeps it': [CLICK('back.postMessage({ n: 1 });'), 'const state = { n: 0, last: null };', `data.n = AMOUNT; state.last = data; state.n += state.last.n; ${SAY}`],
+  'it comes back and is kept in the window': ['let sum = 0; back.addEventListener("message", ({ data }) => { sum += data.n; });' + CLICK('back.postMessage(sum);'), 'const state = { n: 0 };', `state.n = AMOUNT; ${SAY}`],
+  'there and back and there again': [CLICK('back.postMessage({ ask: true });') + `back.addEventListener('message', ({ data }) => { if (data.ask) back.postMessage({ add: AMOUNT }); });`, 'const state = { n: 0 };', `if (data.ask) window.postMessage({ ask: true }); else { state.n += data.add; ${SAY} }`],
+  'by onmessage': [CLICK('back.postMessage({ add: AMOUNT });'), 'const state = { n: 0 };', `state.n += data.add; ${SAY}`, 'window.onmessage = async ({ data }) => { BODY };'],
+  'by a listener that is put together': [CLICK('back.postMessage({ add: AMOUNT });'), 'const state = { n: 0 }; const by = (f) => (e) => f(e.data);', `state.n += data.add; ${SAY}`, `window.addEventListener('message', by((data) => { BODY }));`],
+  'whether it is sent at all': [CLICK('if (AMOUNT > 5) back.postMessage({});'), 'const state = { n: 0 };', `state.n += 1; ${SAY}`],
+  'how often it is sent': [CLICK('for (let i = 0; i < AMOUNT; i++) back.postMessage({});'), 'const state = { n: 0 };', `state.n += 1; ${SAY}`],
+  'what was sent is used after that': ['const state = { n: 0 };' + CLICK('const m = { a: AMOUNT }; back.postMessage(m); state.n += m.a; screen.title = state.n / UNIT;'), '', 'data.a = 5;'],
+  'in a file in between': [CLICK('back.postMessage({ add: AMOUNT });'), '', `fs.writeFileSync('/n', String(Number(fs.readFileSync('/n', 'utf8')) + data.add)); window.postMessage({ kind: 'told', n: Number(fs.readFileSync('/n', 'utf8')) / UNIT });`],
+};
+for (const [name, [front, start, body, way = `window.addEventListener('message', async ({ data }) => { BODY });`]] of Object.entries(SENT)) {
+  const made = (amount, unit, text, build) => { const t = { window: `const back = midair.connect('background');\n${HEAD}${front}\n${TOLD}`, background: `${BACK}${start}\n${way.replace('BODY', () => body)}` }; for (const r in t) t[r] = t[r].replaceAll('AMOUNT', amount).replaceAll('UNIT', unit).replaceAll('TEXT', text); return core.map(core.ask(10, link(programs(Object.keys(t).map((role) => ({ role, text: t[role], html: '<p></p>' }))), { app: 'sent', build }))[1]); };
+  test(`sent: ${name}`, () => { const a = made('1', '1', 'n', 'A'); assert.ok(core.plan(a, made('100', '100', 'n', 'B')).reasons, 'another unit goes in'); assert.equal(core.plan(a, made('1', '1', 'many', 'C')).reasons, undefined, JSON.stringify(core.plan(a, made('1', '1', 'many', 'C')).reasons?.slice(0, 5))); });
 }

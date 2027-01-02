@@ -92,7 +92,7 @@ def cells (l : Look) (sites : Array Name) (given_ : Array Bool) : Array Cell := 
       | .get .. | .take .. | .send .. => for n in (l.eff f i).needs do if n < s.has.size then looked := looked.set! n true
       | _ => pure ()
   for o in [0:s.objs.size] do
-    let known := (s.out[o]?).getD false
+    let known := s.isOut o
     let keep := (keeps[o]?).getD false
     if !known && !keep then continue
     for (k, at_) in (s.fields[o]?).getD [] do

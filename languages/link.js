@@ -5,7 +5,7 @@
 // both something that things are put into and taken out of.
 import { createHash } from 'node:crypto';
 
-const OPS = { const: 'rt', move: 'rr', work: 'rt*', make: 'rt', func: 'rf*', held: 'rn', get: 'rrt', put: 'rtr', take: 'rrr', fill: 'rrr', read: 'rv', write: 'vr', call: 'rf+', send: 'rrt+', apply: 'rr+', ask: 'rt+', branch: 'rl', jump: 'l', ret: 'r', fail: 'r', wait: '', mix: 'rt*' }, NUM = Object.fromEntries(Object.keys(OPS).map((k, i) => [k, i]));
+const OPS = { const: 'rt', move: 'rr', work: 'rt*', make: 'rt', func: 'rf*', held: 'rn', get: 'rrt', put: 'rtr', take: 'rrr', fill: 'rrr', read: 'rv', write: 'vr', call: 'rf+', send: 'rrt+', apply: 'rr+', ask: 'rt+', branch: 'rl', jump: 'l', ret: 'r', fail: 'r', wait: '', mix: 'rt*', nth: 'rrrt' }, NUM = Object.fromEntries(Object.keys(OPS).map((k, i) => [k, i]));
 
 /** What something in a library does to what it is called on (`0`) and with. Steps of a function with that many parameters. */
 export const kinds = {
@@ -123,10 +123,12 @@ export function link(p, { app, build }) {
 function whole(p) {
   const fns = [...p.fns], vars = [...p.vars ?? []], fnAt = new Map(fns.map((f, i) => [f.name, i])), varAt = new Map(vars.map((v, i) => [v.name, i]));
   const made = new Set(['new', 'copy', 'each']), kin = (own) => p.kin?.[own] ?? ['list', p.classes?.pair ? 'pair' : 'list', 'map'];
-  const lib = (kind, name, n) => { const id = `${name}/${kind}/${n}`; if (!fnAt.has(id)) { if (!kinds[kind]) throw new Error('midair: no kind ' + kind); fnAt.set(id, fns.length); fns.push({ name: id, quiet: true, params: n, code: kinds[kind](n, made.has(kind) ? name.split('.')[0] : name, kin(name.split('.')[0]), name.split('.')[0]) }); } return id; };
+  // With `#` after the kind, what is gone through is a list, of which only the numbered places count.
+  const nth = (s) => s[0] === 'take' ? ['nth', ...s.slice(1), '[#'] : s, like = (kind, ...l) => { const k = kind.replace('#', ''); if (!kinds[k]) throw new Error('midair: no kind ' + k); const c = kinds[k](...l); return k === kind ? c : c.map(nth); };
+  const lib = (kind, name, n) => { const id = `${name}/${kind}/${n}`; if (!fnAt.has(id)) { fnAt.set(id, fns.length); fns.push({ name: id, quiet: true, params: n, code: like(kind, n, made.has(kind.replace('#', '')) ? name.split('.')[0] : name, kin(name.split('.')[0]), name.split('.')[0]) }); } return id; };
   const said = new Set(fns.flatMap((x) => x.code.filter((s) => s[0] === 'send').map((s) => s[3])));
   // Classes of the library: what can be called on something that it made. Each is an object that is there from the beginning.
-  for (const [name, methods] of Object.entries(p.classes ?? {})) { vars.push({ name }); varAt.set(name, vars.length - 1); const code = [['make', 0, 'class']]; if (methods['(items)']) code.push(['put', 0, '(items)', 0]); for (const [m, what] of Object.entries(methods)) { if (!said.has(m) || m === '(items)') continue; const [kind, n = 1] = what.split('/'); code.push(['func', 1, lib(kind, `${name}.${m}`, +n)], ['put', 0, m, 1]); } code.push(['write', name, 0], ['ret', 0]); fnAt.set(name + '/start', fns.length); fns.push({ name: name + '/start', params: 0, start: true, quiet: true, code }); }
+  for (const [name, methods] of Object.entries(p.classes ?? {})) { vars.push({ name }); varAt.set(name, vars.length - 1); const code = [['make', 0, 'class']]; if (methods['(items)']) code.push(['put', 0, '(items)', 0]); for (const [m, what] of Object.entries(methods)) { if (!said.has(m) || m === '(items)') continue; const [kind, n = 1] = what.split('/'); code.push(['func', 1, lib(p.numbered?.includes(name) ? kind + '#' : kind, `${name}.${m}`, +n)], ['put', 0, m, 1]); } code.push(['write', name, 0], ['ret', 0]); fnAt.set(name + '/start', fns.length); fns.push({ name: name + '/start', params: 0, start: true, quiet: true, code }); }
   for (let i = 0; i < fns.length; i++) fns[i] = { ...fns[i], code: fns[i].code.map((s) => s[0] === 'lib' ? ['call', s[1], lib(s[2], s[3], s.length - 4), ...s.slice(4)] : s) };
   return { role: p.role ?? p.roles?.[0] ?? 'server', fns, vars, fnAt, varAt, asks: p.asks ?? {} };
 }

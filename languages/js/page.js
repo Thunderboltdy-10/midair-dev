@@ -21,7 +21,7 @@ export const asks = {
   ...ask('getItem', ['storage']), ...ask('setItem removeItem', [], ['storage'], { calm: 0 }), ...ask('pushState replaceState', [], ['address'], { calm: 0 }), ...ask('assign reload', [], ['address']),
   ...ask('alert', [], ['output']), ...ask('confirm prompt', ['others'], ['output']), ...ask('matchMedia', ['styles']),
   ...ask('requestAnimationFrame requestIdleCallback', [], ['timers'], { ...takes, timer: 1 }), ...ask('cancelAnimationFrame cancelIdleCallback', [], ['timers']),
-  'new EventSource': { looks: 1, calm: 1, writes: ['others'] }, 'new WebSocket': { looks: 1, calm: 1, writes: ['others'] }, 'new AbortController': { looks: 1, calm: 1 }, 'new FormData': { looks: 1, calm: 1, reads: ['tree', 'value', 'attributes'] }, 'new Image': { looks: 1, calm: 1 }, 'new Event': { looks: 1, calm: 1 }, 'new Blob': { looks: 1, calm: 1 },
+  'new EventSource': { looks: 1, calm: 1, writes: ['others'] }, 'new WebSocket': { looks: 1, calm: 1, writes: ['others'] }, 'new AbortController': { looks: 1, calm: 1 }, 'new FormData': { looks: 1, calm: 1, reads: ['tree', 'value', 'attributes'] }, 'new Image': { looks: 1, calm: 1 }, 'new Event': { looks: 1, calm: 1 }, 'new CustomEvent': { calm: 1 }, 'new EventTarget': { looks: 1, calm: 1 }, 'new Blob': { looks: 1, calm: 1 },
   'new MutationObserver': { calm: 1, later: 1, writes: ['listeners'] }, 'new ResizeObserver': { calm: 1, later: 1, writes: ['listeners'] }, 'new IntersectionObserver': { calm: 1, later: 1, writes: ['listeners'] }, ...ask('observe unobserve disconnect', [], ['listeners'], takes),
   'fetch': { looks: 1, reads: ['others'], writes: ['others'] }, ...ask('abort', [], ['others']), ...ask('send', [], ['others'], { calm: 0 }),
 };
@@ -40,6 +40,9 @@ export const gets = {
 };
 /** What is in a list to choose from, or in a field of several lines, can be what its `value` is. So that depends on more where a page has one of these. */
 export const filled = /<(textarea|select|output)|['"`](textarea|select|option|output)\b/i;
+/** Where the page begins with a field of several lines and nothing else of this kind, it is enough that nobody puts anything in there but its `value`. The page looks after that itself while it
+ * runs (`fields` in js/agent.js): if somebody does, nothing goes in any more until the next start. */
+export const watched = (text, html) => html !== undefined && /<textarea\b/i.test(html) && !/<(select|output|option)\b/i.test(html) && !filled.test(text) && !pieces.some((k) => text.includes(k));
 export const filledGets = all('value selectedIndex selectedOptions', ['value', 'attributes', 'tree', 'text']);
 /** What is only read by whoever looks at the page. */
 export const shown = ['textContent', 'innerText', 'document.title'];
@@ -48,6 +51,8 @@ export const empties = ['textContent', 'innerText', 'innerHTML', 'outerHTML'];
 /** Who can have a piece of text in hand, and not only what it is in, has one of these names. Otherwise `data` is what came with a message. */
 export const pieces = ['childNodes', 'firstChild', 'lastChild', 'nextSibling', 'previousSibling', 'createTextNode', 'createTreeWalker', 'createComment', 'splitText', 'anchorNode', 'focusNode', 'startContainer', 'endContainer', 'commonAncestorContainer', 'getSelection', 'MutationObserver'];
 export const pieceGets = all('data', ['text', 'tree', 'title']);
+/** What has one of these can have the document itself in hand without its name being written there. Then any `title` can be that of the window. */
+export const loose = /ownerDocument|contentDocument|getRootNode|[.\]]\s*document\b|\bdocument\b(?!\s*\??\.)|\b(target|currentTarget|srcElement|composedPath|this|event)\b/, looseGets = { title: ['attributes', 'title'] }, looseSets = { title: ['attributes', 'value', 'title'] };
 export const sets = {
   ...all('textContent innerText text nodeValue data', ['text']), ...all('innerHTML outerHTML', [...ALL, 'styles']), ...all('value checked selectedIndex valueAsNumber', ['value']), ...all('className', ['classes', 'attributes']), ...all('cssText', ['styles', 'attributes']),
   'document.title': ['title'], ...all('selectionStart selectionEnd scrollTop scrollLeft', ['place']), ...all('location hash search pathname', ['address']),

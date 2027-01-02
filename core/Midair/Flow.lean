@@ -39,13 +39,16 @@ structure Flow where
   fields : Array (List (Key × Nat))
   /-- Which object each step makes. -/
   maker : Std.HashMap Nat Nat
-  out : Array Bool
+  /-- The processes in which somebody outside has each object in hand. What is sent to another process is a copy there, and only what belongs to this process can change it. -/
+  out : Array (List Nat)
   /-- Functions that somebody outside can call. -/
   open_ : Array Bool
   /-- The objects that each function is. -/
   sites : Array (List Nat)
   /-- Which functions each step can begin, and whether it can lead outside. -/
   calls : Std.HashMap Nat (List Nat × Bool)
+  /-- The processes in which somebody is asked whom nobody has described. He can put something else into whatever he gets at, also functions in the place of ours. Those that are described do not. -/
+  strange : List Nat := []
   grew : Bool
   /-- Everything that is called by a name has been looked for, so that what is not there can be taken for something outside. -/
   sure : Bool
@@ -59,6 +62,7 @@ abbrev M := StateM Flow
 
 def Flow.key (p : Program) (t : Nat) : Key := if p.text t == "^".toUTF8.toList then upKey else if p.text t == "*".toUTF8.toList then anyKey else t + 2
 /-- A field whose name begins with a dot is not used from outside. A binding gives such names to what only the program itself can mean. -/
+def Flow.keyOf (p : Program) (t : Option Nat) : Key := t.elim anyKey (Flow.key p)
 def closed (p : Program) (k : Key) : Bool := k ≥ 2 && match p.text (k - 2) with | 46 :: _ => true | _ => false
 /-- Names that begin with `[` are for what is in something, like the entries of a list, and can be worked out. Others are written in the program. -/
 def item (p : Program) (k : Key) : Bool := k == anyKey || k ≥ 2 && match p.text (k - 2) with | 91 :: _ => true | _ => false
@@ -92,17 +96,21 @@ def start (p : Program) : Flow := Id.run do
   let retAt := at_ + p.vars.size
   let total := retAt + p.fns.size
   return { objs, maker, base, size, has := (List.replicate total []).toArray, varAt, retAt, fieldAt := {}, fields := (List.replicate objs.size []).toArray,
-           out := (List.replicate objs.size false).toArray.set! 0 true, open_ := p.fns.map (·.root), sites, calls := {}, grew := false, sure := false,
+           out := (List.replicate objs.size []).toArray.set! 0 (dedup (p.fns.toList.map (·.role))), open_ := p.fns.map (·.root), sites, calls := {}, grew := false, sure := false,
            said := (p.asks.toList.filter fun a => a.there && a.plain).map fun a => (a.role, a.text + 2),
            items := match p.texts.findIdx? (· == "(items)".toUTF8.toList) with | some t => t + 2 | none => 0 }
 
 def Flow.of (s : Flow) (o : Nat) : List (Key × Nat) := (s.fields[o]?).getD []
-def Flow.isOut (s : Flow) (o : Nat) : Bool := (s.out[o]?).getD false
+def Flow.isOut (s : Flow) (o : Nat) : Bool := !((s.out[o]?).getD []).isEmpty
+def Flow.outIn (s : Flow) (role o : Nat) : Bool := ((s.out[o]?).getD []).contains role
+/-- Can something be in here that nobody knows of? -/
+def Flow.odd (s : Flow) (o : Nat) : Bool := ((s.out[o]?).getD []).any s.strange.contains
 /-- Is there nothing in this but things that are put in? Then a name that somebody wrote down is none of them, only a number is. -/
 def Flow.isList (s : Flow) (o : Nat) : Bool := s.items != 0 && (s.of o).any fun (j, at_) => j == upKey && ((s.has[at_]?).getD []).any fun c => (s.of c).any (·.1 == s.items)
-/-- The fields that somebody can mean who has this name and something from outside: what was put there, and everything that got there. -/
-def Flow.beyond (p : Program) (s : Flow) (k : Key) : List (Nat × Key × Nat) :=
-  (List.range s.objs.size).flatMap fun o => if !s.isOut o then [] else ((s.of o).filter fun (j, _) => j == k || same p j k && !(j == anyKey && k != anyKey && s.isList o && !numeric p k)).map fun (j, at_) => (o, j, at_)
+/-- The fields that somebody can mean who has this name and something from outside: what was put there, and everything that got there. With `role`, only what this process can get at itself. Who looks
+  can also have a copy of what another process has, so that this is for whoever changes something. -/
+def Flow.beyond (p : Program) (s : Flow) (k : Key) (role : Option Nat := none) : List (Nat × Key × Nat) :=
+  (List.range s.objs.size).flatMap fun o => if !(match role with | some r => s.outIn r o | none => s.isOut o) then [] else ((s.of o).filter fun (j, _) => j == k || same p j k && !(j == anyKey && k != anyKey && s.isList o && !numeric p k)).map fun (j, at_) => (o, j, at_)
 
 def look (n : Nat) : M (List Nat) := do return ((← get).has[n]?).getD []
 def add (n : Nat) (l : List Nat) : M Unit := do
@@ -146,15 +154,15 @@ def load (p : Program) (l : List Nat) (k : Key) : M (List Nat × List Nat) := do
     let mut r := both_ [0] own
     for (_, _, at_) in s.beyond p k do r := both_ r (← look at_)
     return (r, behind)
-  if l.any s.isOut then
+  if l.any s.odd then
     let mut r := both_ [0] own
     for (j, at_) in s.of 0 do if same p j k then r := both_ r (← look at_)
     return (r, behind)
   return (own, behind)
 
-def escape (l : List Nat) : M Unit := do
+def escape (role : Nat) (l : List Nat) : M Unit := do
   for o in l do
-    if !((← get).out[o]?).getD true then modify fun s => { s with out := s.out.set! o true, grew := true }
+    if !(← get).outIn role o then modify fun s => { s with out := s.out.modify o (role :: ·), grew := true }
 
 def enter (p : Program) (f at_ d g : Nat) (self : Option (List Nat)) (args : List Arg) : M Unit := do
   let fn := p.fn g
@@ -169,16 +177,32 @@ def enter (p : Program) (f at_ d g : Nat) (self : Option (List Nat)) (args : Lis
       i := i + 1
     else match fn.names.findIdx? (· + 1 == name) with
       | some j => add (← reg g j) v
-      | none => escape v
+      | none => escape fn.role v
   add (← reg f d) (← look ((← get).retAt + g))
   let k := f * 1048576 + at_
   modify fun s => match s.calls[k]? with
     | some (l, o) => if l.contains g then s else { s with calls := s.calls.insert k (both_ [g] l, o), grew := true }
     | none => { s with calls := s.calls.insert k ([g], false), grew := true }
 
-/-- A step that leads outside: everything it gives can be used there from now on. -/
-def leave (p : Program) (looks : Array Bool) (f at_ d t : Nat) (args : List Nat) : M Unit := do
-  if !(looks[p.askAt f t]?).getD false then for r in args do escape (← look (← reg f r))
+/-- Can a function of the program be found from here? What belongs to a library of the language is none. -/
+def calls_ (p : Program) (s : Flow) : Nat → List Nat → List Nat → Bool
+  | 0, _, _ => true
+  | _ + 1, [], _ => false
+  | n + 1, o :: l, seen =>
+    if o == 0 || seen.contains o then calls_ p s n l seen else
+    if (((s.objs[o]?).bind (·.is)).map fun g => !(p.fn g).quiet).getD false then true else
+    calls_ p s n ((s.of o).foldl (fun l (_, at_) => ((s.has[at_]?).getD []) ++ l) l) (o :: seen)
+def Flow.fuel_ (s : Flow) : Nat := s.has.foldl (fun n l => n + l.length + 1) 16
+
+/-- A step that leads outside: everything it gives can be used there from now on. Who only looks keeps nothing. Who only looks and calls functions later keeps these, and that in which there are some. -/
+def leave (p : Program) (looks : Array (Option (Bool × Bool))) (f at_ d t : Nat) (args : List Nat) : M Unit := do
+  let known := (looks[p.askAt f t]?).getD none
+  if known.isNone && !(← get).strange.contains (p.fn f).role then modify fun s => { s with strange := (p.fn f).role :: s.strange, grew := true }
+  let (only, later) := known.getD (false, false)
+  if !only then for r in args do escape (p.fn f).role (← look (← reg f r))
+  else if later then for r in args do
+    let s ← get
+    escape (p.fn f).role ((← look (← reg f r)).filter fun o => o != 0 && calls_ p s s.fuel_ [o] [])
   add (← reg f d) [0]
   let k := f * 1048576 + at_
   modify fun s => match s.calls[k]? with
@@ -190,7 +214,7 @@ def whole : List Nat := "()".toUTF8.toList.map UInt8.toNat
 def callKey (p : Program) (text : String) : Option Key := (p.texts.findIdx? (· == text.toUTF8.toList)).map (· + 2)
 
 /-- Calls whatever these are. -/
-def begin_ (p : Program) (looks : Array Bool) (own self : Option Key) (f at_ d t : Nat) (args : List Arg) : List Nat → Option (List Nat) → M Unit := fun l me => do
+def begin_ (p : Program) (looks : Array (Option (Bool × Bool))) (own self : Option Key) (f at_ d t : Nat) (args : List Arg) : List Nat → Option (List Nat) → M Unit := fun l me => do
   for x in l do
     if x == 0 then leave p looks f at_ d t (args.map (·.1)) else
     match ((← get).objs[x]?).bind (·.is) with
@@ -202,9 +226,9 @@ def begin_ (p : Program) (looks : Array Bool) (own self : Option Key) (f at_ d t
         for y in (← load p [x] k).1 do if let some g := ((← get).objs[y]?).bind (·.is) then any := true; enter p f at_ d g none args
       if let some k := self then if !any then
         for y in (← load p [x] k).2 do if let some g := ((← get).objs[y]?).bind (·.is) then any := true; enter p f at_ d g (some [x]) args
-      if !any && (← get).sure then escape [x]; leave p looks f at_ d t (args.map (·.1))
+      if !any && (← get).sure then escape (p.fn f).role [x]; leave p looks f at_ d t (args.map (·.1))
 
-def step (p : Program) (looks theres : Array Bool) (own self : Option Key) (f i : Nat) (ins : Ins) : M Unit := do
+def step (p : Program) (looks : Array (Option (Bool × Bool))) (theres : Array Bool) (own self : Option Key) (f i : Nat) (ins : Ins) : M Unit := do
   match ins with
   | .move d a => add (← reg f d) (← look (← reg f a))
   | .make d _ | .func d _ _ =>
@@ -215,7 +239,7 @@ def step (p : Program) (looks theres : Array Bool) (own self : Option Key) (f i 
         for a in holds do add (← field p o (Flow.holdKey p j)) (← look (← reg f a)); j := j + 1
   | .held d j => for o in ((← get).sites[f]?).getD [] do add (← reg f d) (← look (← field p o (Flow.holdKey p j)))
   | .get d o t => let (a, b) ← load p (← look (← reg f o)) (Flow.key p t); add (← reg f d) (both_ a b)
-  | .take d o _ => let (a, b) ← load p (← look (← reg f o)) anyKey; add (← reg f d) (both_ a b)
+  | .take d o _ t => let (a, b) ← load p (← look (← reg f o)) (Flow.keyOf p t); add (← reg f d) (both_ a b)
   | .put o t a => store (← look (← reg f o)) (Flow.key p t) (← look (← reg f a))
   | .fill o _ a => store (← look (← reg f o)) anyKey (← look (← reg f a))
   | .read d g => add (← reg f d) (← look ((← get).varAt + g))
@@ -232,7 +256,7 @@ def step (p : Program) (looks theres : Array Bool) (own self : Option Key) (f i 
         begin_ p looks own self f i d t args (mine.filter fun y => (((s.objs[y]?).bind (·.is)).isSome)) (some [0])
       else
       let (a, b) ← load p [x] (Flow.key p t)
-      if a.isEmpty && b.isEmpty && (← get).sure then escape [x]; leave p looks f i d t (args.map (·.1))
+      if a.isEmpty && b.isEmpty && (← get).sure then escape (p.fn f).role [x]; leave p looks f i d t (args.map (·.1))
       -- What an object has itself gets the object only if it says that it wants it.
       let (wants, others) := (← get) |> fun s => a.partition fun y => match ((s.objs[y]?).bind (·.is)) with | some g => (p.fn g).this | none => false
       begin_ p looks own self f i d t args others none
@@ -243,7 +267,7 @@ def step (p : Program) (looks theres : Array Bool) (own self : Option Key) (f i 
       if let some (o, _) := args.head? then if !(← look (← reg f o)).contains 0 then return
     leave p looks f i d t (args.map (·.1))
   | .ret a => add ((← get).retAt + f) (← look (← reg f a))
-  | .fail a => escape (← look (← reg f a))
+  | .fail a => escape (p.fn f).role (← look (← reg f a))
   | .mix d _ args => for a in args do add (← reg f d) (← look (← reg f a))
   | .const .. | .work .. | .branch .. | .jump .. | .wait => pure ()
 where
@@ -251,34 +275,36 @@ where
     for x in l do
       if x == 0 then
         let at_ ← field p 0 k
-        if !(← get).said.contains ((p.fn f).role, k) then escape v; add at_ v
-        for (_, _, at_) in (← get).beyond p k do add at_ v
+        if !(← get).said.contains ((p.fn f).role, k) then escape (p.fn f).role v; add at_ v
+        for (_, _, at_) in (← get).beyond p k (some (p.fn f).role) do add at_ v
       else add (← field p x k) v
 
-def looksOf (p : Program) : Array Bool := p.table false (·.looks)
+def looksOf (p : Program) : Array (Option (Bool × Bool)) := p.table none fun a => some (a.looks, a.later)
 
 def theresOf (p : Program) : Array Bool := p.table false (·.there)
 
-def round (p : Program) (looks theres : Array Bool) : M Unit := do
+def round (p : Program) (looks : Array (Option (Bool × Bool))) (theres : Array Bool) : M Unit := do
   let own := callKey p "()"
   let self := callKey p "(self)"
   modify fun s => { s with grew := false }
-  for f in [0:p.fns.size] do
+  -- What the library always has comes first, because by its class it is known what a list is.
+  let (first, rest) := (List.range p.fns.size).partition fun f => (p.fn f).start && (p.fn f).quiet
+  for f in first ++ rest do
     let fn := p.fn f
     if ((← get).open_[f]?).getD true then
       for r in [0:fn.params] do add (← reg f r) [0]
-      escape (← look ((← get).retAt + f))
+      escape fn.role (← look ((← get).retAt + f))
     for (_, _, _, r) in fn.tries do add (← reg f r) [0]
     for i in [0:fn.code.size] do step p looks theres own self f i ((fn.code[i]?).getD .wait)
   -- What is outside can be looked into.
   let s ← get
   for o in [1:s.objs.size] do
-    if (s.out[o]?).getD false then
-      for (k, at_) in (s.fields[o]?).getD [] do if !closed p k then escape (← look at_)
+    if s.isOut o then
+      for (k, at_) in (s.fields[o]?).getD [] do if !closed p k then for r in (s.out[o]?).getD [] do escape r (← look at_)
       if let some g := (s.objs[o]?).bind (·.is) then
         if !(p.fn g).quiet && !((← get).open_[g]?).getD true then modify fun s => { s with open_ := s.open_.set! g true, grew := true }
 
-def rounds (p : Program) (looks theres : Array Bool) : Nat → Flow → Option Flow
+def rounds (p : Program) (looks : Array (Option (Bool × Bool))) (theres : Array Bool) : Nat → Flow → Option Flow
   | 0, _ => none
   | n + 1, s => let s := (round p looks theres |>.run s).2; if s.grew then rounds p looks theres n s else if s.sure then some s else rounds p looks theres n { s with sure := true }
 

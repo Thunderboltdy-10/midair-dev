@@ -9,7 +9,7 @@ let at = 0; const fresh = async (t, o = {}) => {
   const { port } = server.address(), open = (io) => new Store(core, p('data'), p('first'), io), store = open(), up = (x = {}) => new Updater({ core, store, dir: p('data'), root: fs.readFileSync(p('first/root.json')), url: `http://127.0.0.1:${port}`, channel: 'stable', platform: 'linux-x64', fetch, ...x }); return { d, p, make, first, store, open, up, server };
 };
 test('a release is found, looked through and kept, and is what starts next', async (t) => {
-  const x = await fresh(t); assert.equal((await x.up().check(x.store.start())).result, 'same'); const b = x.make(B); assert.deepEqual(b.report.map((r) => r.waits), [["window:window.addEventListener('keydown')#1"]]);
+  const x = await fresh(t); assert.equal((await x.up().check(x.store.start())).result, 'same'); const b = x.make(B); assert.deepEqual(b.report.map((r) => r.waits), [['window:~addEventListener+3()']]);
   const r = await x.up().check(x.store.start()); assert.equal(r.result, 'ready'); assert.equal(x.store.start().sequence, 1, 'nothing is decided yet'); x.store.decide(b.build); x.store.secure(); assert.equal(x.open().start().build, b.build); x.server.close(); await assert.rejects(x.up().check(x.store.start())); assert.equal(x.open().start().build, b.build);
 });
 test('a release that cannot follow is kept, and the next one that can is taken', async (t) => { const x = await fresh(t); x.make(C); assert.equal((await x.up().check(x.store.start())).result, 'no way'); x.make(B); assert.equal((await x.up().check(x.store.start())).result, 'ready'); });

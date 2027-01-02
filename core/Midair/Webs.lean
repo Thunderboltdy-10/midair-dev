@@ -12,7 +12,7 @@ def Ins.renamed (i : Ins) (give : Nat → Nat) (look : Nat → Nat) : Ins :=
   match i with
   | .const d t => .const (give d) t | .move d a => .move (give d) (look a) | .work d t l => .work (give d) t (l.map look) | .mix d t l => .mix (give d) t (l.map look) | .make d t => .make (give d) t
   | .func d f l => .func (give d) f (l.map look) | .held d j => .held (give d) j | .get d o t => .get (give d) (look o) t | .put o t a => .put (look o) t (look a)
-  | .take d o j => .take (give d) (look o) (look j) | .fill o j a => .fill (look o) (look j) (look a) | .read d g => .read (give d) g | .write g a => .write g (look a)
+  | .take d o j t => .take (give d) (look o) (look j) t | .fill o j a => .fill (look o) (look j) (look a) | .read d g => .read (give d) g | .write g a => .write g (look a)
   | .call d f l => .call (give d) f (args l) | .send d o t l => .send (give d) (look o) t (args l) | .apply d a l => .apply (give d) (look a) (args l)
   | .ask d t l => .ask (give d) t (args l) | .branch c l => .branch (look c) l | .ret a => .ret (look a) | .fail a => .fail (look a) | .jump l => .jump l | .wait => .wait
 

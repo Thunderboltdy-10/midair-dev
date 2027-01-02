@@ -69,6 +69,14 @@ export class Agent {
   /** Something outside calls. Inside of a piece of work that runs already, it belongs to that. */
   begin(slot) { return this.j === null ? this.j = this.#begin(slot.name) : null; }
   done(j) { if (j !== null) { this.j = null; this.#at([3, j]); } }
+  /** What is in a field of several lines is only put there as its `value`, as far as the build could see. If it is not so, that is noticed here. */
+  fields() {
+    const agent = this, P = globalThis.HTMLTextAreaElement?.prototype; if (!P) return; const of = (k) => { for (let o = Object.getPrototypeOf(P); o; o = Object.getPrototypeOf(o)) { const d = Object.getOwnPropertyDescriptor(o, k); if (d) return d; } };
+    for (const k of ['textContent', 'innerText', 'innerHTML', 'nodeValue', 'defaultValue', 'append', 'prepend', 'replaceChildren', 'appendChild', 'insertBefore', 'replaceChild', 'removeChild', 'insertAdjacentHTML', 'insertAdjacentText', 'insertAdjacentElement', 'setHTMLUnsafe', 'setHTML', 'normalize']) {
+      const d = Object.getOwnPropertyDescriptor(P, k) ?? of(k); if (!d) continue; const f = d.set ?? d.value; if (typeof f !== 'function') continue;
+      const g = { [k](...l) { agent.odd({ name: `${k} of a field` }); return Reflect.apply(f, this, l); } }[k]; Object.defineProperty(P, k, d.set ? { ...d, set: g } : { ...d, value: g });
+    }
+  }
   odd(slot) { this.strange.add(slot.name); }
   /** A function that waits for things. `first` is false as soon as it has waited once: whoever called it has then gone on long ago. */
   in(slot) { if (this.j === null) return { j: this.j = this.#begin(slot.name), alone: true }; this.#at([2, this.j]); return { j: this.j, alone: false }; }

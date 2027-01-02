@@ -94,19 +94,21 @@ def found (p : Program) (s : Flow) (k : Key) : Nat → List Nat → List Nat →
 
 def places (p : Program) (s : Flow) (l : List Nat) (k : Key) : List Nat :=
   let own := found p s k (2 * s.objs.size + l.length + 4) l [] []
-  let strange := if l.contains 0 then (s.beyond p k).map (·.2.2) else if l.any s.isOut then ((s.of 0).filter fun (j, _) => same p j k).map (·.2) else []
+  let strange := if l.contains 0 then (s.beyond p k).map (·.2.2) else if l.any s.odd then ((s.of 0).filter fun (j, _) => same p j k).map (·.2) else []
   sorted (own ++ strange)
 /-- Where something is put: only in the objects themselves. -/
-def targets (p : Program) (s : Flow) (l : List Nat) (k : Key) : List Nat :=
-  sorted (l.flatMap fun o => if o == 0 then (s.beyond p k).map (·.2.2)
+def targets (p : Program) (s : Flow) (role : Nat) (l : List Nat) (k : Key) : List Nat :=
+  sorted (l.flatMap fun o => if o == 0 then (s.beyond p k (some role)).map (·.2.2)
     else match s.fieldAt[o * width p + k]? with | some n => [n] | none => [])
 
 def effect (p : Program) (s : Flow) (known : Array (Option Ask)) (topics seen_ : List Nat) (f i : Nat) (ins : Ins) : Eff :=
   let r := fun x => (s.base[f]?).getD 0 + x
   let at_ := s.has.size
   let topic := fun t => at_ + t
-  -- What is only shown to somebody is not read by what nobody has described.
-  let every := ((topics.filter fun t => !seen_.contains t).map topic) ++ [at_ + p.texts.size]
+  -- What nobody has described can read and change everything that is known of the outside, and that which nobody has named.
+  let every := (topics.map topic) ++ [at_ + p.texts.size]
+  -- Who is known to begin whatever waits for it, such as a click, does not look at what is only shown.
+  let most := ((topics.filter fun t => !seen_.contains t).map topic) ++ [at_ + p.texts.size]
   let (gos, out) := s.called f i
   let args := fun (l : List Arg) (self : Option Nat) => gos.flatMap fun g =>
     let fn := p.fn g
@@ -120,7 +122,9 @@ def effect (p : Program) (s : Flow) (known : Array (Option Ask)) (topics seen_ :
     let k := (known[p.askAt f t]?).getD none
     let later := (k.map (·.later)).getD false
     let fn := fun o => later && (((s.objs[o]?).bind (·.is)).isSome)
-    let (ps, os) := contents p s false true (fuel s) ((union (l.map fun a => s.at' (r a))).filter fun o => !fn o) (Array.replicate s.objs.size false) [] []
+    -- Where a field of something outside is looked at or changed, what the program put into other fields of it does not matter. The names of what it reads say what does.
+    let given := if (k.map (·.there)).getD false then l.drop 1 else l
+    let (ps, os) := contents p s false true (fuel s) ((union (given.map fun a => s.at' (r a))).filter fun o => !fn o) (Array.replicate s.objs.size false) [] []
     -- What belongs to a library of the language is the same for everybody, and nobody outside puts something else there.
     let fixed := os.flatMap fun o => match s.objs[o]? with | some x => if (p.fn x.fn).quiet && (p.fn x.fn).start then (s.of o).map (·.2) else [] | none => []
     let ps := if fixed.isEmpty then ps else ps.filter fun n => !fixed.contains n
@@ -130,8 +134,8 @@ def effect (p : Program) (s : Flow) (known : Array (Option Ask)) (topics seen_ :
     let runs := ((if any then os ++ (List.range s.objs.size).filter s.isOut else if later then [] else os).filterMap fun o => ((s.objs[o]?).bind (·.is))).filter fun g => !(p.fn g).quiet && (p.fn g).role == (p.fn f).role
     let (fs, ts) := if (k.map (·.timer)).getD false then l.partition (fun a => !(s.at' (r a)).isEmpty) else (l, [])
     { e with out := true, times := ts.map r, strange := k.isNone, shown := (k.map (·.shown)).getD false, keeps := (match k with | some k => if k.later then k.writes.map topic else [] | none => []), gos := sorted (e.gos ++ runs), risky := !(k.map (·.calm)).getD false,
-             needs := e.needs ++ fs.map r ++ ps ++ (match k with | some k => if k.reads.any (fun t => (p.text t) == "*".toUTF8.toList) then every else k.reads.map topic | none => every),
-             gives := e.gives ++ (match k with | some k => (if k.writes.any (fun t => (p.text t) == "*".toUTF8.toList) then every else k.writes.map topic) ++ (if k.looks then [] else ps) | none => every ++ ps) }
+             needs := e.needs ++ fs.map r ++ ps ++ (match k with | some k => if k.reads.any (fun t => (p.text t) == "*".toUTF8.toList) then most else k.reads.map topic | none => every),
+             gives := e.gives ++ (match k with | some k => (if k.writes.any (fun t => (p.text t) == "*".toUTF8.toList) then most else k.writes.map topic) ++ (if k.looks then [] else ps) | none => every ++ ps) }
   let base : Eff := { gives := (ins.gives.map r).toList, needs := ins.looks.map r, dst := ins.gives.map r, own := gos }
   match ins with
   | .func _ g holds =>
@@ -141,10 +145,10 @@ def effect (p : Program) (s : Flow) (known : Array (Option Ask)) (topics seen_ :
     { base with gives := base.gives ++ hs, needs := [], binds := (List.zip (List.range holds.length) holds).filterMap fun (j, a) => (s.fieldAt[o * width p + Flow.holdKey p j]?).map (·, r a) }
   | .held _ j => { base with needs := ((s.sites[f]?).getD []).filterMap fun o => s.fieldAt[o * width p + Flow.holdKey p j]? }
   | .get _ o t => { base with needs := base.needs ++ places p s (s.at' (r o)) (Flow.key p t) }
-  | .take _ o _ => { base with needs := base.needs ++ places p s (s.at' (r o)) anyKey }
+  | .take _ o _ t => { base with needs := base.needs ++ places p s (s.at' (r o)) (Flow.keyOf p t) }
   | .work _ _ l | .mix _ _ l => { base with needs := base.needs ++ (contents p s true false (fuel s) (union (l.map fun a => s.at' (r a))) (Array.replicate s.objs.size false) [] []).1 }
-  | .put o t _ => { base with gives := targets p s (s.at' (r o)) (Flow.key p t), lost := (s.at' (r o)).isEmpty }
-  | .fill o _ _ => { base with gives := targets p s (s.at' (r o)) anyKey, lost := (s.at' (r o)).isEmpty }
+  | .put o t _ => { base with gives := targets p s (p.fn f).role (s.at' (r o)) (Flow.key p t), lost := (s.at' (r o)).isEmpty }
+  | .fill o _ _ => { base with gives := targets p s (p.fn f).role (s.at' (r o)) anyKey, lost := (s.at' (r o)).isEmpty }
   | .read _ g => { base with needs := [s.varAt + g] }
   | .write g _ => { base with gives := [s.varAt + g] }
   | .call _ _ l => { base with needs := [], gos, binds := args l none }
@@ -385,7 +389,7 @@ def Look.write (l : Look) (names : Named) (s : State) (f i : Nat) (n : Names) : 
   | .held d j => let (y, n) := into d n; (y ++ str "held " ++ digits j, n)
   | .get d o x => let (z, n) := reg true o n; let (y, n) := into d n; (y ++ z ++ [46] ++ t x, n)
   | .put o x a => let (z, n) := regs [(true, o), (true, a)] n; (str "put ." ++ t x ++ z, n)
-  | .take d o a => let (z, n) := regs [(true, o), (true, a)] n; let (y, n) := into d n; (y ++ str "take" ++ z, n)
+  | .take d o a _ => let (z, n) := regs [(true, o), (true, a)] n; let (y, n) := into d n; (y ++ str "take" ++ z, n)
   | .fill o a b => let (z, n) := regs [(true, o), (true, a), (true, b)] n; (str "fill" ++ z, n)
   | .read d g => let (y, n) := into d n; (y ++ [36] ++ t ((l.p.vars[g]?).getD default).1, n)
   | .write g a => let (z, n) := reg true a n; (36 :: t ((l.p.vars[g]?).getD default).1 ++ [61] ++ z, n)
