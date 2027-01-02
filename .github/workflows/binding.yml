@@ -1,7 +1,7 @@
 name: binding
 on:
-  push: { paths: ["js/**", "core/out/**", "examples/editor/**", "examples/todo/**", "test/binding/**", "test/desktop/**", "package-lock.json", ".github/workflows/binding.yml"] }
-  pull_request: { paths: ["js/**", "core/out/**", "examples/editor/**", "examples/todo/**", "test/binding/**", "test/desktop/**", "package-lock.json", ".github/workflows/binding.yml"] }
+  push: { paths: ["js/**", "languages/*.js", "languages/js/**", "core/out/**", "examples/editor/**", "examples/todo/**", "test/binding/**", "test/desktop/**", "package-lock.json", ".github/workflows/binding.yml"] }
+  pull_request: { paths: ["js/**", "languages/*.js", "languages/js/**", "core/out/**", "examples/editor/**", "examples/todo/**", "test/binding/**", "test/desktop/**", "package-lock.json", ".github/workflows/binding.yml"] }
   workflow_dispatch:
 concurrency: { group: "${{ github.workflow }}-${{ github.ref }}", cancel-in-progress: true }
 permissions: { contents: read }

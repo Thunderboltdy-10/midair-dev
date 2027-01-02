@@ -117,7 +117,7 @@ def cells (l : Look) (sites : Array Name) (given_ : Array Bool) : Array Cell × 
 def entered (l : Look) : List Nat := Id.run do
   let p := l.p
   let own := fun f => ((l.effs[f]?).getD #[]).toList.flatMap (·.own)
-  let inner := l.reach (fun e => e.own.filter fun g => (p.fn g).quiet || (p.fn g).foreign) (l.effs.foldl (fun n a => n + a.foldl (fun n e => n + e.own.length) 1) 2 + p.fns.size) ((List.range p.fns.size).filter fun f => (p.fn f).foreign) []
+  let inner := l.reach (fun e => e.own.filter fun g => (p.fn g).quiet || (p.fn g).foreign) (l.effs.foldl (fun n a => n + a.foldl (fun n e => n + e.own.length) 1) 2 + p.fns.size) ((List.range p.fns.size).filter fun f => (p.fn f).foreign) (Array.replicate p.fns.size false) []
   return (sorted (inner.flatMap own)).filter fun g => !((p.fn g).quiet || (p.fn g).foreign)
 
 def whole (l : Look) (names : Named) (f : Nat) : Name :=
@@ -138,10 +138,92 @@ def reached (l : Look) : Array Bool := Id.run do
   for x in [0:n] do
     if (l.p.fn x).start || (l.s.open_[x]?).getD true then for f in l.reachOf x do r := r.set! f true
   return r
+/-- Where nothing is, it has to be known why: it is what a plain value is, or what is in something where nobody has put anything. Everything else is something that could not be followed. This gives the
+  steps of each function that do something with such a thing. It is for languages that say what can be done with what, because in others, this is asked of every step. -/
+def gaps (l : Look) (reached : Array Bool) : Array (List Nat) := Id.run do
+  let p := l.p
+  let s := l.s
+  let n := p.fns.size
+  let empty := fun x => (s.at' x).isEmpty
+  let mut ok := Array.replicate s.has.size false
+  -- What nobody ever writes is nothing.
+  let mut written := Array.replicate s.has.size false
+  for f in [0:n] do
+    let r := fun x => (s.base[f]?).getD 0 + x
+    for i in (p.fn f).code do
+      for d in i.gives do written := written.set! (r d) true
+      match i with | .write g _ => written := written.set! (s.varAt + g) true | _ => pure ()
+    for x in [0:(p.fn f).params] do written := written.set! (r x) true
+    for (a, b, _, c) in (p.fn f).tries do
+      if (List.range (b - a)).any fun k => match ((p.fn f).code[a + k]?) with | some (.fail _) => true | _ => false then written := written.set! (r c) true
+  -- The same for what is in something, where nobody who is ever called puts anything.
+  for f in [0:n] do
+    if (reached[f]?).getD true then
+      let fn := p.fn f
+      let r := fun x => (s.base[f]?).getD 0 + x
+      for i in [0:fn.code.size] do
+        for x in match (fn.code[i]?).getD .wait with
+          | .put o t _ => targets p s fn.role (s.at' (r o)) (Flow.key p t)
+          | .fill o _ _ => targets p s fn.role (s.at' (r o)) anyKey
+          | .func _ _ holds => let o := (s.maker[f * 1048576 + i]?).getD 0; (List.range holds.length).filterMap fun j => s.fieldAt[o * width p + Flow.holdKey p j]?
+          | _ => [] do written := written.set! x true
+  for x in [s.retAt + 2 * n:s.has.size] do if !(written[x]?).getD true then ok := ok.set! x true
+  for x in [0:s.retAt] do if !(written[x]?).getD true then ok := ok.set! x true
+  for f in [0:n] do if !(p.fn f).code.any (fun | .ret _ => true | _ => false) then ok := ok.set! (s.retAt + f) true
+  -- What is behind something is looked through, and is not what was asked for.
+  let mut up := Array.replicate s.has.size false
+  for o in [0:s.objs.size] do for (k, x) in s.of o do if k == upKey then up := up.set! x true
+  for _ in [0:200] do
+    let mut more := false
+    for f in [0:n] do
+      if !(reached[f]?).getD true then continue
+      let fn := p.fn f
+      let r := fun x => (s.base[f]?).getD 0 + x
+      for i in [0:fn.code.size] do
+        let yes := fun x => (ok[x]?).getD false
+        let into := fun (l : List Arg) (self : Option Nat) => (s.called f i).1.flatMap fun g =>
+          let gn := p.fn g
+          let base := (s.base[g]?).getD 0
+          let first := if gn.this || self.isSome then 1 else 0
+          (match self with | some o => if gn.params > 0 && yes (r o) then [base] else [] | none => []) ++
+          let (count, given) := l.foldl (fun (j, out) (a, name) => if name == 0 then (j + 1, if j < gn.params && yes (r a) then (base + j) :: out else out) else
+            (j, match gn.names.findIdx? (· + 1 == name) with | some k => if yes (r a) then (base + k) :: out else out | none => out)) (first, [])
+          -- What is not given is nothing.
+          ((List.range gn.params).drop count).map (base + ·) ++ given
+        let back := fun (o : Option Nat) => let (gos, out) := s.called f i; out || gos.any (fun g => yes (s.retAt + g)) || gos.isEmpty && (match o with | some o => !empty (r o) || yes (r o) | none => true)
+        let within := fun (o : Nat) (k : Key) => if empty (r o) then yes (r o) else let ps := (places p s (s.at' (r o)) k).filter fun x => !(up[x]?).getD false; ps.isEmpty || ps.any yes
+        let now := match (fn.code[i]?).getD .wait with
+          | .const d _ | .work d _ _ | .test d _ _ | .mix d _ _ | .sift d _ _ | .ask d _ _ | .tie d _ _ _ => [r d]
+          | .move d a => if yes (r a) then [r d] else []
+          | .get d o t => if within o (Flow.key p t) then [r d] else []
+          | .take d o _ t => if within o (Flow.keyOf p t) then [r d] else []
+          | .read d g => if yes (s.varAt + g) then [r d] else []
+          | .write g a => if yes (r a) then [s.varAt + g] else []
+          | .put o t a => if yes (r a) then targets p s fn.role (s.at' (r o)) (Flow.key p t) else []
+          | .fill o _ a => if yes (r a) then targets p s fn.role (s.at' (r o)) anyKey else []
+          | .func _ _ holds => let o := (s.maker[f * 1048576 + i]?).getD 0
+            (List.zip (List.range holds.length) holds).filterMap fun (j, a) => if yes (r a) then s.fieldAt[o * width p + Flow.holdKey p j]? else none
+          | .held d j => if ((s.sites[f]?).getD []).any fun o => match s.fieldAt[o * width p + Flow.holdKey p j]? with | some x => yes x | none => true then [r d] else []
+          | .ret a => if yes (r a) then [s.retAt + f] else []
+          | .call d _ l => into l none ++ if back none then [r d] else []
+          | .apply d a l => into l none ++ into l (some a) ++ if back (some a) then [r d] else []
+          | .send d o _ l => into l none ++ into l (some o) ++ if back (some o) then [r d] else []
+          | _ => []
+        for x in now do if !(ok[x]?).getD true then ok := ok.set! x true; more := true
+    if !more then break
+  return Array.ofFn (n := n) fun f =>
+    if !(p.fn f).typed || !(reached[f.val]?).getD true then [] else
+    let gone := fun x => let y := (s.base[f.val]?).getD 0 + x; empty y && !(ok[y]?).getD false
+    (List.range (p.fn f).code.size).filter fun i => match ((p.fn f).code[i]?).getD .wait with
+      | .get _ o _ | .take _ o _ _ | .put o _ _ | .fill o _ _ | .send _ o _ _ => gone o
+      | .apply _ a _ => gone a
+      | .fail a => gone a
+      | _ => false
 /-- Who cannot be followed. -/
 def lost (l : Look) : Array Bool :=
   let r := reached l
-  Array.ofFn (n := l.p.fns.size) fun f => !(l.p.fn f).typed && (r[f.val]?).getD true && ((l.effs[f.val]?).getD #[]).any (·.lost)
+  let g := gaps l r
+  Array.ofFn (n := l.p.fns.size) fun f => !((g[f.val]?).getD []).isEmpty || !(l.p.fn f).typed && (r[f.val]?).getD true && ((l.effs[f.val]?).getD #[]).any (·.lost)
 
 def describe (given : Program) (show_ : Bool) : Option Answer := do
   let p := given.split
@@ -185,6 +267,18 @@ def describe (given : Program) (show_ : Bool) : Option Answer := do
     for c in cs do parts := parts.push { name := c.name, role := c.role, kind := .cell, digest := Hash.short c.form, marks := 0 }
     -- What each beginning does to each cell.
     let mut begun : Array (List (Nat × Result)) := Array.replicate cs.size []
+    -- Where everything can begin at any time, each cell can become whatever all of them together make of it. That is asked once, and not for every one of them.
+    let mut all_ := Array.replicate n false
+    if wild then for x in [0:n] do if !(p.fn x).start && (s.open_[x]?).getD true then for f in l.reachOf x do all_ := all_.set! f true
+    let every := (List.range n).filter fun f => (all_[f]?).getD false
+    -- In a large program, not even each cell is asked about by itself: whatever changes anything changes all of them.
+    let steps := every.foldl (fun n f => n + (p.fn f).code.size) 0
+    let whole_ : Option Result := if wild && cs.size * steps > 1000000 then
+      let r := reached l
+      let fns := (List.range n).filter fun f => (r[f]?).getD false
+      let r := l.slice names fns (cs.toList.map (·.place)) (fns.flatMap fun f => ((List.range (p.fn f).code.size).filter fun i => let e := l.eff f i; e.out && !e.shown || e.lost && !(p.fn f).typed).map ((l.from_[f]?).getD 0 + ·))
+      some { r with text := Hash.short r.text, open_ := true } else none
+    let mut once : Array (Option Result) := Array.replicate cs.size none
     for x in [0:n] do
       let fn := p.fn x
       if !(fn.start || (s.open_[x]?).getD true) then continue
@@ -201,12 +295,18 @@ def describe (given : Program) (show_ : Bool) : Option Answer := do
       for c in [0:cs.size] do
         let cell := (cs[c]?).getD default
         if !(fills[cell.place]?).getD false then continue
-        let r := { l with lives := true }.slice names fns [cell.place] []
+        let r ← match if whole_.isSome then whole_ else if wild && !fn.start then (once[c]?).getD none else none with
+          | some r => pure r
+          | none => do
+            let r := { l with lives := true }.slice names (if wild && !fn.start then every else fns) [cell.place] []
+            let r := if show_ || r.text.isEmpty then r else { r with text := Hash.short r.text }
+            if wild && !fn.start then once := once.set! c (some r)
+            pure r
         if r.text.isEmpty then continue
         if show_ then shown := (role fn.role (p.text fn.name ++ str "()"), cell.name, r.text) :: shown
         begun := begun.modify c ((x, r) :: ·)
       if fn.start && !fn.quiet then
-        let r := l.slice names fns [] asks
+        let r := whole_.getD (l.slice names fns [] asks)
         if show_ then shown := (role fn.role (p.text fn.name ++ str "()"), str "what it does outside", r.text) :: shown
         parts := parts.modify x fun o => { o with digest := Hash.short r.text, marks := o.marks + (if r.text.isEmpty then 16 else 0) }
     -- A value that only the start gives, and always the same one, belongs to the cell.
@@ -237,12 +337,14 @@ def describe (given : Program) (show_ : Bool) : Option Answer := do
           if (p.fn x).start then first := none
       parts := parts.modify (n + c) fun o => { o with first, writes }
     if show_ then
+      let holes := gaps l (reached l)
       for f in [0:n] do
         for i in [0:(p.fn f).code.size] do
           let e := l.eff f i
-          if !(p.fn f).quiet && (e.lost && !(p.fn f).typed || e.strange) then
+          let hole := ((holes[f]?).getD []).contains i
+          if hole || !(p.fn f).quiet && (e.lost && !(p.fn f).typed || e.strange) then
             let all : State := { need := Array.replicate l.places true, on := #[], acts := #[], more := false }
-            shown := ((names.fns[f]?).getD [], str (if e.lost then "cannot be followed" else "nothing is known of"), digits i ++ [32] ++ (l.write names all f i []).1 ++ [10]) :: shown
+            shown := ((names.fns[f]?).getD [], str (if hole || e.lost then "cannot be followed" else "nothing is known of"), digits i ++ [32] ++ (l.write names all f i []).1 ++ [10]) :: shown
     return { parts, texts, shown := shown.reverse, entered := (entered l).map fun f => (names.fns[f]?).getD [] }
 
 /-- What a build tool gives to `Map.make`. -/

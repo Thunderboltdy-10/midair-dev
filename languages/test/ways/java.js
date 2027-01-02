@@ -213,4 +213,6 @@ export const WAYS = {
   'a part of a list': ['static final List<Integer> l = new ArrayList<>(List.of(5, 50));', 'l.subList(0, 1).set(0, AMOUNT);', 'l.get(0)'],
   'a part of a map': ['static final TreeMap<Integer, Integer> m = new TreeMap<>(Map.of(5, 5, 50, 50));', 'm.headMap(9).put(5, AMOUNT);', 'm.get(5)'],
   'set while it is gone through': ['static final List<Integer> l = new ArrayList<>(List.of(5, 50));', 'for (ListIterator<Integer> i = l.listIterator(); i.hasNext();) { i.next(); i.set(AMOUNT); }', 'l.get(0)'],
+  'asked what it is before': ['sealed interface F permits A, B {} record A(int k) implements F {} record B(int k) implements F {} static F f = new A(1);', 'try { if (f instanceof A) n += ((A) f).k() * AMOUNT; f = new B(2); } catch (ClassCastException e) { n++; }'],
+  'taken for something that it is not': ['static Object o = "a"; static int k = 0;', 'try { Integer i = (Integer) o; n += i; } catch (ClassCastException e) { n += AMOUNT; }'],
 };

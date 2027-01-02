@@ -249,6 +249,11 @@ def begin_ (p : Program) (looks : Array (Option (Bool × Bool))) (own self : Opt
       -- Where it is sure that only functions are called, this is none, and so it is not called.
       if !any && !(p.fn f).typed && !(p.fn f).strict && (← get).sure then escape (p.fn f).role [x]; leave p looks f at_ d t (args.map (·.1))
 
+/-- Is everything known that this can do? Then it is not what something else is asked of. -/
+def knows (p : Program) (x : Nat) : M Bool := do
+  let some k := callKey p "(known)" | return false
+  return !(← load p [x] k).2.isEmpty
+
 def step (p : Program) (looks : Array (Option (Bool × Bool))) (theres mines plains : Array Bool) (own self : Option Key) (f i : Nat) (ins : Ins) : M Unit := do
   match ins with
   | .move d a => add (← reg f d) (← look (← reg f a))
@@ -278,7 +283,7 @@ def step (p : Program) (looks : Array (Option (Bool × Bool))) (theres mines pla
       else
       let (a, b) ← load p [x] (Flow.key p t)
       -- In a library it is only asked whether it can do that, unless somebody outside knows more about it. What everything can do, it does without anybody else.
-      if a.isEmpty && b.isEmpty && (← get).sure && !((p.fn f).typed && ((p.fn f).quiet || (mines[p.askAt f t]?).getD false || (plains[p.askAt f t]?).getD false) && !(← get).isOut x) then escape (p.fn f).role [x]; leave p looks f i d t (args.map (·.1))
+      if a.isEmpty && b.isEmpty && (← get).sure && !((p.fn f).typed && ((p.fn f).quiet || (mines[p.askAt f t]?).getD false || (plains[p.askAt f t]?).getD false || (← knows p x)) && !(← get).isOut x) then escape (p.fn f).role [x]; leave p looks f i d t (args.map (·.1))
       -- What an object has itself gets the object only if it says that it wants it.
       let (wants, others) := (← get) |> fun s => a.partition fun y => match ((s.objs[y]?).bind (·.is)) with | some g => (p.fn g).this | none => false
       begin_ p looks own self f i d t args others none
@@ -289,7 +294,10 @@ def step (p : Program) (looks : Array (Option (Bool × Bool))) (theres mines pla
       if let some (o, _) := args.head? then if !(← look (← reg f o)).contains 0 then return
     leave p looks f i d t (args.map (·.1))
   | .ret a => add ((← get).retAt + f) (← look (← reg f a))
-  | .fail a => let v ← look (← reg f a); if !(p.fn f).typed then escape (p.fn f).role v; hurt p f i v
+  | .fail a =>
+    let v ← look (← reg f a)
+    if !(p.fn f).typed then escape (p.fn f).role v
+    hurt p f i v
   | .sift d a k =>
     let s ← get
     let class_ := if k ≥ 4 then s.at_ (s.varAt + k - 4) else []

@@ -180,6 +180,7 @@ O lean_apply_1(O f, O a) { return apply(f, 1, (O[]){a}); }
 O lean_apply_2(O f, O a, O b) { return apply(f, 2, (O[]){a, b}); }
 O lean_apply_3(O f, O a, O b, O c) { return apply(f, 3, (O[]){a, b, c}); }
 O lean_apply_4(O f, O a, O b, O c, O d) { return apply(f, 4, (O[]){a, b, c, d}); }
+O lean_apply_5(O f, O a, O b, O c, O d, O e) { return apply(f, 5, (O[]){a, b, c, d, e}); }
 
 /* The door. A host puts its question at `midair_room(n)`, asks, and finds the answer at what it gets back: four bytes that say how long it is, the lowest first, and then the answer. It stays there until the next question. */
 void midair_constants(void); O midair_new(O unit); O midair_call(O core, uint32_t op, O bytes);

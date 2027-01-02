@@ -489,12 +489,12 @@ def Look.print (l : Look) (names : Named) (s : State) (f : Nat) : Name := Id.run
   return out.reverse.flatten
 
 /-- The functions that can run when one begins. -/
-def Look.reach (l : Look) (who : Eff → List Nat) : Nat → List Nat → List Nat → List Nat
-  | 0, _, out => out.reverse
-  | _ + 1, [], out => out.reverse
-  | n + 1, f :: rest, out => if out.contains f then l.reach who n rest out else
-    l.reach who n (((l.effs[f]?).getD #[]).toList.flatMap who ++ rest) (f :: out)
-def Look.reachOf (l : Look) (f : Nat) (who : Eff → List Nat := (·.gos)) : List Nat := l.reach who (l.effs.foldl (fun n a => n + a.foldl (fun n e => n + e.gos.length) 1) 2) [f] []
+def Look.reach (l : Look) (who : Eff → List Nat) : Nat → List Nat → Array Bool → List Nat → List Nat
+  | 0, _, _, out => out.reverse
+  | _ + 1, [], _, out => out.reverse
+  | n + 1, f :: rest, seen, out => if (seen[f]?).getD true then l.reach who n rest seen out else
+    l.reach who n (((l.effs[f]?).getD #[]).foldr (fun e r => who e ++ r) rest) (seen.set! f true) (f :: out)
+def Look.reachOf (l : Look) (f : Nat) (who : Eff → List Nat := (·.gos)) : List Nat := l.reach who (l.effs.foldl (fun n a => n + a.foldl (fun n e => n + e.gos.length) 1) 2) [f] (Array.replicate l.p.fns.size false) []
 
 structure Result where
   text : Name
@@ -505,26 +505,28 @@ structure Result where
 deriving Inhabited
 
 /-- Everything that can be come to, in the order in which it is come to. -/
-def walk (leads : Nat → List Nat) : Nat → List Nat → List Nat → List Nat
-  | 0, _, out => out.reverse
-  | _ + 1, [], out => out.reverse
-  | n + 1, f :: rest, out => if out.contains f then walk leads n rest out else walk leads n (leads f ++ rest) (f :: out)
+def walk (leads : Nat → List Nat) : Nat → List Nat → Array Bool → List Nat → List Nat × Array Bool
+  | 0, _, seen, out => (out.reverse, seen)
+  | _ + 1, [], seen, out => (out.reverse, seen)
+  | n + 1, f :: rest, seen, out => if (seen[f]?).getD true then walk leads n rest seen out else walk leads n (leads f ++ rest) (seen.set! f true) (f :: out)
 
 /-- What matters for these places and these steps, or nothing if no step does. -/
 def Look.slice (l : Look) (names : Named) (fns : List Nat) (need : List Nat) (on : List Nat) : Result := Id.run do
   let s0 : State := { need := need.foldl (fun a n => a.set! n true) (Array.replicate l.places false), on := on.foldl (fun a n => a.set! n true) (Array.replicate l.total false), acts := ((List.range l.p.fns.size).map fun f => on.any fun n => (l.from_[f]?).getD 0 ≤ n && n < (l.from_[f]?).getD 0 + (l.p.fn f).code.size).toArray, follows := Array.replicate l.p.fns.size false, due := Array.replicate l.p.fns.size true, more := true }
   let s := close l fns (l.places + l.total + 2) s0
   let mut out := []
-  let mut seen := []
+  let mut seen := Array.replicate l.places false
   let mut open_ := false
   -- A function that is only called, or given to somebody who calls it, is known by its place in this text. Only what is kept has to have its name.
   let steps := fun f => (List.range (l.p.fn f).code.size).any fun i => s.is ((l.from_[f]?).getD 0 + i)
   let keeps := fun (o : Nat) => (names.kept[o]?).getD true
   -- They come in the order in which something that matters leads to them, so that what does not matter cannot move them.
+  let on := (Array.range l.p.fns.size).map steps
+  let steps := fun f => (on[f]?).getD false
   let used := fns.filter steps
   let leads := fun f => (((l.effs[f]?).getD #[]).toList.zipIdx).flatMap fun (e, i) => if s.is ((l.from_[f]?).getD 0 + i) then e.gos.filter steps else []
-  let first := walk leads (used.foldl (fun n f => n + (leads f).length + 1) 2) (used.take 1) []
-  let fns := first ++ used.filter (!first.contains ·)
+  let (first, met) := walk leads (used.foldl (fun n f => n + (leads f).length + 1) 2) (used.take 1) (Array.replicate l.p.fns.size false) []
+  let fns := first ++ used.filter fun f => !(met[f]?).getD true
   let used := fns
   let mut called := Array.replicate l.p.fns.size (str "-")
   for (f, i) in used.zipIdx do called := called.set! f (digits i)
@@ -538,8 +540,8 @@ def Look.slice (l : Look) (names : Named) (fns : List Nat) (need : List Nat) (on
     for i in steps do
       let e := l.eff f i
       if e.out || (match (l.p.fn f).code[i]? with | some .wait => true | _ => false) then open_ := true
-      seen := (e.needs.filter (· ≥ l.s.varAt)) ++ seen
+      for n in e.needs do if n ≥ l.s.varAt then seen := seen.set! n true
     out := (if out.isEmpty then str "begin:\n" else (names.fns[f]?).getD [] ++ str ":\n") :: out
     out := l.print names s f :: out
-  return { text := out.reverse.flatten, needs := sorted seen, open_ }
+  return { text := out.reverse.flatten, needs := (List.range l.places).filter fun n => (seen[n]?).getD false, open_ }
 end Midair.Slice
