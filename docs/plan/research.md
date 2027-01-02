@@ -44,6 +44,9 @@ A runtime binding reports capabilities and performs checked operations. It canno
 | One updater in each language | Given up for one native library with a C interface ([engine](../../engine/README.md)). It runs the same WebAssembly as pages do, with `wasmi`. That is slower than native code, but the proven functions are the same bytes everywhere. |
 | New methods on the JVM | `redefineClasses` cannot add any. Hidden classes and nestmates cannot be reached by name from old code. What is new goes into classes of its own next to the old ones. |
 | Following the library of a language | Fine for small ones, hopeless for Scala's. A table of what each name does is smaller and can be read by a person. |
+| Tables by hand, with a test that calls everything | It finds wrong lines, and it found dozens. It does not find what is missing, and every library needs the same work again. [Signatures that languages publish](../languages.md#where-tables-will-come-from) are to take over. |
+| Ruby's source | Not needed. Its compiler breaks every syntax down to about 65 instructions that are in use. |
+| A main loop that starts a thread for each request | Was described as if it did the work of the threads itself, so every change was one of the start. Such threads now stand for themselves, in Ruby and in Python. |
 | Waiting, for programs with one thread | A server on Node cannot stop a call that has begun. At first any overlap ended the attempt, and a busy server never got an update. Now requests wait for the few milliseconds, and only what cannot wait ends it. |
 
 ### When the component boundary is enough

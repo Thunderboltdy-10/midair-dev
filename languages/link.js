@@ -4,6 +4,7 @@
 // as texts. What the library of a language does comes from a few kinds, which are the same everywhere (`kinds`): a list of Python and one of Java are
 // both something that things are put into and taken out of.
 import { createHash } from 'node:crypto';
+import { steps } from './signature.js';
 
 const OPS = { const: 'rt', move: 'rr', work: 'rt*', make: 'rt', func: 'rf*', held: 'rn', get: 'rrt', put: 'rtr', take: 'rrr', fill: 'rrr', read: 'rv', write: 'vr', call: 'rf+', send: 'rrt+', apply: 'rr+', ask: 'rt+', branch: 'rl', jump: 'l', ret: 'r', fail: 'r', wait: '', mix: 'rt*', nth: 'rrrt', tie: 'rtn+', sift: 'rrn', test: 'rt*', lacks: 'rrv' }, NUM = Object.fromEntries(Object.keys(OPS).map((k, i) => [k, i]));
 
@@ -207,11 +208,11 @@ const boxed = (c, n, own) => {
   const out = c.map((s) => { if (s[0] !== 'ret') return s; const at = c.length + more.length; more.push(['make', top, own], ['read', top + 1, own], ['put', top, '^', top + 1], ['fill', top, top + 1, s[1]], ['ret', top]); return ['jump', at]; }); return [...out, ...more];
 };
 /** The steps of a kind. After its name, `#` says that what is gone through is a list, of which only the numbered places count, `&` that it can be a view, `+` that what comes back is in something new that can hold one, `^` that it is kept in an order, and `=` that the thing itself comes back. */
-export const like = (kind, ...l) => { const k = kind.replace(/[#^&+=]/g, ''); if (!kinds[k]) throw new Error('midair: no kind ' + k); let c = kind.endsWith('^') ? ranked(kinds[k](...l), l[0], /^(join|copy|among)$/.test(k)) : kinds[k](...l); if (kind.includes('=')) c = c.map((s) => s[0] === 'ret' ? ['ret', 0] : s); if (kind.includes('+')) c = boxed(c, l[0], l[2][3] ?? l[3]); if (kind.includes('&')) c = seen(c, l[0]); return kind.includes('#') ? c.map(nth) : c; };
+export const like = (kind, ...l) => { if (kind[0] === '(') return steps(kind, l[0], l[1]); const k = kind.replace(/[#^&+=]/g, ''); if (!kinds[k]) throw new Error('midair: no kind ' + k); let c = kind.endsWith('^') ? ranked(kinds[k](...l), l[0], /^(join|copy|among)$/.test(k)) : kinds[k](...l); if (kind.includes('=')) c = c.map((s) => s[0] === 'ret' ? ['ret', 0] : s); if (kind.includes('+')) c = boxed(c, l[0], l[2][3] ?? l[3]); if (kind.includes('&')) c = seen(c, l[0]); return kind.includes('#') ? c.map(nth) : c; };
 /** Whether a kind calls a function that it is given. */
 export const calls = (kind, n) => like(kind, n, 't.m', ['list', 'list', 'map'], 'list').some((s) => s[0] === 'apply' || s[0] === 'send' && s[2] === 0);
 /** The kind of a method in a table, with what is said of the whole class. */
-export const kindOf = (methods, numbered, what) => { const [kind, n = 1] = what.split('/'); return [numbered ? kind + '#' : methods['(ranked)'] && +n > 1 && !/^(each|both|redo|weed|deep|alike|into|order|sorted)/.test(kind) ? kind + '^' : kind, +n]; };
+export const kindOf = (methods, numbered, what) => { const [kind, n = 1] = what.split('/'); if (kind[0] === '(') return [kind, +n]; return [numbered ? kind + '#' : methods['(ranked)'] && +n > 1 && !/^(each|both|redo|weed|deep|alike|into|order|sorted)/.test(kind) ? kind + '^' : kind, +n]; };
 
 /** @param {{roles?: string[], fns: any[], vars?: any[], asks?: Record<string, any>, classes?: Record<string, Record<string, string>>, entry?: string[], parts?: any[]}} p one process, or `parts` with one for each. A step in one of them can name a variable of another: `role:name`. */
 export function link(p, { app, build }) {
@@ -233,7 +234,7 @@ export function link(p, { app, build }) {
 function whole(p) {
   const fns = [...p.fns], vars = [...p.vars ?? []], fnAt = new Map(fns.map((f, i) => [f.name, i])), varAt = new Map(vars.map((v, i) => [v.name, i]));
   const made = new Set(['new', 'copy', 'each']), kin = (own) => p.kin?.[own] ?? ['list', p.classes?.pair ? 'pair' : 'list', 'map', ...p.classes?.one ? ['one'] : []];
-  const quiet = (kind) => kind.endsWith('^') || kind === 'any';
+  const quiet = (kind) => kind.endsWith('^') || kind === 'any' || kind[0] === '(';
   const shared = new Map(), able = new Map(); // what there is to copy
   const lib = (kind, name, n, names) => { const id = `${name}/${kind}/${n}`; if (!fnAt.has(id)) { fnAt.set(id, fns.length); shared.set(id, name); const code = like(kind, n, made.has(kind.replace(/[#^&+=]/g, '')) ? name.split('.')[0] : name, kin(name.split('.')[0]), name.split('.')[0]); fns.push({ name: id, quiet: true, asked: name.includes('.('), typed: !!p.typed || quiet(kind), params: n, ...names ? { names } : {}, code, tries: code.tries ?? [] }); } return id; };
   const said = new Set(fns.flatMap((x) => x.code.filter((s) => s[0] === 'send').map((s) => s[3])));
@@ -265,7 +266,7 @@ function placed(f, steps, lib, made, answered) {
   // The registers after those of the function are used again by the next one: what comes out is moved away at once.
   const code = [], at = [], own = new Set(), free = n + 4, put = (s) => {
     if (s[0] !== 'lib') { const q = [...s]; code.push(q); return q; }
-    const [, d, kind, name, ...args] = s, body = made.has(kind.replace(/[#^&+=]/g, '')) ? null : steps(kind, name, args.length); if (!body || body.at(-1)[0] !== 'ret' || body.slice(0, -1).some((q) => /^(make|branch|jump|apply|wait|fail|ret)$/.test(q[0]))) { code.push(['call', d, lib(kind, name, args.length), ...args]); return; }
+    const [, d, kind, name, ...args] = s, body = made.has(kind.replace(/[#^&+=]/g, '')) ? null : kind[0] === '(' ? null : steps(kind, name, args.length); if (!body || body.at(-1)[0] !== 'ret' || body.slice(0, -1).some((q) => /^(make|branch|jump|apply|wait|fail|ret)$/.test(q[0]))) { code.push(['call', d, lib(kind, name, args.length), ...args]); return; }
     const r = (x) => x < args.length ? args[x] : free + x - args.length; for (const q of body.slice(0, -1)) code.push(moved(q, r)); code.push(['move', d, r(body.at(-1)[1])]);
   };
   for (const s of f.code) { at.push(code.length); const l = answered(s, n); if (l.length === 1) { const q = put(s); if (q) own.add(q); } else { const over = []; for (const x of l) { const q = put(x); if (x[0] === 'branch') over.push(q); } for (const q of over) q[2] = code.length; } }

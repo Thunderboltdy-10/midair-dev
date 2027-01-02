@@ -36,7 +36,7 @@ What this does not show: the applications are signed with test keys and not for 
 
 **Known limits.** One window. Only releases whose kept data means the same ([what that allows](../javascript.md#when-an-update-can-go-in-live)). [React](../javascript.md#react) works with function components only.
 
-**Servers.** [One test for all languages](../../languages/test/server.test.js): four people ask all the time, two of them for answers that take a while. Three updates come, and the last takes back what the others brought. Each answer is from one version, nothing is counted twice or forgotten, and the process stays the same. The analysis gives the same answer in all five languages, for 13 edits that may go in and for 16 that must not.
+**Servers.** [One test for all languages](../../languages/test/server.test.js): four people ask all the time, two of them for answers that take a while. Three updates come, and the last takes back what the others brought. Each answer is from one version, nothing is counted twice or forgotten, and the process stays the same. The analysis gives the same answer in all five languages, for 13 edits that may go in and for 16 that must not. It does so for Ruby as well, which has no host yet and so is not updated while it runs.
 
 **Pages.** [A board and TodoMVC with React](../../test/web/page.test.js) are open in Chromium, Firefox and WebKit and get two releases each while somebody types. A piece of code that is not what was signed is not run.
 
@@ -44,7 +44,19 @@ What this does not show: the applications are signed with test keys and not for 
 
 **Tables and ways.** What is known of each library is [checked against the language itself](../languages.md#tables-are-checked-against-the-language), more than 4900 calls, and more than 650 small programs try every way from the code to one number that is kept. Pages and desktop applications use the same analysis as the servers.
 
-**Next.** More languages (Ruby, .NET, and what compiles to WebAssembly), HTML and styles that change live, and several processes of one server.
+## Directions
+
+Decided on 2027-01-02, after it became clear that finding out by testing what each library does does not come to an end.
+
+1. **Libraries from what languages publish, not from testing.** Ruby's RBS, Python's typeshed and TypeScript's definitions are read into [one short form](../languages.md#where-tables-will-come-from), and the shared code makes steps from it. What they leave open is taken to happen. Tables by hand stay where it pays to know more. A name that nobody describes is still refused.
+2. **One translator for machines with a stack.** The bytecode of Java and of Ruby is read by two programs that have much in common. What they share becomes one, and a language adds a list of what its instructions do. .NET and PHP should then need little more than that list. C, C++, Rust, Go and Swift come over WebAssembly or LLVM. About seven readers would cover nearly all languages in use.
+3. **Frameworks.** Common ones for servers come right after that, because few servers do without: Express, Flask, Django, FastAPI, Spring, Rails. Then Vue, Svelte and Angular.
+4. **Fewer tests by hand.** A change runs the tests of what it touches. The whole set, which takes ten minutes, runs in GitHub Actions. Tests check samples. They are not how we find out what there is.
+5. **Proof of the analysis.** The rules of the planner, the check and the coordination are proven. The part that makes the map from a program is not, and it is where a mistake would do most harm.
+
+**Three things cannot be taken from a compiler:** what each of its instructions means, which is written down once for each family; what functions in native code do; and how code is replaced while it runs, which is different in each runtime.
+
+**Next, in this order:** signatures for Ruby, Ruby's host and its server test, the shared translator, frameworks for servers, .NET. After that: HTML and styles that change live, several processes of one server, several windows, the proof of the analysis, and signing for stores.
 
 ## When the core is ready for its first host
 
